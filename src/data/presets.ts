@@ -39,7 +39,7 @@ export function createDemoScrewOutProject(ownerId = 'guest'): ListingProject {
     ],
     contact: {
       developerName: 'Indie Maker Studio',
-      supportEmail: 'hello@launchcraft.studio',
+      supportEmail: 'rwecho@live.com',
       marketingUrl: 'https://launchcraft.studio/',
       supportUrl: 'https://launchcraft.studio/support/screwout',
       privacyPolicyUrl: 'https://launchcraft.studio/privacy/screwout',
