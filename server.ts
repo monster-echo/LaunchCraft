@@ -25,9 +25,13 @@ import {
   type RawCatalogEntry,
 } from './src/utils/catalogTemplateBuilder';
 import {
+  CREDIT_COSTS_CENTS,
   McpKeyStore,
+  WELCOME_CREDIT_CENTS,
   extractBearerOrHeaderKey,
+  formatUsdFromCents,
   maskMcpKey,
+  type McpKeyRecord,
 } from './src/utils/mcpKeyStore';
 import type {
   ListingProject,
@@ -1811,6 +1815,35 @@ ${platformGuard}`;
     }
   });
 
+  function formatKeyResponse(rec: McpKeyRecord, origin: string) {
+    return {
+      hasKey: true,
+      key: rec.key,
+      maskedKey: maskMcpKey(rec.key),
+      ownerId: rec.ownerId,
+      ownerEmail: rec.ownerEmail,
+      createdAtIso: rec.createdAtIso,
+      lastUsedAtIso: rec.lastUsedAtIso,
+      callCount: rec.callCount,
+      mcpEndpoint: `${origin}/api/mcp`,
+      credits: {
+        welcomeGrantUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
+        grantedCents: rec.grantedCents,
+        balanceCents: rec.balanceCents,
+        spentCents: rec.spentCents,
+        grantedUsd: formatUsdFromCents(rec.grantedCents),
+        balanceUsd: formatUsdFromCents(rec.balanceCents),
+        spentUsd: formatUsdFromCents(rec.spentCents),
+        pricing: {
+          compareDiagnoseUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.compare_diagnose),
+          remakeVisualUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual),
+          templatesAndAuditUsd: '$0.00',
+        },
+        recentTransactions: rec.recentTransactions,
+      },
+    };
+  }
+
   // 5. User MCP API Key Management & Authenticated Full-Power Web MCP Server
   app.get('/api/mcp/keys/me', (req, res) => {
     const ownerId = safePackageId(String(req.query.ownerId || ''));
@@ -1821,20 +1854,14 @@ ${platformGuard}`;
     const rec = mcpKeyStore.getActiveByOwner(ownerId);
     const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
     if (!rec) {
-      res.json({ hasKey: false, mcpEndpoint: `${origin}/api/mcp` });
+      res.json({
+        hasKey: false,
+        mcpEndpoint: `${origin}/api/mcp`,
+        welcomeBonusUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
+      });
       return;
     }
-    res.json({
-      hasKey: true,
-      key: rec.key,
-      maskedKey: maskMcpKey(rec.key),
-      ownerId: rec.ownerId,
-      ownerEmail: rec.ownerEmail,
-      createdAtIso: rec.createdAtIso,
-      lastUsedAtIso: rec.lastUsedAtIso,
-      callCount: rec.callCount,
-      mcpEndpoint: `${origin}/api/mcp`,
-    });
+    res.json(formatKeyResponse(rec, origin));
   });
 
   app.post('/api/mcp/keys/issue', (req, res) => {
@@ -1845,7 +1872,7 @@ ${platformGuard}`;
     };
     const ownerId = safePackageId(rawOwner);
     if (!ownerId) {
-      res.status(400).json({ error: '请先登录后再领取专属 MCP API Key' });
+      res.status(400).json({ error: '请先登录后再领取专属 MCP API Key 与 $1.00 新用户额度' });
       return;
     }
     const rec = mcpKeyStore.issueOrGet(
@@ -1854,17 +1881,7 @@ ${platformGuard}`;
       String(ownerName || '').slice(0, 120)
     );
     const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
-    res.json({
-      hasKey: true,
-      key: rec.key,
-      maskedKey: maskMcpKey(rec.key),
-      ownerId: rec.ownerId,
-      ownerEmail: rec.ownerEmail,
-      createdAtIso: rec.createdAtIso,
-      lastUsedAtIso: rec.lastUsedAtIso,
-      callCount: rec.callCount,
-      mcpEndpoint: `${origin}/api/mcp`,
-    });
+    res.json(formatKeyResponse(rec, origin));
   });
 
   app.post('/api/mcp/keys/rotate', (req, res) => {
@@ -1884,17 +1901,7 @@ ${platformGuard}`;
       String(ownerName || '').slice(0, 120)
     );
     const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
-    res.json({
-      hasKey: true,
-      key: rec.key,
-      maskedKey: maskMcpKey(rec.key),
-      ownerId: rec.ownerId,
-      ownerEmail: rec.ownerEmail,
-      createdAtIso: rec.createdAtIso,
-      lastUsedAtIso: rec.lastUsedAtIso,
-      callCount: rec.callCount,
-      mcpEndpoint: `${origin}/api/mcp`,
-    });
+    res.json(formatKeyResponse(rec, origin));
   });
 
   const ALL_MCP_TOOL_DEFS = [
@@ -2010,6 +2017,12 @@ ${platformGuard}`;
       },
     },
     {
+      name: 'get_account_credits',
+      description:
+        'Check your remaining LaunchCraft USD credit balance (every new account receives $1.00 free welcome credit), per-tool pricing, and recent usage ledger.',
+      inputSchema: { type: 'object', properties: {}, required: [] },
+    },
+    {
       name: 'export_fastlane_metadata',
       description:
         'Return a file-path-to-content map ready to write into Fastlane / App Store Connect / Play Console / HarmonyOS submission folders.',
@@ -2038,6 +2051,7 @@ ${platformGuard}`;
       params?: Record<string, unknown>;
     };
 
+    let verifiedRecord: McpKeyRecord | null = null;
     if (requireApiKey) {
       if (!rawKey) {
         res.status(401).json({
@@ -2045,13 +2059,13 @@ ${platformGuard}`;
           id,
           error: {
             code: -32001,
-            message: 'Missing MCP API Key. Sign in to LaunchCraft to get your lc_live_... key and pass Authorization: Bearer <key>.',
+            message: 'Missing MCP API Key. Sign in to LaunchCraft to get your lc_live_... key ($1.00 free credit included) and pass Authorization: Bearer <key>.',
           },
         });
         return;
       }
-      const verified = mcpKeyStore.verifyAndTouch(rawKey);
-      if (!verified) {
+      verifiedRecord = mcpKeyStore.verifyAndTouch(rawKey);
+      if (!verifiedRecord) {
         res.status(401).json({
           jsonrpc: '2.0',
           id,
@@ -2063,7 +2077,7 @@ ${platformGuard}`;
         return;
       }
     } else if (rawKey) {
-      mcpKeyStore.verifyAndTouch(rawKey);
+      verifiedRecord = mcpKeyStore.verifyAndTouch(rawKey);
     }
 
     const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
@@ -2105,6 +2119,25 @@ ${platformGuard}`;
       const argPkgId = safePackageId(String(args.packageId || ''));
       const project = (argPkgId && mcpRegistry.get(argPkgId)) || defaultProject;
       const allKnownTemplates = [...CURATED_TEMPLATES, ...LIVE_CATALOG_TEMPLATES];
+      const toolCostCents =
+        toolName === 'compare_and_diagnose_screenshot'
+          ? CREDIT_COSTS_CENTS.compare_diagnose
+          : toolName === 'remake_store_visual'
+            ? CREDIT_COSTS_CENTS.remake_visual
+            : CREDIT_COSTS_CENTS.free_tool;
+
+      if (verifiedRecord && toolCostCents > 0 && !mcpKeyStore.hasSufficientCredits(verifiedRecord, toolCostCents)) {
+        res.status(402).json({
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32002,
+            message: `Insufficient LaunchCraft credits (${formatUsdFromCents(verifiedRecord.balanceCents)} remaining; ${toolName} costs ${formatUsdFromCents(toolCostCents)}). Top up in LaunchCraft Studio to continue.`,
+          },
+        });
+        return;
+      }
+
       let payload: unknown;
 
       try {
@@ -2259,6 +2292,25 @@ ${platformGuard}`;
         } else if (toolName === 'get_platform_asset_specs') {
           const pf = String(args.platform || 'apple') as PlatformId;
           payload = PLATFORM_SPEC_GUIDE[pf] || PLATFORM_SPEC_GUIDE.apple;
+        } else if (toolName === 'get_account_credits') {
+          payload = verifiedRecord
+            ? {
+                ownerEmail: verifiedRecord.ownerEmail || verifiedRecord.ownerId,
+                balanceUsd: formatUsdFromCents(verifiedRecord.balanceCents),
+                grantedUsd: formatUsdFromCents(verifiedRecord.grantedCents),
+                spentUsd: formatUsdFromCents(verifiedRecord.spentCents),
+                callCount: verifiedRecord.callCount,
+                pricing: {
+                  compare_and_diagnose_screenshot: formatUsdFromCents(CREDIT_COSTS_CENTS.compare_diagnose),
+                  remake_store_visual: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual),
+                  templates_and_audit_tools: '$0.00',
+                },
+                recentTransactions: verifiedRecord.recentTransactions.slice(0, 10),
+              }
+            : {
+                welcomeBonusUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
+                note: 'Pass your personal Authorization: Bearer lc_live_... key to inspect your live balance.',
+              };
         } else if (toolName === 'export_fastlane_metadata') {
           payload = buildFastlaneExport(project);
         } else {
@@ -2270,12 +2322,24 @@ ${platformGuard}`;
           return;
         }
 
+        if (verifiedRecord && toolCostCents > 0) {
+          mcpKeyStore.chargeCredits(verifiedRecord, toolName, toolCostCents);
+        }
+
         res.json({
           jsonrpc: '2.0',
           id,
           result: {
             content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
             structuredContent: payload,
+            ...(verifiedRecord
+              ? {
+                  credits: {
+                    chargedUsd: formatUsdFromCents(toolCostCents),
+                    balanceUsd: formatUsdFromCents(verifiedRecord.balanceCents),
+                  },
+                }
+              : {}),
           },
         });
       } catch (err) {

@@ -4,33 +4,51 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import {
+  CREDIT_COSTS_CENTS,
   McpKeyStore,
+  WELCOME_CREDIT_CENTS,
   extractBearerOrHeaderKey,
+  formatUsdFromCents,
   maskMcpKey,
 } from './mcpKeyStore';
 
-test('McpKeyStore issues, verifies, tracks call count, and revokes old key on rotate', () => {
+test('McpKeyStore grants $1.00 welcome credit, charges per call, blocks overspend, and carries over balance on rotate', () => {
   const tmpFile = path.join(os.tmpdir(), `lc-keys-test-${Date.now()}.json`);
   try {
     const store = new McpKeyStore(tmpFile);
     const issued = store.issueOrGet('uid_user_1', 'dev@example.com', 'Echo');
     assert.ok(issued.key.startsWith('lc_live_'));
     assert.equal(issued.callCount, 0);
+    assert.equal(issued.grantedCents, WELCOME_CREDIT_CENTS);
+    assert.equal(issued.balanceCents, 100);
+    assert.equal(formatUsdFromCents(issued.balanceCents), '$1.00');
 
     // Calling issueOrGet again returns the same active key
     const same = store.issueOrGet('uid_user_1', 'dev@example.com', 'Echo');
     assert.equal(same.key, issued.key);
 
-    // Verification increments callCount
-    const verified = store.verifyAndTouch(issued.key);
+    // Verification increments callCount & charging deducts accurately
+    const verified = store.verifyAndTouch(issued.key)!;
     assert.ok(verified);
     assert.equal(verified.callCount, 1);
 
-    // Rotating revokes old key and issues a brand-new key
+    const charged = store.chargeCredits(verified, 'remake_store_visual', CREDIT_COSTS_CENTS.remake_visual);
+    assert.equal(charged.ok, true);
+    assert.equal(charged.balanceCents, 92);
+    assert.equal(formatUsdFromCents(charged.balanceCents), '$0.92');
+
+    // Rotating revokes old key AND preserves remaining $0.92 (prevents farming $1.00)
     const rotated = store.rotate('uid_user_1', 'dev@example.com', 'Echo');
     assert.notEqual(rotated.key, issued.key);
+    assert.equal(rotated.balanceCents, 92);
+    assert.equal(rotated.spentCents, 8);
     assert.equal(store.verifyAndTouch(issued.key), null);
     assert.ok(store.verifyAndTouch(rotated.key));
+
+    // Rejects charge exceeding remaining balance
+    const over = store.chargeCredits(rotated, 'huge_op', 500);
+    assert.equal(over.ok, false);
+    assert.equal(rotated.balanceCents, 92);
   } finally {
     if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
   }

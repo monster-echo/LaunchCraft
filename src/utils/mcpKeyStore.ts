@@ -2,6 +2,21 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
+export const WELCOME_CREDIT_CENTS = 100; // $1.00 USD gifted to every new user
+
+export const CREDIT_COSTS_CENTS = {
+  compare_diagnose: 2, // $0.02 per Gemini multimodal comparison
+  remake_visual: 8, // $0.08 per Nano Banana 3 image render / layer edit
+  free_tool: 0,
+} as const;
+
+export interface CreditTransaction {
+  action: string;
+  costCents: number;
+  balanceAfterCents: number;
+  timestampIso: string;
+}
+
 export interface McpKeyRecord {
   key: string;
   keyHash: string;
@@ -12,7 +27,18 @@ export interface McpKeyRecord {
   createdAtIso: string;
   lastUsedAtIso?: string;
   callCount: number;
+  /** Welcome + top-up total granted credits in USD cents (default 100 = $1.00) */
+  grantedCents: number;
+  /** Remaining available credits in USD cents */
+  balanceCents: number;
+  /** Cumulative spent credits in USD cents */
+  spentCents: number;
+  recentTransactions: CreditTransaction[];
   revoked?: boolean;
+}
+
+export function formatUsdFromCents(cents: number): string {
+  return `$${(Math.max(0, cents) / 100).toFixed(2)}`;
 }
 
 export function hashMcpKey(rawKey: string): string {
@@ -29,11 +55,14 @@ export function maskMcpKey(rawKey: string): string {
   return `${clean.slice(0, 12)}••••${clean.slice(-4)}`;
 }
 
-export function extractBearerOrHeaderKey(headers: {
-  authorization?: string;
-  'x-launchcraft-key'?: string;
-  'x-api-key'?: string;
-}, queryApiKey?: string): string | null {
+export function extractBearerOrHeaderKey(
+  headers: {
+    authorization?: string;
+    'x-launchcraft-key'?: string;
+    'x-api-key'?: string;
+  },
+  queryApiKey?: string
+): string | null {
   const auth = String(headers.authorization || '').trim();
   if (/^Bearer\s+/i.test(auth)) {
     const token = auth.replace(/^Bearer\s+/i, '').trim();
@@ -44,6 +73,32 @@ export function extractBearerOrHeaderKey(headers: {
   const qKey = String(queryApiKey || '').trim();
   if (qKey) return qKey;
   return null;
+}
+
+function hydrateCreditFields(rec: Partial<McpKeyRecord>): McpKeyRecord {
+  const grantedCents =
+    typeof rec.grantedCents === 'number' ? rec.grantedCents : WELCOME_CREDIT_CENTS;
+  const spentCents = typeof rec.spentCents === 'number' ? rec.spentCents : 0;
+  const balanceCents =
+    typeof rec.balanceCents === 'number'
+      ? rec.balanceCents
+      : Math.max(0, grantedCents - spentCents);
+  return {
+    key: rec.key || '',
+    keyHash: rec.keyHash || '',
+    keyPrefix: rec.keyPrefix || '',
+    ownerId: rec.ownerId || '',
+    ownerEmail: rec.ownerEmail || '',
+    ownerName: rec.ownerName || '',
+    createdAtIso: rec.createdAtIso || new Date().toISOString(),
+    lastUsedAtIso: rec.lastUsedAtIso,
+    callCount: typeof rec.callCount === 'number' ? rec.callCount : 0,
+    grantedCents,
+    balanceCents,
+    spentCents,
+    recentTransactions: Array.isArray(rec.recentTransactions) ? rec.recentTransactions : [],
+    revoked: Boolean(rec.revoked),
+  };
 }
 
 export class McpKeyStore {
@@ -58,9 +113,9 @@ export class McpKeyStore {
   private load() {
     try {
       if (fs.existsSync(this.filePath)) {
-        const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8')) as McpKeyRecord[];
+        const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8')) as Partial<McpKeyRecord>[];
         if (Array.isArray(parsed)) {
-          this.records = parsed;
+          this.records = parsed.map(hydrateCreditFields);
         }
       }
     } catch {
@@ -87,11 +142,35 @@ export class McpKeyStore {
   }
 
   rotate(ownerId: string, ownerEmail = '', ownerName = ''): McpKeyRecord {
+    // Carry over existing credit balance so rotating a key NEVER resets or duplicates the $1.00 welcome gift!
+    let carryGranted = WELCOME_CREDIT_CENTS;
+    let carryBalance = WELCOME_CREDIT_CENTS;
+    let carrySpent = 0;
+    let carryTx: CreditTransaction[] = [
+      {
+        action: 'welcome_bonus',
+        costCents: -WELCOME_CREDIT_CENTS,
+        balanceAfterCents: WELCOME_CREDIT_CENTS,
+        timestampIso: new Date().toISOString(),
+      },
+    ];
+
+    const previous = this.records
+      .filter((r) => r.ownerId === ownerId)
+      .slice(-1)[0];
+    if (previous) {
+      carryGranted = previous.grantedCents;
+      carryBalance = previous.balanceCents;
+      carrySpent = previous.spentCents;
+      carryTx = previous.recentTransactions;
+    }
+
     for (const r of this.records) {
       if (r.ownerId === ownerId && !r.revoked) {
         r.revoked = true;
       }
     }
+
     const rawKey = generateMcpKey();
     const next: McpKeyRecord = {
       key: rawKey,
@@ -102,6 +181,10 @@ export class McpKeyStore {
       ownerName,
       createdAtIso: new Date().toISOString(),
       callCount: 0,
+      grantedCents: carryGranted,
+      balanceCents: carryBalance,
+      spentCents: carrySpent,
+      recentTransactions: carryTx,
       revoked: false,
     };
     this.records.push(next);
@@ -117,5 +200,36 @@ export class McpKeyStore {
     found.lastUsedAtIso = new Date().toISOString();
     this.persist();
     return found;
+  }
+
+  hasSufficientCredits(record: McpKeyRecord, costCents: number): boolean {
+    if (costCents <= 0) return true;
+    return record.balanceCents >= costCents;
+  }
+
+  chargeCredits(
+    record: McpKeyRecord,
+    action: string,
+    costCents: number
+  ): { ok: boolean; balanceCents: number; spentCents: number } {
+    if (costCents <= 0) {
+      return { ok: true, balanceCents: record.balanceCents, spentCents: record.spentCents };
+    }
+    if (record.balanceCents < costCents) {
+      return { ok: false, balanceCents: record.balanceCents, spentCents: record.spentCents };
+    }
+    record.balanceCents -= costCents;
+    record.spentCents += costCents;
+    record.recentTransactions = [
+      {
+        action,
+        costCents,
+        balanceAfterCents: record.balanceCents,
+        timestampIso: new Date().toISOString(),
+      },
+      ...record.recentTransactions,
+    ].slice(0, 20);
+    this.persist();
+    return { ok: true, balanceCents: record.balanceCents, spentCents: record.spentCents };
   }
 }

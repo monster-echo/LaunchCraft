@@ -48,10 +48,14 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   const [platformFilter, setPlatformFilter] = useState<'all' | PlatformId>('all');
   const [onlyIssues, setOnlyIssues] = useState(false);
 
-  // User MCP API Key state
+  // User MCP API Key & $1.00 Credit Balance state
   const [mcpKey, setMcpKey] = useState('');
   const [maskedMcpKey, setMaskedMcpKey] = useState('');
   const [keyCallCount, setKeyCallCount] = useState(0);
+  const [balanceUsd, setBalanceUsd] = useState('$1.00');
+  const [grantedUsd, setGrantedUsd] = useState('$1.00');
+  const [balanceCents, setBalanceCents] = useState(100);
+  const [grantedCents, setGrantedCents] = useState(100);
   const [revealKey, setRevealKey] = useState(false);
   const [keyLoading, setKeyLoading] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
@@ -97,6 +101,12 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
           setMcpKey(data.key);
           setMaskedMcpKey(data.maskedKey || '');
           setKeyCallCount(Number(data.callCount || 0));
+          if (data.credits) {
+            setBalanceUsd(data.credits.balanceUsd || '$1.00');
+            setGrantedUsd(data.credits.grantedUsd || '$1.00');
+            setBalanceCents(Number(data.credits.balanceCents ?? 100));
+            setGrantedCents(Number(data.credits.grantedCents ?? 100));
+          }
         }
       } catch {
         // ignore transient error
@@ -137,6 +147,12 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
       setMcpKey(data.key);
       setMaskedMcpKey(data.maskedKey || '');
       setKeyCallCount(0);
+      if (data.credits) {
+        setBalanceUsd(data.credits.balanceUsd || '$1.00');
+        setGrantedUsd(data.credits.grantedUsd || '$1.00');
+        setBalanceCents(Number(data.credits.balanceCents ?? 100));
+        setGrantedCents(Number(data.credits.grantedCents ?? 100));
+      }
       setRevealKey(true);
     } catch (err) {
       setMcpError(err instanceof Error ? err.message : 'Rotate key failed');
@@ -491,21 +507,42 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                       ? '我的专属 LaunchCraft MCP API Key'
                       : 'My Personal LaunchCraft MCP API Key'}
                   </span>
-                  {mcpKey && (
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-mono text-emerald-700">
-                      {locale === 'zh' ? `已调用 ${keyCallCount} 次` : `${keyCallCount} calls`}
+                  {mcpKey ? (
+                    <>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-mono font-bold text-emerald-700">
+                        {locale === 'zh'
+                          ? `余额 ${balanceUsd} / ${grantedUsd}`
+                          : `Balance ${balanceUsd} / ${grantedUsd}`}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[10px] font-mono text-slate-600">
+                        {locale === 'zh' ? `已调用 ${keyCallCount} 次` : `${keyCallCount} calls`}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-mono font-bold text-amber-800">
+                      {locale === 'zh' ? '注册即赠 $1.00 额度' : '$1.00 Free Welcome Credit'}
                     </span>
                   )}
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {user
                     ? locale === 'zh'
-                      ? `已绑定账号 ${user.email || user.displayName}，凭此 Key 可在 Cursor / Claude / Antigravity 中直接调用全部 10 项 MCP 能力（253 款真实模板、Gemini 双图诊断、Banana 3 重做与三端合规校验）。`
-                      : `Bound to ${user.email || user.displayName}. Use this key in Cursor, Claude, or Antigravity to invoke all 10 LaunchCraft MCP tools.`
+                      ? `已绑定账号 ${user.email || user.displayName}（新用户已赠 $1.00 额度：253 款模板检索与合规校验免费 · Gemini 诊断 $0.02/次 · Banana 3 出图 $0.08/次）。`
+                      : `Bound to ${user.email || user.displayName} ($1.00 welcome credit included: templates & audits $0.00 · Gemini diagnose $0.02 · Banana 3 render $0.08).`
                     : locale === 'zh'
-                      ? '登录 Google 账号后，系统将为你自动签发专属 lc_live_... API Key，用来接入 MCP 完成选模板、双图诊断、Banana 3 重做与三端合规发版。'
-                      : 'Sign in with Google to receive your personal lc_live_... MCP API key for Cursor, Claude, and Antigravity.'}
+                      ? '登录注册即赠 $1.00 AI 体验额度并签发专属 lc_live_... MCP Key，可在 Cursor / Claude / Antigravity 中直接调用全部 11 项能力。'
+                      : 'Sign up with Google to get $1.00 free AI credit + your personal lc_live_... MCP API key for Cursor, Claude, and Antigravity.'}
                 </p>
+                {user && grantedCents > 0 && (
+                  <div className="mt-2 max-w-xs h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-500 rounded-full transition-all"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, Math.round((balanceCents / grantedCents) * 100)))}%`,
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -640,6 +677,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
           <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
             <div className="flex flex-wrap gap-2">
               {[
+                'get_account_credits',
                 'search_store_templates',
                 'get_template_teardown',
                 'get_listing_package',
