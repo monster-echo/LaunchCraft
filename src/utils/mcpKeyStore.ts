@@ -12,6 +12,8 @@ export const CREDIT_COSTS_CENTS = {
   remake_visual_4k: 18, // $0.18 per 4K Nano Banana 3 render / upscale
   remake_visual_8k: 45, // $0.45 per 8K Nano Banana 3 render / upscale
   layer_decompose: 12, // $0.12 per Nano Banana 3 multi-layer RGBA decomposition
+  preview_video_720p: 55, // $0.55 per 5-8s 720p Omni 1.2 Flash App Preview clip
+  preview_video_1080p: 85, // $0.85 per 5-8s 1080p Omni 1.2 Flash App Preview clip
   free_tool: 0,
 } as const;
 
@@ -54,6 +56,7 @@ export interface McpKeyRecord {
   /** Cumulative spent credits in USD cents */
   spentCents: number;
   recentTransactions: CreditTransaction[];
+  processedTopUpIds?: string[];
   revoked?: boolean;
 }
 
@@ -251,5 +254,66 @@ export class McpKeyStore {
     ].slice(0, 20);
     this.persist();
     return { ok: true, balanceCents: record.balanceCents, spentCents: record.spentCents };
+  }
+
+  /**
+   * Idempotently credits an owner's active MCP key (e.g. from Creem / Lemon Squeezy webhook).
+   * If the user does not have an active key yet, auto-issues one first so paid credits are never lost.
+   */
+  topUpCredits(input: {
+    ownerId: string;
+    ownerEmail?: string;
+    ownerName?: string;
+    addCents: number;
+    reason: string;
+    idempotencyKey?: string;
+  }): {
+    ok: boolean;
+    duplicate?: boolean;
+    record: McpKeyRecord;
+    balanceCents: number;
+    grantedCents: number;
+  } {
+    const addCents = Math.max(0, Math.round(input.addCents));
+    const record = this.issueOrGet(
+      input.ownerId,
+      input.ownerEmail || `${input.ownerId}@launchcraft.local`,
+      input.ownerName || 'LaunchCraft Maker'
+    );
+    const dedup = input.idempotencyKey?.trim();
+    if (dedup) {
+      const seen = record.processedTopUpIds || [];
+      if (seen.includes(dedup)) {
+        return {
+          ok: true,
+          duplicate: true,
+          record,
+          balanceCents: record.balanceCents,
+          grantedCents: record.grantedCents,
+        };
+      }
+      record.processedTopUpIds = [dedup, ...seen].slice(0, 100);
+    }
+    if (addCents > 0) {
+      record.grantedCents += addCents;
+      record.balanceCents += addCents;
+      record.recentTransactions = [
+        {
+          action: input.reason || 'credit_topup',
+          costCents: -addCents,
+          balanceAfterCents: record.balanceCents,
+          timestampIso: new Date().toISOString(),
+        },
+        ...record.recentTransactions,
+      ].slice(0, 20);
+      this.persist();
+    }
+    return {
+      ok: true,
+      duplicate: false,
+      record,
+      balanceCents: record.balanceCents,
+      grantedCents: record.grantedCents,
+    };
   }
 }

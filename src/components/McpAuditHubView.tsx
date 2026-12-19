@@ -12,6 +12,9 @@ import {
   RefreshCw,
   Rocket,
   ShieldCheck,
+  UploadCloud,
+  Video,
+  Wallet,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -71,6 +74,119 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   const [testingTool, setTestingTool] = useState<string | null>(null);
   const [rpcOutput, setRpcOutput] = useState('');
   const [mcpError, setMcpError] = useState('');
+
+  // Phase 3: Non-expiring credit top-up (Creem / Lemon Squeezy), Direct Store Upload & Omni 1.2 Flash App Preview Video
+  const [checkoutLoadingSku, setCheckoutLoadingSku] = useState<string | null>(null);
+  const [billingNote, setBillingNote] = useState('');
+  const [storePublishLoading, setStorePublishLoading] = useState<'apple' | 'google_play' | null>(null);
+  const [storePublishOutput, setStorePublishOutput] = useState('');
+  const [videoGenerating, setVideoGenerating] = useState(false);
+  const [videoResolution, setVideoResolution] = useState<'720p' | '1080p'>('720p');
+  const [generatedVideoUrl, setGeneratedVideoUrl] = useState('');
+  const [videoNote, setVideoNote] = useState('');
+
+  const handleCheckoutPack = async (skuId: 'pack_10' | 'pack_30' | 'pack_100') => {
+    if (!user?.uid) {
+      onGoogleSignIn();
+      return;
+    }
+    setCheckoutLoadingSku(skuId);
+    setBillingNote('');
+    try {
+      const resp = await fetch('/api/billing/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          skuId,
+          ownerId: user.uid,
+          ownerEmail: user.email || '',
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        checkoutUrl?: string;
+        message?: string;
+        error?: string;
+      };
+      if (data.ok && data.checkoutUrl) {
+        window.open(data.checkoutUrl, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      setBillingNote(data.message || data.error || 'Checkout provider is not configured yet.');
+    } catch (err) {
+      setBillingNote(err instanceof Error ? err.message : 'Checkout request failed.');
+    } finally {
+      setCheckoutLoadingSku(null);
+    }
+  };
+
+  const handleDryRunPublish = async (store: 'apple' | 'google_play') => {
+    setStorePublishLoading(store);
+    setStorePublishOutput('');
+    try {
+      const resp = await fetch('/api/store/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ store, project, dryRun: true }),
+      });
+      const data = await resp.json();
+      setStorePublishOutput(JSON.stringify(data, null, 2));
+    } catch (err) {
+      setStorePublishOutput(err instanceof Error ? err.message : 'Publish check failed.');
+    } finally {
+      setStorePublishLoading(null);
+    }
+  };
+
+  const handleGeneratePreviewVideo = async () => {
+    const screenshots = project.apple.screenshots.filter((s) => Boolean(s.imageUrl));
+    const firstFrameUrl = screenshots[0]?.imageUrl;
+    const lastFrameUrl = screenshots[1]?.imageUrl;
+    if (!firstFrameUrl) {
+      setVideoNote(
+        locale === 'zh'
+          ? '请先在画布中准备至少 1 张 Apple 截图作为首帧。'
+          : 'Add at least 1 Apple screenshot in Studio first as the keyframe.'
+      );
+      return;
+    }
+    setVideoGenerating(true);
+    setVideoNote('');
+    try {
+      const resp = await fetch('/api/ai/generate-preview-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          firstFrameUrl,
+          lastFrameUrl,
+          aspectRatio: '9:16',
+          resolution: videoResolution,
+          durationSec: 6,
+          ownerId: user?.uid || '',
+          prompt: `Smooth high-converting App Store Preview motion transition for ${project.apple.title}: ${project.apple.subtitle}`,
+        }),
+      });
+      const data = (await resp.json()) as {
+        videoUrl?: string;
+        applePreviewSpec?: string;
+        error?: string;
+        credits?: { balanceUsd?: string };
+      };
+      if (!resp.ok || !data.videoUrl) {
+        setVideoNote(data.error || 'Video generation failed.');
+        return;
+      }
+      setGeneratedVideoUrl(data.videoUrl);
+      setVideoNote(data.applePreviewSpec || 'App Preview MP4 ready.');
+      if (data.credits?.balanceUsd) {
+        setBalanceUsd(data.credits.balanceUsd);
+      }
+    } catch (err) {
+      setVideoNote(err instanceof Error ? err.message : 'Video generation failed.');
+    } finally {
+      setVideoGenerating(false);
+    }
+  };
 
   // Auto-fetch or auto-issue user's personal MCP API Key when signed in
   useEffect(() => {
@@ -740,6 +856,162 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                     ? '点击上方 MCP 工具按钮，实时验证 JSON-RPC 2.0 响应。'
                     : 'Click a tool above to invoke your live JSON-RPC 2.0 MCP endpoint.')}
               </pre>
+            </div>
+          </div>
+
+          {/* Phase 3: Non-Expiring Credit Packs (Creem / Lemon Squeezy) */}
+          <div className="rounded-2xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-[var(--lc-light-text)]" />
+                <h4 className="text-sm font-bold text-[var(--lc-light-text)]">
+                  {locale === 'zh'
+                    ? '永不过期算力点数包（Creem / Lemon Squeezy）'
+                    : 'Non-Expiring Credit Packs (Creem / Lemon Squeezy)'}
+                </h4>
+              </div>
+              <span className="text-[11px] font-mono text-[var(--lc-light-text-muted)]">
+                {locale === 'zh' ? '无需订阅 · 永久有效' : 'No subscription · Never expires'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {(
+                [
+                  { id: 'pack_10', title: 'Indie Pack', pay: '$9', credit: '$10.00 credit', sub: '~125 Banana 3 renders' },
+                  { id: 'pack_30', title: 'Launch Pack', pay: '$25', credit: '$30.00 credit', sub: '~375 renders + videos' },
+                  { id: 'pack_100', title: 'Studio Pack', pay: '$79', credit: '$100.00 credit', sub: 'Multi-app studio scale' },
+                ] as const
+              ).map((pack) => (
+                <button
+                  key={pack.id}
+                  type="button"
+                  disabled={checkoutLoadingSku !== null}
+                  onClick={() => void handleCheckoutPack(pack.id)}
+                  className="text-left p-3.5 rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-bg)] hover:border-[var(--lc-accent)] transition-colors space-y-1"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-[var(--lc-light-text)]">{pack.title}</span>
+                    <span className="text-sm font-mono font-bold text-[var(--lc-light-text)]">
+                      {checkoutLoadingSku === pack.id ? '...' : pack.pay}
+                    </span>
+                  </div>
+                  <div className="text-xs font-mono text-[var(--lc-light-text)]">{pack.credit}</div>
+                  <div className="text-[11px] text-[var(--lc-light-text-muted)]">{pack.sub}</div>
+                </button>
+              ))}
+            </div>
+
+            {billingNote && (
+              <p className="text-xs font-mono p-3 rounded-xl bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] text-[var(--lc-light-text-muted)]">
+                {billingNote}
+              </p>
+            )}
+          </div>
+
+          {/* Phase 3: Direct Store Upload (MCP #12) + Omni 1.2 Flash App Preview Video (MCP #13) */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-2xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <UploadCloud className="w-4 h-4 text-[var(--lc-light-text)]" />
+                  <h4 className="text-sm font-bold text-[var(--lc-light-text)]">
+                    {locale === 'zh' ? '应用商店直传预检（MCP #12）' : 'Direct Store Upload (MCP #12)'}
+                  </h4>
+                </div>
+                <span className="text-[10px] font-mono text-[var(--lc-light-text-muted)]">ASC v1 · Play v3</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={storePublishLoading !== null}
+                  onClick={() => void handleDryRunPublish('apple')}
+                  className="h-8 px-3 rounded-lg bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                >
+                  {storePublishLoading === 'apple' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Rocket className="w-3 h-3" />}
+                  {locale === 'zh' ? '预检 App Store Connect' : 'Verify App Store Connect'}
+                </button>
+                <button
+                  type="button"
+                  disabled={storePublishLoading !== null}
+                  onClick={() => void handleDryRunPublish('google_play')}
+                  className="h-8 px-3 rounded-lg border border-[var(--lc-light-border)] bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[var(--lc-accent)] disabled:opacity-50"
+                >
+                  {storePublishLoading === 'google_play' ? <Loader2 className="w-3 h-3 animate-spin" /> : <UploadCloud className="w-3 h-3" />}
+                  {locale === 'zh' ? '预检 Google Play' : 'Verify Google Play'}
+                </button>
+              </div>
+              {storePublishOutput && (
+                <pre className="p-3 rounded-xl bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] text-[10px] font-mono text-[var(--lc-light-text)] max-h-40 overflow-auto">
+                  {storePublishOutput}
+                </pre>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Video className="w-4 h-4 text-[var(--lc-light-text)]" />
+                  <h4 className="text-sm font-bold text-[var(--lc-light-text)]">
+                    {locale === 'zh' ? 'App Preview 宣传视频（MCP #13）' : 'App Preview Video (MCP #13)'}
+                  </h4>
+                </div>
+                <span className="text-[10px] font-mono text-[var(--lc-light-text-muted)]">Omni 1.2 Flash</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-[var(--lc-light-border)] p-0.5 bg-[var(--lc-light-bg)]">
+                  {(['720p', '1080p'] as const).map((res) => (
+                    <button
+                      key={res}
+                      type="button"
+                      onClick={() => setVideoResolution(res)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-mono transition-colors ${
+                        videoResolution === res
+                          ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                          : 'text-[var(--lc-light-text-muted)]'
+                      }`}
+                    >
+                      {res} ({res === '720p' ? '$0.55' : '$0.85'})
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={videoGenerating}
+                  onClick={() => void handleGeneratePreviewVideo()}
+                  className="h-8 px-3 rounded-lg bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                >
+                  {videoGenerating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
+                  {videoGenerating
+                    ? locale === 'zh'
+                      ? '生成中...'
+                      : 'Generating...'
+                    : locale === 'zh'
+                      ? '从首屏生成 6s 视频'
+                      : 'Generate 6s Preview'}
+                </button>
+              </div>
+              {videoNote && (
+                <p className="text-[11px] font-mono text-[var(--lc-light-text-muted)]">{videoNote}</p>
+              )}
+              {generatedVideoUrl && (
+                <div className="space-y-2">
+                  <video
+                    src={generatedVideoUrl}
+                    controls
+                    playsInline
+                    className="w-full max-h-56 rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-dark-bg)]"
+                  />
+                  <a
+                    href={generatedVideoUrl}
+                    download
+                    className="inline-flex items-center gap-1.5 text-xs font-mono underline text-[var(--lc-light-text)]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {locale === 'zh' ? '下载 MP4 预览视频' : 'Download Preview MP4'}
+                  </a>
+                </div>
+              )}
             </div>
           </div>
         </div>

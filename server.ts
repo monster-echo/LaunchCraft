@@ -35,6 +35,19 @@ import {
   type McpKeyRecord,
 } from './src/utils/mcpKeyStore';
 import {
+  BILLING_SKUS,
+  createHostedCheckout,
+  getActiveBillingProvider,
+  parseCreemWebhook,
+  parseLemonSqueezyWebhook,
+  verifyHmacHexSignature,
+  type BillingSkuId,
+} from './src/utils/billingProvider';
+import {
+  publishToAppStoreConnect,
+  publishToGooglePlay,
+} from './src/utils/storePublisher';
+import {
   clampTranslationBundle,
   resolveLocaleSpec,
 } from './src/utils/localizationBatch';
@@ -62,6 +75,7 @@ const GENERATED_DIR = path.resolve(DATA_DIR, 'generated_assets');
 const MCP_DIR = path.resolve(DATA_DIR, 'mcp_packages');
 const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-helium';
 const GEMINI_IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-3';
+const GEMINI_VIDEO_MODEL = process.env.GEMINI_VIDEO_MODEL || 'gemini-omni-1.2-flash';
 
 fs.mkdirSync(GENERATED_DIR, { recursive: true });
 fs.mkdirSync(MCP_DIR, { recursive: true });
@@ -698,7 +712,14 @@ try {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '50mb' }));
+  app.use(
+    express.json({
+      limit: '50mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
 
   // 0. Health check
   app.get('/api/health', (_req, res) => {
@@ -706,11 +727,277 @@ async function startServer() {
       ok: true,
       service: 'launchcraft-studio',
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      billingProvider: getActiveBillingProvider(),
       models: {
         text: GEMINI_TEXT_MODEL,
         image: GEMINI_IMAGE_MODEL,
+        video: GEMINI_VIDEO_MODEL,
       },
     });
+  });
+
+  // 0b. Universal Billing (Creem / Lemon Squeezy — Non-Expiring Credit Packs & Subscriptions)
+  app.get('/api/billing/skus', (_req, res) => {
+    res.json({
+      provider: getActiveBillingProvider(),
+      configured: Boolean(getActiveBillingProvider()),
+      skus: Object.values(BILLING_SKUS),
+    });
+  });
+
+  app.post('/api/billing/checkout', async (req, res) => {
+    try {
+      const skuId = String(req.body?.skuId || 'pack_10').trim() as BillingSkuId;
+      const ownerId = String(req.body?.ownerId || '').trim();
+      const ownerEmail = String(req.body?.ownerEmail || '').trim() || undefined;
+      if (!ownerId) {
+        return res.status(400).json({ error: 'Sign in first so paid credits can be linked to your account.' });
+      }
+      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
+      const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || `localhost:${PORT}`;
+      const successUrl = String(req.body?.successUrl || `${proto}://${host}/?billing=success&sku=${encodeURIComponent(skuId)}`);
+      const result = await createHostedCheckout({
+        skuId,
+        ownerId,
+        ownerEmail,
+        successUrl,
+      });
+      return res.json(result);
+    } catch (error) {
+      return res.status(500).json({
+        error: error instanceof Error ? error.message : 'Checkout creation failed.',
+      });
+    }
+  });
+
+  app.post('/api/billing/webhook/creem', (req, res) => {
+    const secret = process.env.CREEM_WEBHOOK_SECRET?.trim() || '';
+    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
+    if (secret && !verifyHmacHexSignature(rawBody, req.get('creem-signature'), secret)) {
+      return res.status(401).json({ error: 'Invalid Creem webhook signature.' });
+    }
+    const parsed = parseCreemWebhook((req.body || {}) as Record<string, unknown>);
+    if (!parsed) return res.status(200).json({ received: true, ignored: 'missing_owner_id' });
+    if (!parsed.paid) return res.status(200).json({ received: true, ignored: parsed.eventType });
+    const credited = mcpKeyStore.topUpCredits({
+      ownerId: parsed.ownerId,
+      ownerEmail: parsed.ownerEmail,
+      addCents: parsed.creditGrantCents,
+      reason: `creem:${parsed.skuId}`,
+      idempotencyKey: parsed.eventId,
+    });
+    return res.json({
+      received: true,
+      duplicate: credited.duplicate,
+      balanceUsd: formatUsdFromCents(credited.balanceCents),
+    });
+  });
+
+  app.post('/api/billing/webhook/lemonsqueezy', (req, res) => {
+    const secret = process.env.LEMONSQUEEZY_WEBHOOK_SECRET?.trim() || '';
+    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
+    if (secret && !verifyHmacHexSignature(rawBody, req.get('x-signature'), secret)) {
+      return res.status(401).json({ error: 'Invalid Lemon Squeezy webhook signature.' });
+    }
+    const parsed = parseLemonSqueezyWebhook((req.body || {}) as Record<string, unknown>);
+    if (!parsed) return res.status(200).json({ received: true, ignored: 'missing_owner_id' });
+    if (!parsed.paid) return res.status(200).json({ received: true, ignored: parsed.eventType });
+    const credited = mcpKeyStore.topUpCredits({
+      ownerId: parsed.ownerId,
+      ownerEmail: parsed.ownerEmail,
+      addCents: parsed.creditGrantCents,
+      reason: `lemonsqueezy:${parsed.skuId}`,
+      idempotencyKey: parsed.eventId,
+    });
+    return res.json({
+      received: true,
+      duplicate: credited.duplicate,
+      balanceUsd: formatUsdFromCents(credited.balanceCents),
+    });
+  });
+
+  // 0c. Direct Store Upload (App Store Connect API v1 & Google Play Android Publisher v3)
+  app.post('/api/store/publish', async (req, res) => {
+    try {
+      const store = req.body?.store === 'google_play' ? 'google_play' : 'apple';
+      const project = req.body?.project as ListingProject | undefined;
+      if (!project?.apple || !project?.googlePlay) {
+        return res.status(400).json({ error: 'Missing listing project payload.' });
+      }
+      const dryRun = req.body?.dryRun !== false;
+      const result =
+        store === 'google_play'
+          ? await publishToGooglePlay({
+              project,
+              credentials: req.body?.credentials,
+              dryRun,
+            })
+          : await publishToAppStoreConnect({
+              project,
+              credentials: req.body?.credentials,
+              dryRun,
+            });
+      return res.json(result);
+    } catch (error) {
+      return res.status(500).json({
+        error: error instanceof Error ? error.message : 'Direct store upload failed.',
+      });
+    }
+  });
+
+  // 0d. Gemini Omni 1.2 Flash App Preview Video Generator
+  async function runOmniAppPreviewVideo(input: {
+    firstFrameUrl: string;
+    lastFrameUrl?: string;
+    prompt: string;
+    aspectRatio?: '9:16' | '16:9';
+    resolution?: '720p' | '1080p';
+    durationSec?: number;
+  }) {
+    const ai = getAiClient();
+    const aspectRatio = input.aspectRatio === '16:9' ? '16:9' : '9:16';
+    const resolution = input.resolution === '720p' ? '720p' : '1080p';
+    const duration = Math.min(10, Math.max(3, Math.round(Number(input.durationSec || 6))));
+
+    const firstImg = await resolveImageAnySource(input.firstFrameUrl);
+    if (!firstImg) {
+      throw new Error('Could not load first-frame screenshot for App Preview video.');
+    }
+    const lastImg = input.lastFrameUrl ? await resolveImageAnySource(input.lastFrameUrl) : null;
+
+    const inputParts: Array<Record<string, unknown>> = [
+      {
+        type: 'text',
+        text:
+          input.prompt.trim() ||
+          'Smooth, high-retention mobile App Store Preview animation showcasing the core gameplay and UI motion cleanly, zero watermarks, crisp typography, commercial App Store Preview quality.',
+      },
+      {
+        type: 'image',
+        data: firstImg.data,
+        mime_type: firstImg.mimeType,
+        role: 'first_frame',
+      },
+    ];
+    if (lastImg) {
+      inputParts.push({
+        type: 'image',
+        data: lastImg.data,
+        mime_type: lastImg.mimeType,
+        role: 'last_frame',
+      });
+    }
+
+    const interactionsClient = (
+      ai as unknown as {
+        interactions?: {
+          create: (req: Record<string, unknown>) => Promise<Record<string, unknown>>;
+        };
+      }
+    ).interactions;
+
+    if (!interactionsClient?.create) {
+      throw new Error('Installed @google/genai SDK does not expose interactions.create.');
+    }
+
+    const interaction = await interactionsClient.create({
+      model: GEMINI_VIDEO_MODEL,
+      input: inputParts,
+      response_modalities: ['video'],
+      generation_config: {
+        video_config: {
+          aspect_ratio: aspectRatio,
+          resolution,
+          duration_seconds: duration,
+        },
+      },
+    });
+
+    const outputs = (interaction.outputs || []) as Array<Record<string, unknown>>;
+    const videoPart = outputs.find(
+      (o) => o.type === 'video' || (typeof o.data === 'string' && String(o.mime_type || '').startsWith('video/'))
+    );
+    let videoBuffer: Buffer | null = null;
+    if (videoPart && typeof videoPart.data === 'string') {
+      videoBuffer = Buffer.from(videoPart.data, 'base64');
+    } else if (videoPart && typeof videoPart.uri === 'string') {
+      const dl = await fetch(videoPart.uri, {
+        headers: process.env.GEMINI_API_KEY ? { 'x-goog-api-key': process.env.GEMINI_API_KEY } : {},
+      });
+      if (dl.ok) {
+        videoBuffer = Buffer.from(await dl.arrayBuffer());
+      }
+    }
+
+    if (!videoBuffer || videoBuffer.length === 0) {
+      throw new Error('Omni 1.2 Flash completed without returning a video binary.');
+    }
+
+    const filename = `omni_preview_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.mp4`;
+    const fullPath = path.join(GENERATED_DIR, filename);
+    fs.writeFileSync(fullPath, videoBuffer);
+
+    return {
+      ok: true,
+      videoUrl: `/generated/${filename}`,
+      model: GEMINI_VIDEO_MODEL,
+      aspectRatio,
+      resolution,
+      durationSec: duration,
+      bytes: videoBuffer.length,
+      applePreviewSpec:
+        aspectRatio === '9:16'
+          ? 'Apple App Preview portrait (transcode to 886x1920 H.264 30fps via ffmpeg for App Store Connect)'
+          : 'Google Play / Landscape App Preview (1920x1080 H.264)',
+    };
+  }
+
+  app.post('/api/ai/generate-preview-video', async (req, res) => {
+    try {
+      const firstFrameUrl = String(req.body?.firstFrameUrl || '').trim();
+      if (!firstFrameUrl) {
+        return res.status(400).json({ error: 'firstFrameUrl is required.' });
+      }
+      const resolution = req.body?.resolution === '720p' ? '720p' : '1080p';
+      const costCents =
+        resolution === '720p'
+          ? CREDIT_COSTS_CENTS.preview_video_720p
+          : CREDIT_COSTS_CENTS.preview_video_1080p;
+      const ownerId = String(req.body?.ownerId || '').trim();
+      const ownerRecord = ownerId ? mcpKeyStore.getActiveByOwner(ownerId) : null;
+      if (ownerRecord && !mcpKeyStore.hasSufficientCredits(ownerRecord, costCents)) {
+        return res.status(402).json({
+          error: `Insufficient credits (${formatUsdFromCents(ownerRecord.balanceCents)} remaining; ${resolution} App Preview video costs ${formatUsdFromCents(costCents)}).`,
+        });
+      }
+
+      const result = await runOmniAppPreviewVideo({
+        firstFrameUrl,
+        lastFrameUrl: req.body?.lastFrameUrl ? String(req.body.lastFrameUrl) : undefined,
+        prompt: String(req.body?.prompt || ''),
+        aspectRatio: req.body?.aspectRatio === '16:9' ? '16:9' : '9:16',
+        resolution,
+        durationSec: Number(req.body?.durationSec || 6),
+      });
+
+      if (ownerRecord) {
+        mcpKeyStore.chargeCredits(ownerRecord, `generate_preview_video_${resolution}`, costCents);
+      }
+
+      return res.json({
+        ...result,
+        credits: ownerRecord
+          ? {
+              chargedUsd: formatUsdFromCents(costCents),
+              balanceUsd: formatUsdFromCents(ownerRecord.balanceCents),
+            }
+          : undefined,
+      });
+    } catch (error) {
+      return res.status(500).json({
+        error: error instanceof Error ? error.message : 'App Preview video generation failed.',
+      });
+    }
   });
 
   // 0a. Full 240+ Real Published Top-Chart Template Catalog (served from server so client bundle stays slim)
@@ -2917,6 +3204,41 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         'Return a file-path-to-content map ready to write into Fastlane / App Store Connect / Play Console / HarmonyOS submission folders.',
       inputSchema: { type: 'object', properties: { packageId: { type: 'string' } }, required: [] },
     },
+    {
+      name: 'upload_store_listing',
+      description:
+        'Dry-run verify or push localized metadata directly to App Store Connect API v1 or Google Play Android Publisher v3.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          packageId: { type: 'string' },
+          store: { type: 'string', enum: ['apple', 'google_play'] },
+          dryRun: { type: 'boolean', description: 'Default true. Set false with credentials to push live.' },
+          credentials: {
+            type: 'object',
+            description: 'ASC (issuerId, keyId, privateKeyPem, appId/bundleId) or Google Play (clientEmail, privateKeyPem, packageName).',
+          },
+        },
+        required: ['store'],
+      },
+    },
+    {
+      name: 'generate_app_preview_video',
+      description:
+        'Generate a 3-10s 720p ($0.55) or 1080p ($0.85) App Store / Google Play Preview video from first/last keyframe screenshots using Gemini Omni 1.2 Flash.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          firstFrameUrl: { type: 'string' },
+          lastFrameUrl: { type: 'string' },
+          prompt: { type: 'string' },
+          aspectRatio: { type: 'string', enum: ['9:16', '16:9'] },
+          resolution: { type: 'string', enum: ['720p', '1080p'] },
+          durationSec: { type: 'number' },
+        },
+        required: ['firstFrameUrl'],
+      },
+    },
   ];
 
   async function handleMcpJsonRpc(
@@ -3015,7 +3337,11 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
             ? getRemakeVisualCostCents(typeof args.imageSize === 'string' ? args.imageSize : undefined)
             : toolName === 'decompose_visual_layers'
               ? CREDIT_COSTS_CENTS.layer_decompose
-              : CREDIT_COSTS_CENTS.free_tool;
+              : toolName === 'generate_app_preview_video'
+                ? args.resolution === '720p'
+                  ? CREDIT_COSTS_CENTS.preview_video_720p
+                  : CREDIT_COSTS_CENTS.preview_video_1080p
+                : CREDIT_COSTS_CENTS.free_tool;
 
       if (verifiedRecord && toolCostCents > 0 && !mcpKeyStore.hasSufficientCredits(verifiedRecord, toolCostCents)) {
         res.status(402).json({
@@ -3290,6 +3616,30 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
               };
         } else if (toolName === 'export_fastlane_metadata') {
           payload = buildFastlaneExport(project);
+        } else if (toolName === 'upload_store_listing') {
+          const store = args.store === 'google_play' ? 'google_play' : 'apple';
+          const dryRun = args.dryRun !== false;
+          payload =
+            store === 'google_play'
+              ? await publishToGooglePlay({
+                  project,
+                  credentials: args.credentials as Record<string, string> | undefined,
+                  dryRun,
+                })
+              : await publishToAppStoreConnect({
+                  project,
+                  credentials: args.credentials as Record<string, string> | undefined,
+                  dryRun,
+                });
+        } else if (toolName === 'generate_app_preview_video') {
+          payload = await runOmniAppPreviewVideo({
+            firstFrameUrl: String(args.firstFrameUrl || ''),
+            lastFrameUrl: args.lastFrameUrl ? String(args.lastFrameUrl) : undefined,
+            prompt: String(args.prompt || ''),
+            aspectRatio: args.aspectRatio === '16:9' ? '16:9' : '9:16',
+            resolution: args.resolution === '720p' ? '720p' : '1080p',
+            durationSec: Number(args.durationSec || 6),
+          });
         } else {
           res.status(400).json({
             jsonrpc: '2.0',
