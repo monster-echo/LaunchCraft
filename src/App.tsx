@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   ArrowLeft,
   ChevronDown,
@@ -9,7 +10,6 @@ import {
   KeyRound,
   LayoutTemplate,
   LogOut,
-  Mail,
   Plus,
   Search,
   ShieldCheck,
@@ -42,11 +42,15 @@ import {
   saveStoredTemplates,
 } from './utils/assetStorage';
 import {
-  fetchCurrentSession,
-  logoutSession,
-  type AuthUser,
-} from './lib/authClient';
-import { AuthModal } from './components/AuthModal';
+  auth,
+  deleteProjectFromCloud,
+  fetchUserProjects,
+  fetchUserTemplates,
+  saveCustomTemplateToCloud,
+  saveProjectToCloud,
+  signInWithGoogle,
+  signOutUser,
+} from './lib/firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingPage } from './components/LandingPage';
 
@@ -75,6 +79,15 @@ interface CommandAction {
   icon: 'store' | 'templates' | 'import' | 'mcp' | 'pricing' | 'lang';
   run: () => void;
 }
+
+const GoogleMiniIcon = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" className="w-3.5 h-3.5 shrink-0">
+    <path
+      fill="currentColor"
+      d="M21.35 11.1H12v2.92h5.35c-.24 1.48-1.67 4.34-5.35 4.34-3.22 0-5.85-2.67-5.85-5.96S8.78 6.44 12 6.44c1.84 0 3.07.78 3.77 1.45l2.57-2.48C16.69 3.88 14.55 3 12 3 6.98 3 2.9 7.03 2.9 12s4.08 9 9.1 9c5.25 0 8.73-3.69 8.73-8.89 0-.6-.06-1.01-.15-1.01z"
+    />
+  </svg>
+);
 
 const LOCAL_REGION_KEY = 'launchcraft_store_region_v1';
 
@@ -106,13 +119,10 @@ function StudioApp() {
   const [catalogTemplates, setCatalogTemplates] = useState<StoreTemplate[]>([]);
   const [hydratingStore, setHydratingStore] = useState(false);
 
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [authLoading] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authEnterStudioAfter, setAuthEnterStudioAfter] = useState(false);
-  const [githubAuthEnabled, setGithubAuthEnabled] = useState(false);
 
   // Live MCP credit balance + account popover state
   const [creditBalanceUsd, setCreditBalanceUsd] = useState<string>('$1.00');
@@ -219,32 +229,16 @@ function StudioApp() {
   }, [storeRegion]);
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const session = await fetchCurrentSession();
-        if (cancelled) return;
-        setUser(session.user);
-        setGithubAuthEnabled(Boolean(session.providers?.github));
-        if (!session.user) {
-          setActivePlan(null);
-          setCreditBalanceUsd('$1.00');
-          setAccountMenuOpen(false);
-        }
-        const params = new URLSearchParams(window.location.search);
-        if (params.get('studio') === '1') {
-          setSurface('studio');
-          window.history.replaceState({}, '', window.location.pathname);
-        }
-      } catch {
-        // Offline / server unavailable keeps guest mode
-      } finally {
-        if (!cancelled) setAuthReady(true);
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      if (!nextUser) {
+        setActivePlan(null);
+        setCreditBalanceUsd('$1.00');
+        setAccountMenuOpen(false);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
+      setAuthReady(true);
+    });
+    return unsubscribe;
   }, []);
 
   const uid = user?.uid;
@@ -275,6 +269,36 @@ function StudioApp() {
     };
   }, [authReady, uid, openSheet]);
 
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [cloudProjects, cloudTemplates] = await Promise.all([
+          fetchUserProjects(uid),
+          fetchUserTemplates(uid),
+        ]);
+        if (cancelled) return;
+        if (cloudProjects.length > 0) {
+          setProjects((prev) => {
+            const existingIds = new Set(cloudProjects.map((p) => p.id));
+            const demos = prev.filter((p) => !existingIds.has(p.id));
+            return [...cloudProjects, ...demos];
+          });
+          setActiveProjectId(cloudProjects[0].id);
+        }
+        if (cloudTemplates.length > 0) {
+          setCustomTemplates(cloudTemplates);
+        }
+      } catch (err) {
+        console.error('Failed loading cloud workspace:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, uid]);
+
   // Dismiss account popover on outside click
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -294,6 +318,17 @@ function StudioApp() {
     () => projects.find((p) => p.id === activeProjectId) || projects[0],
     [projects, activeProjectId]
   );
+
+  // Silently auto-sync active project changes to Firestore when signed in
+  useEffect(() => {
+    if (!authReady || !uid || !activeProject) return;
+    const timer = window.setTimeout(() => {
+      void saveProjectToCloud(activeProject, uid).catch((err) => {
+        console.error('Auto-sync failed:', err);
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [authReady, uid, activeProject]);
 
   const hydratedCuratedTemplates = useMemo(
     () =>
@@ -361,10 +396,18 @@ function StudioApp() {
     const remaining = projects.filter((p) => p.id !== toDelete.id);
     setProjects(remaining);
     setActiveProjectId(remaining[0].id);
+    if (user?.uid) {
+      await deleteProjectFromCloud(toDelete.id).catch((err) => {
+        console.error('Cloud delete failed:', err);
+      });
+    }
   };
 
   const handleAddCustomTemplate = async (tpl: StoreTemplate) => {
     setCustomTemplates((prev) => [tpl, ...prev.filter((item) => item.id !== tpl.id)]);
+    if (user?.uid) {
+      await saveCustomTemplateToCloud(tpl, user.uid);
+    }
   };
 
   const handleEnterStudio = (templateId?: string) => {
@@ -392,16 +435,30 @@ function StudioApp() {
     }, 60);
   }, []);
 
-  const handleOpenSignIn = (enterStudioOnSuccess = true) => {
+  const handleGoogleSignIn = async (enterStudioOnSuccess = true) => {
     setAuthError('');
-    setAuthEnterStudioAfter(enterStudioOnSuccess);
-    setAuthModalOpen(true);
+    setAuthLoading(true);
+    try {
+      await signInWithGoogle();
+      if (enterStudioOnSuccess) {
+        setSurface('studio');
+      }
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : locale === 'zh'
+            ? 'Google 登录已取消或暂不可用'
+            : 'Google Sign-In was cancelled or unavailable.'
+      );
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
   const handleSignOut = async () => {
     setAccountMenuOpen(false);
-    await logoutSession();
-    setUser(null);
+    await signOutUser();
     setOpenSheet(null);
     setActivePlan(null);
     setSurface('landing');
@@ -700,23 +757,11 @@ function StudioApp() {
           templates={hydratedCuratedTemplates}
           pricingStrings={t.pricing}
           onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'zh' : 'en'))}
-          onGoogleSignIn={() => handleOpenSignIn(true)}
+          onGoogleSignIn={() => void handleGoogleSignIn(true)}
           onEnterStudio={handleEnterStudio}
           onBrowseTemplates={handleBrowseTemplates}
           onSelectPlan={setActivePlan}
           onDismissError={() => setAuthError('')}
-        />
-        <AuthModal
-          open={authModalOpen}
-          locale={locale}
-          githubEnabled={githubAuthEnabled}
-          onClose={() => setAuthModalOpen(false)}
-          onAuthenticated={(authedUser) => {
-            setUser(authedUser);
-            if (authEnterStudioAfter) {
-              setSurface('studio');
-            }
-          }}
         />
         {commandPaletteModal}
       </>
@@ -1004,10 +1049,10 @@ function StudioApp() {
             <button
               type="button"
               disabled={authLoading}
-              onClick={() => handleOpenSignIn(false)}
+              onClick={() => void handleGoogleSignIn(false)}
               className="h-8 px-3 text-xs font-semibold text-[var(--lc-studio-ink)] bg-[var(--lc-studio-surface)] hover:bg-[var(--lc-studio-surface-2)] border border-[var(--lc-studio-border)] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <Mail className="w-3.5 h-3.5 shrink-0" />
+              <GoogleMiniIcon />
               <span className="hidden sm:inline">
                 {authLoading ? '...' : t.nav.signIn}
               </span>
@@ -1158,7 +1203,7 @@ function StudioApp() {
                     user={user}
                     locale={locale}
                     strings={t.mcp}
-                    onGoogleSignIn={() => handleOpenSignIn(false)}
+                    onGoogleSignIn={() => void handleGoogleSignIn(false)}
                     onUpdateProject={handleUpdateProject}
                   />
                 )}
@@ -1167,19 +1212,6 @@ function StudioApp() {
           </div>
         </div>
       )}
-
-      <AuthModal
-        open={authModalOpen}
-        locale={locale}
-        githubEnabled={githubAuthEnabled}
-        onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(authedUser) => {
-          setUser(authedUser);
-          if (authEnterStudioAfter) {
-            setSurface('studio');
-          }
-        }}
-      />
 
       {commandPaletteModal}
     </div>

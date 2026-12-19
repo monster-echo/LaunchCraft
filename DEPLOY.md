@@ -8,7 +8,7 @@ Recommended stack: **Japan or Singapore VPS** (`docker compose`) + **Cloudflare*
 git clone https://github.com/monster-echo/LaunchCraft.git
 cd LaunchCraft
 cp .env.example .env
-# Edit .env: set GEMINI_API_KEY, SESSION_SECRET, RESEND_API_KEY (and optional GITHUB_CLIENT_ID/SECRET)
+# Edit .env: set GEMINI_API_KEY (Firebase Auth & Firestore use firebase-applet-config.json)
 docker compose up -d --build
 ```
 
@@ -37,4 +37,5 @@ launchcraft.yourdomain.com {
 
 - **Static assets (`/assets/*`, `/demo/*`)**: Cache Everything, Edge TTL `1 year`.
 - **AI & MCP APIs (`/api/ai/*`, `/api/mcp*`, `/api/auth/*`)**: Bypass Cache (Nano Banana 3 renders take 15–30s; Cloudflare's default 100s origin timeout covers this cleanly).
-- **Persistent Data**: `./data` on the host stores `auth_users.json`, `mcp_keys.json`, `mcp_packages/`, and `generated_assets/`. Back up `./data` daily.
+- **Persistent Data**: `./data` on the host stores `mcp_keys.json`, `mcp_packages/`, and `generated_assets/`. User auth & cloud workspaces sync via Firebase.
+- **Firebase Authorized Domains**: Add your production domain (`launchcraft.yourdomain.com`) in Firebase Console → Authentication → Settings → Authorized domains.

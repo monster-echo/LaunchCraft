@@ -33,15 +33,6 @@ import {
   maskMcpKey,
   type McpKeyRecord,
 } from './src/utils/mcpKeyStore';
-import {
-  AuthStore,
-  SESSION_COOKIE_NAME,
-  deliverOtpEmail,
-  parseCookieHeader,
-  signSessionToken,
-  verifySessionToken,
-  type AuthUser,
-} from './src/utils/authStore';
 import type {
   ListingProject,
   PlatformId,
@@ -55,16 +46,11 @@ const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : __dirname;
 const GENERATED_DIR = path.resolve(DATA_DIR, 'generated_assets');
 const MCP_DIR = path.resolve(DATA_DIR, 'mcp_packages');
-const AUTH_USERS_FILE = path.resolve(DATA_DIR, 'auth_users.json');
-const SESSION_SECRET =
-  process.env.SESSION_SECRET ||
-  crypto.createHash('sha256').update(process.env.GEMINI_API_KEY || 'launchcraft-dev-secret').digest('hex');
 const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-helium';
 const GEMINI_IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-3';
 
 fs.mkdirSync(GENERATED_DIR, { recursive: true });
 fs.mkdirSync(MCP_DIR, { recursive: true });
-const authStore = new AuthStore(AUTH_USERS_FILE);
 
 function getAiClient(): GoogleGenAI {
   if (!process.env.GEMINI_API_KEY) {
@@ -536,161 +522,11 @@ async function startServer() {
       ok: true,
       service: 'launchcraft-studio',
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-      auth: {
-        emailOtp: true,
-        resendConfigured: Boolean(process.env.RESEND_API_KEY),
-        githubConfigured: Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
-      },
       models: {
         text: GEMINI_TEXT_MODEL,
         image: GEMINI_IMAGE_MODEL,
       },
     });
-  });
-
-  // 0-auth. Global + China-friendly Auth (Email 6-digit OTP + optional GitHub OAuth, zero Firebase)
-  function setSessionCookie(res: express.Response, user: AuthUser) {
-    const token = signSessionToken(user, SESSION_SECRET);
-    const isSecure = process.env.NODE_ENV === 'production' && process.env.COOKIE_INSECURE !== '1';
-    res.setHeader(
-      'Set-Cookie',
-      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}${isSecure ? '; Secure' : ''}`
-    );
-  }
-
-  function clearSessionCookie(res: express.Response) {
-    res.setHeader(
-      'Set-Cookie',
-      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
-    );
-  }
-
-  function getSessionUser(req: express.Request): AuthUser | null {
-    const cookies = parseCookieHeader(req.headers.cookie);
-    const decoded = verifySessionToken(cookies[SESSION_COOKIE_NAME], SESSION_SECRET);
-    if (!decoded) return null;
-    return authStore.getUserByUid(decoded.uid) || decoded;
-  }
-
-  app.get('/api/auth/me', (req, res) => {
-    const user = getSessionUser(req);
-    res.json({
-      authenticated: Boolean(user),
-      user,
-      providers: {
-        emailOtp: true,
-        github: Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
-      },
-    });
-  });
-
-  app.post('/api/auth/send-code', async (req, res) => {
-    try {
-      const email = String(req.body?.email || '').trim();
-      const created = authStore.createOtp(email);
-      if (!created.ok) {
-        return res.status(created.status).json({ error: created.error });
-      }
-      const delivery = await deliverOtpEmail(email, created.code);
-      return res.json({
-        ok: true,
-        delivery: delivery.delivery,
-        ...(delivery.devCode ? { devCode: delivery.devCode } : {}),
-      });
-    } catch (error) {
-      return res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to send verification code.',
-      });
-    }
-  });
-
-  app.post('/api/auth/verify-code', (req, res) => {
-    const email = String(req.body?.email || '').trim();
-    const code = String(req.body?.code || '').trim();
-    const result = authStore.verifyOtp(email, code);
-    if (!result.ok) {
-      return res.status(result.status).json({ error: result.error });
-    }
-    setSessionCookie(res, result.user);
-    // Auto-issue $1.00 welcome MCP key on sign-in
-    mcpKeyStore.issueOrGet(result.user.uid, result.user.email, result.user.displayName);
-    return res.json({
-      ok: true,
-      user: result.user,
-    });
-  });
-
-  app.post('/api/auth/logout', (_req, res) => {
-    clearSessionCookie(res);
-    return res.json({ ok: true });
-  });
-
-  app.get('/api/auth/github', (req, res) => {
-    const clientId = process.env.GITHUB_CLIENT_ID?.trim();
-    if (!clientId) {
-      return res.status(503).json({ error: 'GitHub OAuth is not configured on this server.' });
-    }
-    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
-    const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || `localhost:${PORT}`;
-    const redirectUri = `${proto}://${host}/api/auth/github/callback`;
-    const state = crypto.randomBytes(12).toString('hex');
-    const url = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=read:user%20user:email&state=${state}`;
-    return res.redirect(url);
-  });
-
-  app.get('/api/auth/github/callback', async (req, res) => {
-    const clientId = process.env.GITHUB_CLIENT_ID?.trim();
-    const clientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
-    const code = String(req.query.code || '').trim();
-    if (!clientId || !clientSecret || !code) {
-      return res.redirect('/?auth_error=github_config');
-    }
-    try {
-      const tokenResp = await fetch('https://github.com/login/oauth/access_token', {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code }),
-      });
-      const tokenJson = (await tokenResp.json()) as { access_token?: string };
-      if (!tokenJson.access_token) return res.redirect('/?auth_error=github_token');
-
-      const [profileResp, emailsResp] = await Promise.all([
-        fetch('https://api.github.com/user', {
-          headers: { Authorization: `Bearer ${tokenJson.access_token}`, 'User-Agent': 'LaunchCraft-Studio' },
-        }),
-        fetch('https://api.github.com/user/emails', {
-          headers: { Authorization: `Bearer ${tokenJson.access_token}`, 'User-Agent': 'LaunchCraft-Studio' },
-        }),
-      ]);
-      const profile = (await profileResp.json()) as {
-        login?: string;
-        name?: string;
-        email?: string;
-        avatar_url?: string;
-      };
-      const emails = (await emailsResp.json().catch(() => [])) as Array<{
-        email: string;
-        primary?: boolean;
-        verified?: boolean;
-      }>;
-      const primaryEmail =
-        emails.find((e) => e.primary && e.verified)?.email ||
-        emails.find((e) => e.verified)?.email ||
-        profile.email ||
-        `${profile.login || 'github-user'}@users.noreply.github.com`;
-
-      const user = authStore.upsertUser({
-        email: primaryEmail,
-        displayName: profile.name || profile.login || 'GitHub Maker',
-        photoURL: profile.avatar_url,
-        provider: 'github',
-      });
-      setSessionCookie(res, user);
-      mcpKeyStore.issueOrGet(user.uid, user.email, user.displayName);
-      return res.redirect('/?studio=1');
-    } catch {
-      return res.redirect('/?auth_error=github_failed');
-    }
   });
 
   // 0a. Full 240+ Real Published Top-Chart Template Catalog (served from server so client bundle stays slim)
