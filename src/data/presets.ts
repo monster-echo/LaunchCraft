@@ -22,7 +22,7 @@ export function createDemoScrewOutProject(ownerId = 'guest'): ListingProject {
     slug: 'screwout-3d',
     productType: 'game',
     visualTrack: 'game_popout',
-    repoUrl: 'https://github.com/zhongbei-studio/screwout-3d',
+    repoUrl: 'https://github.com/monster-echo/LaunchCraft',
     selectedTemplateId: 'tpl_screw_jam_benchmark',
     mcpPackageId: 'pkg-screwout-3d',
     sellingPoints: [
@@ -38,11 +38,11 @@ export function createDemoScrewOutProject(ownerId = 'guest'): ListingProject {
       SCREWOUT_REAL_ASSETS.slot5,
     ],
     contact: {
-      developerName: 'ZhongBei Interactive',
-      supportEmail: 'support@zhongbei.tech',
-      marketingUrl: 'https://www.zhongbei.tech/',
-      supportUrl: 'https://www.zhongbei.tech/support/screwout',
-      privacyPolicyUrl: 'https://auth.zhongbei.tech/legal/screwout/privacy',
+      developerName: 'Indie Maker Studio',
+      supportEmail: 'hello@launchcraft.studio',
+      marketingUrl: 'https://launchcraft.studio/',
+      supportUrl: 'https://launchcraft.studio/support/screwout',
+      privacyPolicyUrl: 'https://launchcraft.studio/privacy/screwout',
       appAdsTxtVerified: true,
       appAdsTxtContent: 'google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0',
     },
@@ -242,7 +242,7 @@ export function createDemoScrewOutProject(ownerId = 'guest'): ListingProject {
       iconUrl: SCREWOUT_REAL_ASSETS.icon,
       iconAnimated: false,
       iconPromoBadges: false,
-      bundleName: 'com.zhongbei.luoqukongjian.hm',
+      bundleName: 'studio.launchcraft.luoqukongjian.hm',
       icpRegisteredForHarmony: true,
       icpNumber: '京ICP备2026018899号-2A',
       copyrightMatched: true,
@@ -311,7 +311,7 @@ export function createDemoFocusCraftProject(ownerId = 'guest'): ListingProject {
     slug: 'focuscraft-ai',
     productType: 'app',
     visualTrack: 'app_editorial',
-    repoUrl: 'https://github.com/zhongbei-studio/focuscraft-app',
+    repoUrl: 'https://github.com/monster-echo/LaunchCraft',
     selectedTemplateId: 'tpl_editorial_glass',
     mcpPackageId: 'pkg-focuscraft-ai',
     sellingPoints: [
@@ -360,7 +360,7 @@ export function createDemoFocusCraftProject(ownerId = 'guest'): ListingProject {
       briefIntro: '极简深度工作计时与复盘助手',
       fullDescription:
         '静心专注钟是一款面向职场人士、学生与自由创作者打造的极简效率与时间管理工具。通过清晰的环形专注计时器与每日专注趋势统计，帮助你隔离外界干扰、持续保持高效心流。\n\n核心功能：\n1. 极简专注计时：支持自定义工作与休息时长，配合轻柔白噪音与阶段提醒；\n2. 清晰效率复盘：以直观图表记录每日专注时长与任务完成分布；\n3. 严格隐私合规：坚持最小必要权限原则，同意隐私政策前不启动任何第三方组件，保障个人日程安全。',
-      bundleName: 'com.zhongbei.focuscraft.hm',
+      bundleName: 'studio.launchcraft.focuscraft.hm',
       iconUrl: STUDIO_ASSETS.editorialAi,
       screenshots: base.harmonyOs.screenshots.map((s, idx) => ({
         ...s,

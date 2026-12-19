@@ -82,10 +82,10 @@ test('HarmonyOS validation enforces briefIntro <= 17, >15 warn, zero superlative
 });
 
 test('app-ads.txt root domain check rejects sites.google.com and subpaths', () => {
-  assert.equal(isRootDomainHttpsUrl('https://www.zhongbei.tech/').valid, true);
+  assert.equal(isRootDomainHttpsUrl('https://launchcraft.studio/').valid, true);
   assert.equal(isRootDomainHttpsUrl('https://sites.google.com/view/mygame').valid, false);
-  assert.equal(isRootDomainHttpsUrl('https://www.zhongbei.tech/games/screwout').valid, false);
-  assert.equal(isRootDomainHttpsUrl('http://www.zhongbei.tech/').valid, false);
+  assert.equal(isRootDomainHttpsUrl('https://launchcraft.studio/games/screwout').valid, false);
+  assert.equal(isRootDomainHttpsUrl('http://launchcraft.studio/').valid, false);
 });
 
 test('HarmonyOS China game name validator rejects English, digits, and 软件', () => {
@@ -101,7 +101,7 @@ test('buildListingPackageJson and buildAuditManifestJson emit structured MCP-rea
   const audit = buildAuditManifestJson(project);
 
   assert.equal(pkg.project_slug, 'screwout-3d');
-  assert.equal(pkg.contact.app_ads_txt_url, 'https://www.zhongbei.tech/app-ads.txt');
+  assert.equal(pkg.contact.app_ads_txt_url, 'https://launchcraft.studio/app-ads.txt');
   assert.equal(pkg.platforms.apple_app_store.assets.iphone_6_3_medium.length, 5);
   assert.equal(audit.go_no_go, 'GO');
   assert.equal(audit.totals.fail, 0);
