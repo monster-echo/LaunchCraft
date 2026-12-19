@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
+  ImagePlus,
   LayoutTemplate,
   Loader2,
   RotateCcw,
@@ -25,6 +27,7 @@ import {
   type StudioCopyPatch,
 } from '../utils/studioHelpers';
 import { SafeImage } from './SafeImage';
+import { VisualWorkbenchPanel } from './VisualWorkbenchPanel';
 
 interface StudioCanvasViewProps {
   project: ListingProject;
@@ -103,6 +106,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   const [appleMode, setAppleMode] = useState<'search_3up' | 'product_page'>('search_3up');
   const [showSafeGuides, setShowSafeGuides] = useState(true);
   const [showFieldsDrawer, setShowFieldsDrawer] = useState(false);
+  const [workbenchTab, setWorkbenchTab] = useState<'compare' | 'layers' | 'chat'>('compare');
 
   const [target, setTarget] = useState<EditableAssetTarget>({
     kind: 'screenshot',
@@ -136,12 +140,25 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   ]);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const slotUploadRef = useRef<HTMLInputElement | null>(null);
 
   const activeTemplate = useMemo(
     () =>
       templates.find((t) => t.id === project.selectedTemplateId) || templates[0],
     [templates, project.selectedTemplateId]
   );
+
+  const activeTemplateRefShot = useMemo(() => {
+    const shots = activeTemplate?.realListing?.screenshots || [];
+    if (shots.length === 0) return '';
+    if (target.kind === 'screenshot') {
+      return shots[(target.slotIndex - 1) % shots.length] || shots[0];
+    }
+    if (target.kind === 'icon') {
+      return activeTemplate?.realListing?.iconUrl || shots[0];
+    }
+    return shots[0];
+  }, [activeTemplate, target]);
 
   const activeSlotBlueprint = useMemo(() => {
     if (target.kind !== 'screenshot') return undefined;
@@ -255,6 +272,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
           currentSubline: targetMeta.subline,
           visualTrack: project.visualTrack,
           templateRecipe: enrichedRecipe,
+          referenceTemplateImageUrl: activeTemplateRefShot || undefined,
           palette: activeTemplate?.palette || [],
           locale,
         }),
@@ -298,6 +316,17 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     const prevUrl = turn.previousImageUrl;
     const snap = turn.targetSnapshot;
     onUpdateProject((prev) => applyStudioChatPatch(prev, snap, prevUrl));
+  };
+
+  const handleReplaceSlotImage = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      if (!dataUrl) return;
+      onUpdateProject((prev) => applyStudioChatPatch(prev, target, dataUrl));
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleExportActive = async () => {
@@ -401,6 +430,26 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 {showSafeGuides ? strings.guidesOn : strings.guidesOff}
               </button>
             )}
+
+            <input
+              ref={slotUploadRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                handleReplaceSlotImage(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+
+            <button
+              type="button"
+              onClick={() => slotUploadRef.current?.click()}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
+            >
+              <ImagePlus className="w-3.5 h-3.5 text-[#2563EB]" />
+              {locale === 'zh' ? '换本地图' : 'Replace Image'}
+            </button>
 
             <button
               type="button"
@@ -935,50 +984,242 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 </label>
               </div>
             )}
+
+            {/* Selected Screenshot Slot Headline / Subline Editor */}
+            {target.kind === 'screenshot' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-slate-600">
+                    {locale === 'zh'
+                      ? `第 ${target.slotIndex} 张截图主标题`
+                      : `Slot ${target.slotIndex} Headline`}
+                  </span>
+                  <input
+                    value={targetMeta.headline}
+                    onChange={(e) =>
+                      onUpdateProject((prev) =>
+                        applyStudioChatPatch(prev, target, undefined, {
+                          headline: e.target.value,
+                        })
+                      )
+                    }
+                    className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-slate-600">
+                    {locale === 'zh'
+                      ? `第 ${target.slotIndex} 张截图副标题`
+                      : `Slot ${target.slotIndex} Subline`}
+                  </span>
+                  <input
+                    value={targetMeta.subline}
+                    onChange={(e) =>
+                      onUpdateProject((prev) =>
+                        applyStudioChatPatch(prev, target, undefined, {
+                          subline: e.target.value,
+                        })
+                      )
+                    }
+                    className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg"
+                  />
+                </label>
+              </div>
+            )}
+
+            {/* Compliance Quick Switches */}
+            <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-3 text-[11px] text-slate-700">
+              {platform === 'apple' && (
+                <>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={project.apple.hasUIScene}
+                      onChange={(e) =>
+                        onUpdateProject((prev) => ({
+                          ...prev,
+                          apple: { ...prev.apple, hasUIScene: e.target.checked },
+                        }))
+                      }
+                    />
+                    UIScene Lifecycle
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={project.apple.hasPrivacyManifest}
+                      onChange={(e) =>
+                        onUpdateProject((prev) => ({
+                          ...prev,
+                          apple: { ...prev.apple, hasPrivacyManifest: e.target.checked },
+                        }))
+                      }
+                    />
+                    PrivacyInfo.xcprivacy
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={project.monetization.attEnabled}
+                      onChange={(e) =>
+                        onUpdateProject((prev) => ({
+                          ...prev,
+                          monetization: {
+                            ...prev.monetization,
+                            attEnabled: e.target.checked,
+                            appPrivacyTracksUser: e.target.checked,
+                          },
+                        }))
+                      }
+                    />
+                    ATT + Tracking Aligned
+                  </label>
+                </>
+              )}
+              {platform === 'google_play' && (
+                <>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={project.googlePlay.supports16kbPageSize}
+                      onChange={(e) =>
+                        onUpdateProject((prev) => ({
+                          ...prev,
+                          googlePlay: {
+                            ...prev.googlePlay,
+                            supports16kbPageSize: e.target.checked,
+                          },
+                        }))
+                      }
+                    />
+                    16KB Page Size
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={!project.googlePlay.hasExtractNativeLibsTrue}
+                      onChange={(e) =>
+                        onUpdateProject((prev) => ({
+                          ...prev,
+                          googlePlay: {
+                            ...prev.googlePlay,
+                            hasExtractNativeLibsTrue: !e.target.checked,
+                          },
+                        }))
+                      }
+                    />
+                    No extractNativeLibs=&quot;true&quot;
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={project.googlePlay.dataSafetyAligned}
+                      onChange={(e) =>
+                        onUpdateProject((prev) => ({
+                          ...prev,
+                          googlePlay: {
+                            ...prev.googlePlay,
+                            adIdDeclared: e.target.checked,
+                            dataSafetyAligned: e.target.checked,
+                          },
+                        }))
+                      }
+                    />
+                    AD_ID &amp; Data Safety
+                  </label>
+                </>
+              )}
+              {platform === 'harmonyos' && (
+                <>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={project.harmonyOs.icpRegisteredForHarmony}
+                      onChange={(e) =>
+                        onUpdateProject((prev) => ({
+                          ...prev,
+                          harmonyOs: {
+                            ...prev.harmonyOs,
+                            icpRegisteredForHarmony: e.target.checked,
+                          },
+                        }))
+                      }
+                    />
+                    {locale === 'zh' ? '鸿蒙专项 ICP 备案' : 'HarmonyOS ICP'}
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={project.harmonyOs.copyrightMatched}
+                      onChange={(e) =>
+                        onUpdateProject((prev) => ({
+                          ...prev,
+                          harmonyOs: {
+                            ...prev.harmonyOs,
+                            copyrightMatched: e.target.checked,
+                          },
+                        }))
+                      }
+                    />
+                    {locale === 'zh' ? '软著名称一致' : 'Copyright Matched'}
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={
+                        project.harmonyOs.equalWeightPrivacyDialog &&
+                        project.harmonyOs.zeroPreConsentSdk
+                      }
+                      onChange={(e) =>
+                        onUpdateProject((prev) => ({
+                          ...prev,
+                          harmonyOs: {
+                            ...prev.harmonyOs,
+                            equalWeightPrivacyDialog: e.target.checked,
+                            zeroPreConsentSdk: e.target.checked,
+                          },
+                        }))
+                      }
+                    />
+                    {locale === 'zh' ? '隐私弹窗与零提前初始化' : 'Privacy & Zero Pre-Consent SDK'}
+                  </label>
+                </>
+              )}
+            </div>
           </div>
         )}
       </section>
 
-      {/* RIGHT: Full-Height Docked Gemini Visual Copilot (中右结构) */}
-      <aside className="w-full lg:w-[390px] xl:w-[420px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col lg:h-[calc(100vh-56px)] lg:sticky lg:top-14">
-        {/* Copilot Header + Active Target & Slot Blueprint */}
-        <div className="p-4 border-b border-slate-100 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
-              <h2 className="text-sm font-bold text-[#0B0F19]">
-                {strings.chatTitle}
-              </h2>
-            </div>
-            <span className="text-[11px] font-mono text-slate-400">Banana 3</span>
-          </div>
-
-          <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
-            <div className="w-10 h-10 rounded-lg overflow-hidden bg-slate-900 shrink-0 border border-slate-200">
-              <SafeImage
-                src={currentTargetImage}
-                alt={targetMeta.label}
-                className="w-full h-full object-cover"
-              />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-[#0B0F19] truncate">
-                {targetMeta.label}
-              </div>
-              <div className="text-[11px] text-slate-500 truncate">
-                {activeSlotBlueprint
-                  ? activeSlotBlueprint.role[locale]
-                  : locale === 'en' && activeTemplate?.nameEn
-                    ? activeTemplate.nameEn
-                    : activeTemplate?.name}
-              </div>
-            </div>
-            <Wand2 className="w-4 h-4 text-[#2563EB] shrink-0" aria-hidden="true" />
-          </div>
-        </div>
-
-        {/* Conversation Thread */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5 min-h-[260px]">
+      {/* RIGHT: Full-Height 3-Step Visual Workbench (对比诊断 -> 分层精修 -> 自由对话) */}
+      <VisualWorkbenchPanel
+        activeTab={workbenchTab}
+        onChangeTab={setWorkbenchTab}
+        locale={locale}
+        platform={platform}
+        appName={
+          platform === 'harmonyos'
+            ? project.harmonyOs.appName
+            : platform === 'google_play'
+              ? project.googlePlay.title
+              : project.apple.title
+        }
+        target={target}
+        targetLabel={targetMeta.label}
+        currentImageUrl={currentTargetImage}
+        activeTemplate={activeTemplate}
+        activeSlotBlueprint={activeSlotBlueprint}
+        referenceImageUrl={activeTemplateRefShot}
+        busy={chatBusy}
+        onBusyChange={setChatBusy}
+        onApplyImageAndCopy={(newImageUrl, copyPatch) =>
+          onUpdateProject((prev) =>
+            applyStudioChatPatch(prev, target, newImageUrl, copyPatch)
+          )
+        }
+        chatContent={
+          <>
+            {/* Conversation Thread */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-3.5 min-h-[260px]">
           {messages.map((m) => (
             <div
               key={m.id}
@@ -1054,13 +1295,15 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 onClick={() =>
                   void sendChatMessage(
                     locale === 'zh'
-                      ? `严格按照「${activeTemplate?.name}」的底图（${activeTemplate?.backdropSpec?.zh}）和${activeSlotBlueprint.role.zh}构图（${activeSlotBlueprint.whatItShows.zh}）重新生成这张图。`
-                      : `Render this frame following the ${activeTemplate?.nameEn || activeTemplate?.name} blueprint: backdrop (${activeTemplate?.backdropSpec?.en}) and ${activeSlotBlueprint.role.en} (${activeSlotBlueprint.whatItShows.en}).`
+                      ? `严格复刻「${activeTemplate?.realListing?.trackName || activeTemplate?.name}」第 ${activeSlotBlueprint.slot} 张（${activeSlotBlueprint.role.zh}）：构图要求「${activeSlotBlueprint.compositionGuide?.zh || activeSlotBlueprint.whatItShows.zh}」，复刻步骤「${activeSlotBlueprint.replicationSteps?.zh || ''}」。请结合参考实图风格，将当前画面升级为商业级商店海报。`
+                      : `Replicate ${activeTemplate?.realListing?.trackName || activeTemplate?.nameEn || activeTemplate?.name} Slot ${activeSlotBlueprint.slot} (${activeSlotBlueprint.role.en}): layout (${activeSlotBlueprint.compositionGuide?.en || activeSlotBlueprint.whatItShows.en}), steps (${activeSlotBlueprint.replicationSteps?.en || ''}). ${activeSlotBlueprint.promptHint || ''}`
                   )
                 }
                 className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-semibold text-[#2563EB] transition-colors disabled:opacity-50"
               >
-                {locale === 'zh' ? '按当前模板生成' : 'Match Blueprint'}
+                {locale === 'zh'
+                  ? `按第 ${activeSlotBlueprint.slot} 张构图一键复刻`
+                  : `Replicate Slot ${activeSlotBlueprint.slot}`}
               </button>
             )}
             {strings.quickPrompts.slice(0, 3).map((qp) => (
@@ -1101,7 +1344,9 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             </button>
           </form>
         </div>
-      </aside>
+          </>
+        }
+      />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -18,6 +18,7 @@ import type {
   ValidationSummary,
 } from '../types/storeListing';
 import type { Locale, StudioStrings } from '../i18n/dictionary';
+import { buildAuditManifestJson, buildListingPackageJson } from '../utils/storeValidator';
 
 interface McpAuditHubViewProps {
   project: ListingProject;
@@ -52,6 +53,15 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   const [testingTool, setTestingTool] = useState<string | null>(null);
   const [rpcOutput, setRpcOutput] = useState('');
   const [mcpError, setMcpError] = useState('');
+
+  useEffect(() => {
+    setMcpEndpoint(
+      `${typeof window !== 'undefined' ? window.location.origin : ''}/api/mcp/${project.mcpPackageId}`
+    );
+    setPublishedAt('');
+    setRpcOutput('');
+    setMcpError('');
+  }, [project.id, project.mcpPackageId]);
 
   const filteredItems = validation.items.filter((item) => {
     if (platformFilter !== 'all' && item.platform !== platformFilter) return false;
@@ -145,7 +155,12 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
           method: 'tools/call',
           params: {
             name: toolName,
-            arguments: toolName === 'validate_store_compliance' ? { platform: 'all' } : {},
+            arguments:
+              toolName === 'validate_store_compliance'
+                ? { platform: 'all' }
+                : toolName === 'get_platform_asset_specs'
+                  ? { platform: 'apple' }
+                  : {},
           },
         }),
       });
@@ -171,22 +186,33 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
     }
   };
 
-  const handleDownloadBundle = () => {
-    const payload = {
-      schemaVersion: '2.0.0',
-      generatedAt: new Date().toISOString(),
-      project,
-      validation,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json',
-    });
+  const downloadTextFile = (content: string, filename: string, mime = 'application/json') => {
+    const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${project.slug}-listing-package.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadListingPackage = () => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const pkg = buildListingPackageJson(project, origin);
+    downloadTextFile(JSON.stringify(pkg, null, 2), `${project.slug}-listing-package.json`);
+  };
+
+  const handleDownloadAuditManifest = () => {
+    const manifest = buildAuditManifestJson(project);
+    downloadTextFile(JSON.stringify(manifest, null, 2), `${project.slug}-audit-manifest.json`);
+  };
+
+  const handleDownloadAppAds = () => {
+    downloadTextFile(
+      project.contact.appAdsTxtContent || 'google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0',
+      'app-ads.txt',
+      'text/plain'
+    );
   };
 
   return (
@@ -368,11 +394,30 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleDownloadBundle}
-                  className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-[#0B0F19] inline-flex items-center gap-1.5"
+                  onClick={handleDownloadListingPackage}
+                  title="Download standard listing-package.json"
+                  className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-[#0B0F19] inline-flex items-center gap-1"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  JSON
+                  listing.json
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadAuditManifest}
+                  title="Download standard audit-manifest.json"
+                  className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-[#0B0F19] inline-flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  audit.json
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadAppAds}
+                  title="Download app-ads.txt"
+                  className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-[#0B0F19] inline-flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  app-ads.txt
                 </button>
               </div>
             </div>
@@ -407,7 +452,9 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
             <div className="flex flex-wrap gap-2">
               {[
                 'get_listing_package',
+                'get_audit_manifest',
                 'validate_store_compliance',
+                'get_platform_asset_specs',
                 'export_fastlane_metadata',
               ].map((tool) => (
                 <button

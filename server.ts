@@ -5,19 +5,35 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
-import { createDemoFocusCraftProject, createDemoScrewOutProject } from './src/data/presets';
+import { CURATED_TEMPLATES, createDemoFocusCraftProject, createDemoScrewOutProject } from './src/data/presets';
 import {
   buildAuditManifestJson,
   buildListingPackageJson,
   isRootDomainHttpsUrl,
   validateListingProject,
 } from './src/utils/storeValidator';
-import type { ListingProject, PlatformId } from './src/types/storeListing';
+import {
+  isTrustedStoreImageUrl,
+  normalizeItunesListing,
+  normalizeStoreRegion,
+  parseGooglePlayHtml,
+  parseStoreUrlOrId,
+  type ItunesLookupItem,
+} from './src/utils/storeListingParser';
+import type {
+  ListingProject,
+  PlatformId,
+  RealStoreListingSnapshot,
+  StoreRegion,
+  StoreTemplate,
+} from './src/types/storeListing';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const GENERATED_DIR = path.resolve(__dirname, 'generated_assets');
 const MCP_DIR = path.resolve(__dirname, 'mcp_packages');
+const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-helium';
+const GEMINI_IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-3';
 
 fs.mkdirSync(GENERATED_DIR, { recursive: true });
 fs.mkdirSync(MCP_DIR, { recursive: true });
@@ -175,10 +191,566 @@ const PLATFORM_SPEC_GUIDE: Record<PlatformId, object> = {
   },
 };
 
+// In-memory TTL cache for real App Store & Google Play snapshots (30 min)
+const STORE_CACHE_TTL_MS = 30 * 60 * 1000;
+const storeListingCache = new Map<string, { data: RealStoreListingSnapshot; expiresAt: number }>();
+
+async function fetchAppStoreBatch(
+  appIds: string[],
+  country: StoreRegion
+): Promise<Map<string, RealStoreListingSnapshot>> {
+  const result = new Map<string, RealStoreListingSnapshot>();
+  const uniqueIds = Array.from(new Set(appIds.filter((id) => /^\d{6,14}$/.test(id))));
+  if (uniqueIds.length === 0) return result;
+
+  const url = `https://itunes.apple.com/lookup?id=${uniqueIds.join(',')}&country=${country}&entity=software`;
+  const resp = await fetch(url, {
+    headers: { 'User-Agent': 'LaunchCraft-Studio/1.0' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!resp.ok) return result;
+  const json = (await resp.json()) as { results?: ItunesLookupItem[] };
+  for (const item of json.results || []) {
+    if (!item.trackId) continue;
+    const normalized = normalizeItunesListing(item, country);
+    result.set(normalized.storeId, normalized);
+    storeListingCache.set(`app_store:${country}:${normalized.storeId}`, {
+      data: normalized,
+      expiresAt: Date.now() + STORE_CACHE_TTL_MS,
+    });
+  }
+  return result;
+}
+
+async function fetchRealAppStoreListing(
+  appId: string,
+  country: StoreRegion,
+  bypassCache = false
+): Promise<RealStoreListingSnapshot | null> {
+  const cacheKey = `app_store:${country}:${appId}`;
+  if (!bypassCache) {
+    const hit = storeListingCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) return hit.data;
+  }
+  const batch = await fetchAppStoreBatch([appId], country);
+  const direct = batch.get(appId);
+  if (direct) return direct;
+
+  // Fallback to US storefront when an app is unavailable in CN/JP/GB
+  if (country !== 'us') {
+    const usBatch = await fetchAppStoreBatch([appId], 'us');
+    return usBatch.get(appId) || null;
+  }
+  return null;
+}
+
+async function fetchRealGooglePlayListing(
+  packageId: string,
+  country: StoreRegion,
+  bypassCache = false
+): Promise<RealStoreListingSnapshot | null> {
+  const cacheKey = `google_play:${country}:${packageId}`;
+  if (!bypassCache) {
+    const hit = storeListingCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) return hit.data;
+  }
+  const hl = country === 'cn' ? 'zh_CN' : country === 'jp' ? 'ja' : 'en';
+  const url = `https://play.google.com/store/apps/details?id=${encodeURIComponent(packageId)}&hl=${hl}&gl=${country.toUpperCase()}`;
+  const resp = await fetch(url, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      'Accept-Language': country === 'cn' ? 'zh-CN,zh;q=0.9,en;q=0.8' : 'en-US,en;q=0.9',
+    },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!resp.ok) return null;
+  const html = await resp.text();
+  const parsed = parseGooglePlayHtml(html, packageId, country);
+  if (parsed) {
+    storeListingCache.set(cacheKey, {
+      data: parsed,
+      expiresAt: Date.now() + STORE_CACHE_TTL_MS,
+    });
+  }
+  return parsed;
+}
+
+async function fetchRemoteTrustedImageAsBase64(
+  url: string
+): Promise<{ mimeType: string; data: string } | null> {
+  if (!isTrustedStoreImageUrl(url)) return null;
+  try {
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': 'LaunchCraft-Studio/1.0' },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!resp.ok) return null;
+    const ct = (resp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    const mimeType =
+      ct === 'image/png' || ct === 'image/webp' || ct === 'image/jpeg' ? ct : 'image/jpeg';
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > 6_000_000) return null;
+    return { mimeType, data: buf.toString('base64') };
+  } catch {
+    return null;
+  }
+}
+
+function buildFallbackTemplateFromRealListing(listing: RealStoreListingSnapshot): StoreTemplate {
+  const isGame = /game|puzzle|action|casual|strategy|arcade|游戏|益智/i.test(listing.primaryGenre);
+  const track: StoreTemplate['track'] = isGame ? 'game_popout' : 'app_editorial';
+  const sector: StoreTemplate['sector'] = isGame
+    ? 'game'
+    : /productivity|business|developer|utilities|效率|工具/i.test(listing.primaryGenre)
+      ? 'productivity'
+      : 'consumer';
+  const palette = isGame
+    ? ['#0B1B4D', '#2563EB', '#F59E0B', '#10B981', '#F8FAFC']
+    : ['#F8FAFC', '#0B0F19', '#2563EB', '#64748B', '#FFFFFF'];
+
+  const slotBlueprints: StoreTemplate['slotBlueprints'] = [1, 2, 3, 4, 5].map((n) => {
+    const slotNum = n as 1 | 2 | 3 | 4 | 5;
+    const roles: Record<number, { en: string; zh: string }> = {
+      1: { en: 'Slot 1 · Scroll-Stopper Hook', zh: '第 1 张 · 停滑核心钩子' },
+      2: { en: 'Slot 2 · Core Loop / Key Feature', zh: '第 2 张 · 核心玩法 / 主功能' },
+      3: { en: 'Slot 3 · Depth & Differentiation', zh: '第 3 张 · 差异化深度卖点' },
+      4: { en: 'Slot 4 · Power / Customization', zh: '第 4 张 · 进阶能力 / 个性化' },
+      5: { en: 'Slot 5 · Retention & Trust Proof', zh: '第 5 张 · 留存场景与信任收口' },
+    };
+    const compGuides: Record<number, { en: string; zh: string }> = {
+      1: {
+        en: 'Top 20% crisp high-contrast headline; lower 78% unobstructed hero moment from the real app without heavy bezels.',
+        zh: '顶部 20% 放高反差短标题，下方 78% 直接呈现最具代表性的核心爽点画面（无厚黑手机框）。',
+      },
+      2: {
+        en: 'Straight-on core interface occupying 78%–82% of frame so the primary action reads in 1 second.',
+        zh: '居中正视展示核心主流程/主界面占 78%–82%，让用户 1 秒看懂“怎么操作、怎么用”。',
+      },
+      3: {
+        en: '1.3× zoomed focal module or progression showcase distinguishing the product from generic competitors.',
+        zh: '局部放大 1.3 倍聚焦差异化亮点或成长深度，在搜索三联图第 3 格建立竞争壁垒。',
+      },
+      4: {
+        en: 'Layered cards or boosted feature highlight showing breadth of modes, templates, or customization.',
+        zh: '用错层卡片或功能特写展示进阶模式、强力道具或个性化配置，满足深度用户期待。',
+      },
+      5: {
+        en: 'Clean closing composition highlighting daily habit, sync, offline freedom, or community trust.',
+        zh: '舒展简洁的收尾构图，聚焦每日挑战、多端同步、离线可用或隐私可靠，完成转化收口。',
+      },
+    };
+    const whyWorks: Record<number, { en: string; zh: string }> = {
+      1: {
+        en: 'Search results shrink Slot 1 to ~20% width—leading with instant payoff beats login screens every time.',
+        zh: '搜索页首图缩略尺寸很小，直接给核心结果爽点比放登录/引导页更能拉高点击率。',
+      },
+      2: {
+        en: 'Immediately answers "How does it actually work?" right after Slot 1 sparks interest.',
+        zh: '承接第 1 张的兴趣，立刻用清晰实机画面回答“具体怎么玩/怎么用”，打消上手顾虑。',
+      },
+      3: {
+        en: 'Closes the visible 3-up search strip by proving depth and long-term value.',
+        zh: '作为搜索三联图最后一格，用差异化深度证明“不是一次性工具/小游戏”。',
+      },
+      4: {
+        en: 'Users swiping to Slot 4 are actively evaluating feature richness and polish.',
+        zh: '主动滑到第 4 张的用户已有较强下载意愿，展示进阶能力与质感能加速决策。',
+      },
+      5: {
+        en: 'Removes final objections (offline support, sync, daily value) to seal the install.',
+        zh: '在最后一张消除“用几天就腻/换设备丢数据/没网用不了”等残余顾虑，促成下载。',
+      },
+    };
+    const repSteps: Record<number, { en: string; zh: string }> = {
+      1: {
+        en: `Mirror ${listing.trackName} Slot 1: capture your product’s peak moment, keep top 20% clean for a 2–4 word hook.`,
+        zh: `对照 ${listing.trackName} 第 1 张：截取你产品最爽的高光瞬间，顶部留 20% 放 4–6 字大钩子。`,
+      },
+      2: {
+        en: `Mirror ${listing.trackName} Slot 2: show 1 clear user action → result flow with zero clutter.`,
+        zh: `对照 ${listing.trackName} 第 2 张：只讲 1 个核心操作→结果闭环，删掉杂乱无关按钮。`,
+      },
+      3: {
+        en: `Mirror ${listing.trackName} Slot 3: zoom 1.3× into your standout feature or collection depth.`,
+        zh: `对照 ${listing.trackName} 第 3 张：把你最有差异化的功能/图鉴局部放大 1.3 倍特写。`,
+      },
+      4: {
+        en: `Mirror ${listing.trackName} Slot 4: highlight secondary modes, presets, or power-ups cleanly.`,
+        zh: `对照 ${listing.trackName} 第 4 张：清爽展示进阶模式、强力道具或个性化选项。`,
+      },
+      5: {
+        en: `Mirror ${listing.trackName} Slot 5: close with widgets, sync, offline play, or daily rewards.`,
+        zh: `对照 ${listing.trackName} 第 5 张：用小组件、多端同步、离线畅玩或每日福利做信任收尾。`,
+      },
+    };
+    const framings: Record<number, 'hero_popout' | 'core_ui' | 'zoom_card' | 'depth_proof' | 'panoramic_bridge'> = {
+      1: 'hero_popout',
+      2: 'core_ui',
+      3: 'zoom_card',
+      4: 'panoramic_bridge',
+      5: 'depth_proof',
+    };
+    return {
+      slot: slotNum,
+      role: roles[slotNum],
+      whatItShows: {
+        en: `Real ${listing.trackName} screenshot #${slotNum} visual reference`,
+        zh: `${listing.trackName} 真实上架第 ${slotNum} 张截图参考`,
+      },
+      compositionGuide: compGuides[slotNum],
+      whyThisWorks: whyWorks[slotNum],
+      replicationSteps: repSteps[slotNum],
+      headlineFormula: {
+        en: [`Hook for ${listing.trackName}`, 'Core Action Made Easy', 'Standout Depth', 'Power & Modes', 'Ready Anytime'][slotNum - 1],
+        zh: ['一秒看懂 核心爽点', '核心流程 极简上手', '深度亮点 差异领先', '进阶模式 自由定制', '随时随地 安心陪伴'][slotNum - 1],
+      },
+      framing: framings[slotNum],
+    };
+  });
+
+  return {
+    id: `tpl_real_${listing.source}_${listing.storeId.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 36)}_${listing.country}`,
+    name: `${listing.trackName} · 真实上架模板`,
+    nameEn: `${listing.trackName} · Live Store Listing`,
+    sourceAppName: `${listing.trackName} (${listing.developer})`,
+    appleAppId: listing.source === 'app_store' ? listing.storeId : undefined,
+    googlePlayPackageId: listing.source === 'google_play' ? listing.storeId : undefined,
+    realListing: listing,
+    copyStrategy: {
+      titleFormula: {
+        en: `Real title "${listing.trackName}" pairs brand recognition with clear ${listing.primaryGenre} positioning.`,
+        zh: `真实标题「${listing.trackName}」将品牌辨识度与 ${listing.primaryGenre} 品类心智紧密结合。`,
+      },
+      firstThreeLinesStrategy: {
+        en: 'Leads with the #1 user outcome in the first 170 characters before the store "More" fold.',
+        zh: '商店详情页折叠前的前三行直接交代核心价值与最大卖点，确保不展开也能看懂为什么下载。',
+      },
+      whyThisCopyWorks: {
+        en: `Real live listing (${listing.rating ? `★ ${listing.rating}` : listing.primaryGenre}) balances scannable short hooks with clear feature proof.`,
+        zh: `基于真实线上高分表现（${listing.rating ? `★ ${listing.rating}` : listing.primaryGenre}），用短句钩子配合具体场景说明降低用户决策成本。`,
+      },
+    },
+    storeRank: {
+      en: `${listing.source === 'app_store' ? 'App Store' : 'Google Play'} (${listing.country.toUpperCase()}) · ${listing.primaryGenre}${listing.rating ? ` · ★ ${listing.rating}` : ''}`,
+      zh: `${listing.source === 'app_store' ? 'App Store' : 'Google Play'} (${listing.country.toUpperCase()}) · ${listing.primaryGenre}${listing.rating ? ` · ★ ${listing.rating}` : ''}`,
+    },
+    category: listing.primaryGenre,
+    sector,
+    track,
+    palette,
+    slotBlueprints,
+    typographyStyle: isGame
+      ? '高对比粗体展示标题，顶部 20% 安全区 + 强爽感实机画面'
+      : '简洁无衬线大标题 + 真实产品核心界面聚焦',
+    layoutNotes: `基于 ${listing.trackName}（${listing.developer}）真实上架截图（${listing.screenshots.length} 张）与商店文案构建的逐图拆解复刻模板。`,
+    promptRecipe: `Commercial store listing visual inspired by real published ${listing.primaryGenre} app "${listing.trackName}" by ${listing.developer}. Preserve authentic high-craft framing, 75%-82% hero UI coverage, clean top 20% headline headroom, opaque background, zero heavy black phone bezel, zero fake store badges.`,
+    previewUrl: listing.screenshots[0] || listing.iconUrl || '',
+    isCustom: true,
+  };
+}
+
+const ASSETS_IMAGES_DIR = path.resolve(__dirname, 'src', 'assets', 'images');
+
+function loadLocalOrDataImage(url: string): { mimeType: string; data: string } | null {
+  if (!url) return null;
+  if (url.startsWith('data:image/')) {
+    return extractBase64Parts(url);
+  }
+  let resolved: string | null = null;
+  if (url.startsWith('/generated/')) {
+    const rel = url.slice('/generated/'.length).replace(/^\/+/, '');
+    const candidate = path.resolve(GENERATED_DIR, rel);
+    if (candidate.startsWith(GENERATED_DIR + path.sep)) resolved = candidate;
+  } else if (url.startsWith('/src/assets/images/')) {
+    const rel = url.slice('/src/assets/images/'.length).replace(/^\/+/, '');
+    const candidate = path.resolve(ASSETS_IMAGES_DIR, rel);
+    if (candidate.startsWith(ASSETS_IMAGES_DIR + path.sep)) resolved = candidate;
+  }
+  if (!resolved || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
+  const ext = path.extname(resolved).toLowerCase();
+  const mimeType = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+  return { mimeType, data: fs.readFileSync(resolved).toString('base64') };
+}
+
+async function resolveImageAnySource(url: string): Promise<{ mimeType: string; data: string } | null> {
+  if (!url) return null;
+  return loadLocalOrDataImage(url) || (await fetchRemoteTrustedImageAsBase64(url));
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '25mb' }));
+
+  // 0. Health check
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'launchcraft-studio',
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      models: {
+        text: GEMINI_TEXT_MODEL,
+        image: GEMINI_IMAGE_MODEL,
+      },
+    });
+  });
+
+  // 0b. Real Published Store Listings: Hydrate Curated Templates (App Store US/CN/JP/GB)
+  app.get('/api/store/curated', async (req, res) => {
+    try {
+      const country = normalizeStoreRegion(String(req.query.country || 'us'));
+      const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const ids = CURATED_TEMPLATES.map((t) => t.appleAppId).filter(
+        (id): id is string => Boolean(id)
+      );
+
+      const listingsByTemplateId: Record<string, RealStoreListingSnapshot> = {};
+      const missingIds: string[] = [];
+
+      if (!refresh) {
+        for (const tpl of CURATED_TEMPLATES) {
+          if (!tpl.appleAppId) continue;
+          const hit = storeListingCache.get(`app_store:${country}:${tpl.appleAppId}`);
+          if (hit && hit.expiresAt > Date.now()) {
+            listingsByTemplateId[tpl.id] = hit.data;
+          } else {
+            missingIds.push(tpl.appleAppId);
+          }
+        }
+      } else {
+        missingIds.push(...ids);
+      }
+
+      if (missingIds.length > 0) {
+        const fetched = await fetchAppStoreBatch(missingIds, country);
+        const stillMissing: string[] = [];
+        for (const tpl of CURATED_TEMPLATES) {
+          if (!tpl.appleAppId || listingsByTemplateId[tpl.id]) continue;
+          const snap = fetched.get(tpl.appleAppId);
+          if (snap) {
+            listingsByTemplateId[tpl.id] = snap;
+          } else {
+            stillMissing.push(tpl.appleAppId);
+          }
+        }
+        // Fallback to US store for apps unavailable in the requested region (e.g. ChatGPT in CN)
+        if (stillMissing.length > 0 && country !== 'us') {
+          const usFallback = await fetchAppStoreBatch(stillMissing, 'us');
+          for (const tpl of CURATED_TEMPLATES) {
+            if (!tpl.appleAppId || listingsByTemplateId[tpl.id]) continue;
+            const snap = usFallback.get(tpl.appleAppId);
+            if (snap) {
+              listingsByTemplateId[tpl.id] = snap;
+            }
+          }
+        }
+      }
+
+      res.json({
+        country,
+        count: Object.keys(listingsByTemplateId).length,
+        listings: listingsByTemplateId,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to hydrate curated store listings';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // 0c. Search Real Published Apps on App Store (US / CN / JP / GB)
+  app.get('/api/store/search', async (req, res) => {
+    try {
+      const term = String(req.query.term || '').trim();
+      const country = normalizeStoreRegion(String(req.query.country || 'us'));
+      const limit = Math.min(12, Math.max(1, Number(req.query.limit || 8)));
+      if (!term) {
+        res.status(400).json({ error: '请提供要搜索的应用名称或关键词' });
+        return;
+      }
+
+      const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&entity=software&limit=${limit}`;
+      const resp = await fetch(url, {
+        headers: { 'User-Agent': 'LaunchCraft-Studio/1.0' },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!resp.ok) {
+        res.status(502).json({ error: `App Store Search 返回 HTTP ${resp.status}` });
+        return;
+      }
+      const json = (await resp.json()) as { results?: ItunesLookupItem[] };
+      const results = (json.results || [])
+        .filter((item) => Boolean(item.trackId && item.trackName))
+        .map((item) => normalizeItunesListing(item, country));
+
+      res.json({ country, term, results });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'App Store 搜索失败';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // 0d. Lookup Real Published App by App Store URL / ID or Google Play URL
+  app.post('/api/store/lookup', async (req, res) => {
+    try {
+      const { queryOrUrl = '', country: rawCountry = 'us', refresh = false } = req.body as {
+        queryOrUrl?: string;
+        country?: string;
+        refresh?: boolean;
+      };
+      const parsed = parseStoreUrlOrId(queryOrUrl);
+      if (!parsed) {
+        res.status(400).json({
+          error:
+            '请输入有效的 App Store 链接（apps.apple.com/.../id...）、App ID，或 Google Play 链接（play.google.com/store/apps/details?id=...）',
+        });
+        return;
+      }
+      const country = parsed.country || normalizeStoreRegion(rawCountry);
+      const listing =
+        parsed.source === 'app_store'
+          ? await fetchRealAppStoreListing(parsed.storeId, country, Boolean(refresh))
+          : await fetchRealGooglePlayListing(parsed.storeId, country, Boolean(refresh));
+
+      if (!listing) {
+        res.status(404).json({ error: '未找到该应用的公开商店上架信息，请检查链接或切换地区重试。' });
+        return;
+      }
+      res.json({ listing });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '商店信息抓取失败';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // 0e. Convert a Real Published Store Listing into a Reusable Commercial Template
+  app.post('/api/ai/template-from-store', async (req, res) => {
+    try {
+      const {
+        listing: providedListing,
+        queryOrUrl = '',
+        country: rawCountry = 'us',
+      } = req.body as {
+        listing?: RealStoreListingSnapshot;
+        queryOrUrl?: string;
+        country?: string;
+      };
+
+      let listing: RealStoreListingSnapshot | null = providedListing || null;
+      if (!listing) {
+        const parsed = parseStoreUrlOrId(queryOrUrl);
+        if (!parsed) {
+          res.status(400).json({ error: '请提供有效的 App Store / Google Play 链接或先选择搜索结果' });
+          return;
+        }
+        const country = parsed.country || normalizeStoreRegion(rawCountry);
+        listing =
+          parsed.source === 'app_store'
+            ? await fetchRealAppStoreListing(parsed.storeId, country)
+            : await fetchRealGooglePlayListing(parsed.storeId, country);
+      }
+
+      if (!listing) {
+        res.status(404).json({ error: '未能抓取到该应用的真实商店上架信息' });
+        return;
+      }
+
+      const fallbackTemplate = buildFallbackTemplateFromRealListing(listing);
+
+      // If GEMINI_API_KEY is available, enrich the real listing with multimodal AI teardown
+      if (process.env.GEMINI_API_KEY) {
+        try {
+          const sampleShots = (
+            await Promise.all(
+              listing.screenshots.slice(0, 2).map((u) => fetchRemoteTrustedImageAsBase64(u))
+            )
+          ).filter((x): x is { mimeType: string; data: string } => x !== null);
+
+          const ai = getAiClient();
+          const inputParts: Array<
+            { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
+          > = sampleShots.map((img) => ({
+            type: 'image',
+            mime_type: img.mimeType,
+            data: img.data,
+          }));
+
+          inputParts.push({
+            type: 'text',
+            text: `你是一位资深应用商店视觉总监与 ASO 专家。以下是真实已上架 App 的完整商店资料与实拍商店截图，请拆解其可复用的商业视觉模板配方：
+- 应用名称：${listing.trackName}
+- 开发者：${listing.developer}
+- 商店与地区：${listing.source} (${listing.country.toUpperCase()})
+- 分类：${listing.primaryGenre}
+- 评分：${listing.rating ?? 'N/A'} (${listing.ratingCount ?? 0} 条评价)
+- 真实简介摘录：${listing.description.slice(0, 800)}
+
+请返回 JSON：
+1. track：game_popout 或 app_editorial
+2. palette：5 个精准十六进制 Hex 色值
+3. typographyStyle：字体与标题层级特征（中文简述）
+4. layoutNotes：真实截图的构图与转化拆解（中文，120 字内）
+5. promptRecipe：可直接喂给 Nano Banana 3 生图模型复刻该真实 App 商业视觉质感的英文指令（要求 75%-82% 实机主体占比，无厚重黑手机框、无假五星）`,
+          });
+
+          const interaction = await ai.interactions.create({
+            model: GEMINI_TEXT_MODEL,
+            input: inputParts,
+            generation_config: { thinking_level: 'low' },
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  track: { type: 'string', enum: ['game_popout', 'app_editorial'] },
+                  palette: { type: 'array', items: { type: 'string' } },
+                  typographyStyle: { type: 'string' },
+                  layoutNotes: { type: 'string' },
+                  promptRecipe: { type: 'string' },
+                },
+                required: ['track', 'palette', 'typographyStyle', 'layoutNotes', 'promptRecipe'],
+              },
+            },
+          });
+
+          const rawJson = interaction.output_text?.trim();
+          if (rawJson) {
+            const extracted = JSON.parse(rawJson) as {
+              track?: StoreTemplate['track'];
+              palette?: string[];
+              typographyStyle?: string;
+              layoutNotes?: string;
+              promptRecipe?: string;
+            };
+            res.json({
+              template: {
+                ...fallbackTemplate,
+                track: extracted.track || fallbackTemplate.track,
+                palette:
+                  Array.isArray(extracted.palette) && extracted.palette.length > 0
+                    ? extracted.palette.slice(0, 5)
+                    : fallbackTemplate.palette,
+                typographyStyle: extracted.typographyStyle || fallbackTemplate.typographyStyle,
+                layoutNotes: extracted.layoutNotes || fallbackTemplate.layoutNotes,
+                promptRecipe: extracted.promptRecipe || fallbackTemplate.promptRecipe,
+              },
+              aiEnriched: true,
+            });
+            return;
+          }
+        } catch {
+          // Gracefully fall back to structured real listing template if Gemini fails
+        }
+      }
+
+      res.json({ template: fallbackTemplate, aiEnriched: false });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '导入真实商店模板失败';
+      res.status(500).json({ error: message });
+    }
+  });
 
   // Serve generated Nano Banana 3 assets cleanly with strict filename confinement
   app.get('/generated/:filename', (req, res) => {
@@ -342,7 +914,7 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
       inputParts.push({ type: 'text', text: promptText });
 
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: GEMINI_TEXT_MODEL,
         input: inputParts,
         generation_config: { thinking_level: 'low' },
         store: false,
@@ -455,7 +1027,7 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
 
       const ai = getAiClient();
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: GEMINI_TEXT_MODEL,
         input: [
           { type: 'image', mime_type: img.mimeType, data: img.data },
           {
@@ -586,7 +1158,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
 
       const ai = getAiClient();
       const interaction = await ai.interactions.create({
-        model: 'gemini-nano-banana-3',
+        model: GEMINI_IMAGE_MODEL,
         input: inputPayload,
         response_format: {
           type: 'image',
@@ -637,6 +1209,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         currentSubline = '',
         visualTrack = 'game_popout',
         templateRecipe = '',
+        referenceTemplateImageUrl = '',
         palette = [],
         locale = 'en',
       } = req.body as {
@@ -651,6 +1224,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         currentSubline?: string;
         visualTrack?: string;
         templateRecipe?: string;
+        referenceTemplateImageUrl?: string;
         palette?: string[];
         locale?: 'en' | 'zh';
       };
@@ -661,30 +1235,10 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         return;
       }
 
-      // Safely resolve current image bytes if local (/generated/... or /src/assets/images/...) or data URL
-      const loadLocalOrDataImage = (url: string): { mimeType: string; data: string } | null => {
-        if (!url) return null;
-        if (url.startsWith('data:image/')) {
-          return extractBase64Parts(url);
-        }
-        const ASSETS_DIR = path.resolve(__dirname, 'src', 'assets', 'images');
-        let resolved: string | null = null;
-        if (url.startsWith('/generated/')) {
-          const fname = path.basename(url);
-          const candidate = path.resolve(GENERATED_DIR, fname);
-          if (candidate.startsWith(GENERATED_DIR + path.sep)) resolved = candidate;
-        } else if (url.startsWith('/src/assets/images/')) {
-          const fname = path.basename(url);
-          const candidate = path.resolve(ASSETS_DIR, fname);
-          if (candidate.startsWith(ASSETS_DIR + path.sep)) resolved = candidate;
-        }
-        if (!resolved || !fs.existsSync(resolved)) return null;
-        const ext = path.extname(resolved).toLowerCase();
-        const mimeType = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-        return { mimeType, data: fs.readFileSync(resolved).toString('base64') };
-      };
-
-      const sourceImg = loadLocalOrDataImage(currentImageUrl);
+      const sourceImg = await resolveImageAnySource(currentImageUrl);
+      const templateRefImg = referenceTemplateImageUrl
+        ? await resolveImageAnySource(referenceTemplateImageUrl)
+        : null;
       const ai = getAiClient();
 
       const recentHistory = (Array.isArray(history) ? history : [])
@@ -723,15 +1277,26 @@ Return strict JSON.`;
 
       const directorInput: Array<
         { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
-      > = sourceImg
-        ? [
-            { type: 'image', mime_type: sourceImg.mimeType, data: sourceImg.data },
-            { type: 'text', text: directorPrompt },
-          ]
-        : [{ type: 'text', text: directorPrompt }];
+      > = [];
+      if (sourceImg) {
+        directorInput.push({ type: 'image', mime_type: sourceImg.mimeType, data: sourceImg.data });
+      }
+      if (templateRefImg) {
+        directorInput.push({
+          type: 'image',
+          mime_type: templateRefImg.mimeType,
+          data: templateRefImg.data,
+        });
+      }
+      directorInput.push({
+        type: 'text',
+        text: templateRefImg
+          ? `${directorPrompt}\n\nNote: Image 1 is the user's current asset; Image 2 is the real published store reference screenshot from the active template. Emulate the reference's commercial visual hierarchy, framing, and lighting while keeping the user's app identity.`
+          : directorPrompt,
+      });
 
       const planInteraction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: GEMINI_TEXT_MODEL,
         input: directorInput,
         generation_config: { thinking_level: 'low' },
         store: false,
@@ -788,16 +1353,29 @@ Return strict JSON.`;
 
         const finalEditPrompt = `${plan.imageEditPrompt || trimmedMsg}\n${platformGuard}\nPreserve authentic app identity for "${appName}", clean upper 20% headroom, no messy garbled text, no heavy black phone bezel.`;
 
-        const imgInput = sourceImg
-          ? [
-              { type: 'image' as const, mime_type: sourceImg.mimeType, data: sourceImg.data },
-              { type: 'text' as const, text: finalEditPrompt },
-            ]
-          : finalEditPrompt;
+        const imgInputParts: Array<
+          { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
+        > = [];
+        if (sourceImg) {
+          imgInputParts.push({ type: 'image', mime_type: sourceImg.mimeType, data: sourceImg.data });
+        }
+        if (templateRefImg) {
+          imgInputParts.push({
+            type: 'image',
+            mime_type: templateRefImg.mimeType,
+            data: templateRefImg.data,
+          });
+        }
+        imgInputParts.push({
+          type: 'text',
+          text: templateRefImg
+            ? `${finalEditPrompt}\nUse the second provided image (real published top-app store screenshot) purely as visual layout, color lighting, and framing inspiration, while rendering the user's own app "${appName}".`
+            : finalEditPrompt,
+        });
 
         const imgInteraction = await ai.interactions.create({
-          model: 'gemini-nano-banana-3',
-          input: imgInput,
+          model: GEMINI_IMAGE_MODEL,
+          input: imgInputParts.length === 1 ? finalEditPrompt : imgInputParts,
           response_format: {
             type: 'image',
             aspect_ratio: aspectRatio,
@@ -840,6 +1418,289 @@ Return strict JSON.`;
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gemini visual chat failed';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // 3c. Gemini Multimodal Benchmark Comparison & Pros/Cons Diagnosis (对比 -> 找优缺点 -> 生成分层与重做方案)
+  app.post('/api/ai/compare-diagnose', async (req, res) => {
+    try {
+      const {
+        userImageUrl = '',
+        referenceImageUrl = '',
+        appName = 'App',
+        referenceAppName = 'Top Benchmark App',
+        platform = 'apple',
+        slotIndex = 1,
+        slotGuide = {},
+        locale = 'zh',
+      } = req.body as {
+        userImageUrl?: string;
+        referenceImageUrl?: string;
+        appName?: string;
+        referenceAppName?: string;
+        platform?: PlatformId;
+        slotIndex?: number;
+        slotGuide?: {
+          role?: string;
+          compositionGuide?: string;
+          whyThisWorks?: string;
+          replicationSteps?: string;
+        };
+        locale?: 'en' | 'zh';
+      };
+
+      const userImg = await resolveImageAnySource(userImageUrl);
+      const refImg = await resolveImageAnySource(referenceImageUrl);
+
+      if (!userImg) {
+        res.status(400).json({
+          error: locale === 'zh' ? '未能读取当前画布图片，请先上传或选择一张截图。' : 'Could not load current canvas image.',
+        });
+        return;
+      }
+
+      const ai = getAiClient();
+      const inputParts: Array<
+        { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
+      > = [{ type: 'image', mime_type: userImg.mimeType, data: userImg.data }];
+
+      if (refImg) {
+        inputParts.push({ type: 'image', mime_type: refImg.mimeType, data: refImg.data });
+      }
+
+      const langInstruction =
+        locale === 'zh'
+          ? '请全部使用简洁、犀利、可落地的中文输出分析字段（仅 remakePrompt 与 suggestedLayers[].editPrompt 使用精准英文生图提示词）。'
+          : 'Output all analysis fields in crisp, actionable English.';
+
+      inputParts.push({
+        type: 'text',
+        text: `你是顶级移动游戏与应用商店转化率（CRO）视觉总监。
+请仔细对比：
+- 图 1：用户自己的应用「${appName}」在 ${platform} 商店的第 ${slotIndex} 张现有截图；
+${refImg ? `- 图 2：同品类头部爆款「${referenceAppName}」在应用商店真实上架的第 ${slotIndex} 张标杆截图。` : `- 参考标杆方向：「${referenceAppName}」第 ${slotIndex} 张。`}
+
+参考标杆槽位说明：
+- 角色定位：${slotGuide.role || `Slot ${slotIndex}`}
+- 标杆构图：${slotGuide.compositionGuide || '无框高主体占比 + 20% 缩略图 1 秒可读'}
+- 为什么这样介绍：${slotGuide.whyThisWorks || '突出核心爽点与高转化对比'}
+
+任务要求：
+1. 给出 0-100 的商业转化评分（score）和一句话总评（summary）；
+2. 列出 2-3 条「优点（strengths）」：图 1 做得好、重做时必须保留的视觉资产或特色；
+3. 列出 3-4 条「缺点与转化折损点（weaknesses）」：直指具体视觉痛点（如外框导致主体缩小、中上部留白过多、0% 静态开局缺少局中动感、道具无特效、满屏 LOCKED 锁头等）；
+4. 给出 3-4 条「具体改造清单（upgradePlan）」：一步步说明怎么改才能达到图 2 的商业质感；
+5. 给出高转化短标题（recommendedHeadline，2-5 词）与副标题（recommendedSubline）；
+6. 将这张图的重做拆解为 4 个可独立局部编辑的视觉分层（suggestedLayers）：background（背景氛围层）、gameplay（实机主体放大层）、vfx（道具与特效破框层）、banner（底部/顶部横幅与标题区），每层包含中文说明和英文 editPrompt；
+7. 编写一段完整可直接喂给 Nano Banana 3 的英文 remakePrompt：
+   - **严禁抄袭图 2 的具体图形、角色、道具造型或照搬图 2 的固定配色**！
+   - 必须 **100% 保留图 1 用户的真实游戏画风、材质、UI 风格与核心元素**；
+   - 只借鉴图 2 的**构图密度、去外框放大比例、视觉层级与转化节奏**，并把横幅颜色、描边、粒子和标题样式**改造为与图 1 自身品牌画风和谐统一的原创视觉风格**。
+
+${langInstruction}
+严格返回 JSON。`,
+      });
+
+      const interaction = await ai.interactions.create({
+        model: GEMINI_TEXT_MODEL,
+        input: inputParts,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              score: { type: 'number' },
+              summary: { type: 'string' },
+              strengths: { type: 'array', items: { type: 'string' } },
+              weaknesses: { type: 'array', items: { type: 'string' } },
+              upgradePlan: { type: 'array', items: { type: 'string' } },
+              recommendedHeadline: { type: 'string' },
+              recommendedSubline: { type: 'string' },
+              suggestedLayers: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    kind: { type: 'string', enum: ['background', 'gameplay', 'vfx', 'banner', 'headline'] },
+                    name: { type: 'string' },
+                    description: { type: 'string' },
+                    editPrompt: { type: 'string' },
+                  },
+                  required: ['id', 'kind', 'name', 'description', 'editPrompt'],
+                },
+              },
+              remakePrompt: { type: 'string' },
+            },
+            required: [
+              'score',
+              'summary',
+              'strengths',
+              'weaknesses',
+              'upgradePlan',
+              'recommendedHeadline',
+              'recommendedSubline',
+              'suggestedLayers',
+              'remakePrompt',
+            ],
+          },
+        },
+      });
+
+      const rawJson = interaction.output_text?.trim();
+      if (!rawJson) {
+        throw new Error('Gemini compare-diagnose returned empty output.');
+      }
+      const diagnosis = JSON.parse(rawJson);
+      res.json({ diagnosis });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '对比诊断失败';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // 3d. Nano Banana 3 Remake & Layered / Local-Region Precision Editing (一键重做 + 分层局部精修)
+  app.post('/api/ai/remake-visual', async (req, res) => {
+    try {
+      const {
+        mode = 'full_remake',
+        userImageUrl = '',
+        referenceImageUrl = '',
+        appName = 'App',
+        platform = 'apple',
+        targetKind = 'screenshot',
+        aspectRatio: requestedAspectRatio,
+        slotIndex = 1,
+        remakePrompt = '',
+        layerKind = 'gameplay',
+        layerInstruction = '',
+        regionBox,
+        headline = '',
+        locale = 'zh',
+      } = req.body as {
+        mode?: 'full_remake' | 'layer_edit';
+        userImageUrl?: string;
+        referenceImageUrl?: string;
+        appName?: string;
+        platform?: PlatformId;
+        targetKind?: 'screenshot' | 'ipad_screenshot' | 'icon' | 'feature_graphic' | 'header';
+        aspectRatio?: '1:1' | '9:16' | '16:9' | '3:4';
+        slotIndex?: number;
+        remakePrompt?: string;
+        layerKind?: 'background' | 'gameplay' | 'vfx' | 'banner' | 'headline';
+        layerInstruction?: string;
+        regionBox?: { x: number; y: number; w: number; h: number };
+        headline?: string;
+        locale?: 'en' | 'zh';
+      };
+
+      const userImg = await resolveImageAnySource(userImageUrl);
+
+      if (!userImg) {
+        res.status(400).json({
+          error: locale === 'zh' ? '未能读取当前槽位图片' : 'Could not load current slot image.',
+        });
+        return;
+      }
+
+      const aspectRatio: '1:1' | '16:9' | '9:16' | '3:4' =
+        requestedAspectRatio ||
+        (targetKind === 'icon'
+          ? '1:1'
+          : targetKind === 'ipad_screenshot'
+            ? '3:4'
+            : targetKind === 'feature_graphic' || targetKind === 'header'
+              ? '16:9'
+              : '9:16');
+
+      const platformGuard =
+        platform === 'google_play'
+          ? 'Strictly NO iPhone Dynamic Island, NO iOS Home Indicator, opaque commercial artwork, zero fake store badges.'
+          : platform === 'harmonyos'
+            ? 'Strictly NO Apple hardware frame, NO iPhone notch, NO cross-store logos, static opaque artwork.'
+            : 'Commercial Apple App Store 6.3-inch aesthetic, full-bleed frameless layout, opaque artwork, zero fake 5-star badges.';
+
+      let finalPrompt = '';
+      if (mode === 'layer_edit') {
+        const layerRules: Record<string, string> = {
+          background:
+            'Modify ONLY the background layer (backdrop gradient, ambient studio lighting, subtle rays/depth). Keep the foreground gameplay UI, characters, and text completely faithful and unchanged.',
+          gameplay:
+            'Modify ONLY the main gameplay/UI subject layer (enlarge subject cleanly, remove outer phone frame or excess whitespace, sharpen tactile 3D polish). Keep the rest of the composition consistent.',
+          vfx:
+            'Modify ONLY the VFX & interactive props layer (add glowing particles, motion trails, booster explosion/melt sparks, or pointer gesture cues). Keep the underlying board and layout intact.',
+          banner:
+            'Modify ONLY the banner / ribbon / callout layer (upgrade to a high-contrast commercial tilted riveted ribbon or crisp badge). Keep the main gameplay artwork intact.',
+          headline:
+            'Modify ONLY the headline typography & upper/lower title area for crisp 20% search-thumbnail legibility. Keep the core gameplay subject intact.',
+        };
+
+        const regionConstraint =
+          regionBox && regionBox.w > 2 && regionBox.h > 2
+            ? `\nSTRICT LOCAL REGION MASK: Focus the edit specifically inside the rectangular region starting at left=${Math.round(regionBox.x)}%, top=${Math.round(regionBox.y)}%, width=${Math.round(regionBox.w)}%, height=${Math.round(regionBox.h)}% of the image. Keep everything outside this region as faithful and untouched as possible.`
+            : '';
+
+        finalPrompt = `Surgical layered image edit for "${appName}" (${platform} store asset, Slot ${slotIndex}).
+Target Layer: ${layerKind}.
+${layerRules[layerKind] || layerRules.gameplay}${regionConstraint}
+User Edit Instruction: ${layerInstruction || remakePrompt || 'Enhance visual craft and clarity.'}
+${platformGuard}`;
+      } else {
+        finalPrompt = `Transform the provided real screenshot of "${appName}" into a top-grossing commercial store poster with its OWN cohesive brand identity.
+${remakePrompt || 'Remove outer phone frame, enlarge the core gameplay/UI subject to fill 80% of the canvas, add active mid-game motion and high-contrast commercial polish.'}
+${headline ? `Visual headline text: "${headline}".` : ''}
+CRITICAL ORIGINALITY RULE:
+- 100% preserve the authentic art style, materials, colors, UI chrome, and core gameplay assets of "${appName}" from the provided screenshot.
+- Adapt banner colors, ribbon styling, lighting, and decorative accents to harmonize naturally with "${appName}"'s OWN brand palette (do NOT copy any competitor's literal shapes, boards, characters, or mismatched colors).
+${platformGuard}`;
+      }
+
+      // Only pass the user's own screenshot to Banana 3 so it NEVER copies competitor pixels
+      const inputParts: Array<
+        { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
+      > = [
+        { type: 'image', mime_type: userImg.mimeType, data: userImg.data },
+        { type: 'text', text: finalPrompt },
+      ];
+
+      const ai = getAiClient();
+      const interaction = await ai.interactions.create({
+        model: GEMINI_IMAGE_MODEL,
+        input: inputParts,
+        response_format: {
+          type: 'image',
+          aspect_ratio: aspectRatio,
+          image_size: '1K',
+        },
+        store: false,
+      });
+
+      const outImg = interaction.output_image;
+      if (!outImg?.data) {
+        throw new Error(`Nano Banana 3 did not return an image (${interaction.status ?? 'unknown'}).`);
+      }
+
+      const outMime = outImg.mime_type || 'image/png';
+      const ext = outMime.includes('jpeg') ? 'jpg' : outMime.includes('webp') ? 'webp' : 'png';
+      const fname = `nb3_${mode}_${layerKind}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
+      const outPath = path.resolve(GENERATED_DIR, fname);
+      if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
+        throw new Error('Invalid output path');
+      }
+      fs.writeFileSync(outPath, Buffer.from(outImg.data, 'base64'));
+
+      res.json({
+        imageUrl: `/generated/${fname}`,
+        mode,
+        layerKind,
+        model: GEMINI_IMAGE_MODEL,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Nano Banana 3 重做失败';
       res.status(500).json({ error: msg });
     }
   });

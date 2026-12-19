@@ -8,6 +8,7 @@ import {
   LogOut,
   Plus,
   ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -16,7 +17,13 @@ import {
   createDemoScrewOutProject,
 } from './data/presets';
 import { DICTIONARY, type Locale } from './i18n/dictionary';
-import type { ListingProject, PlatformId, StoreTemplate } from './types/storeListing';
+import type {
+  ListingProject,
+  PlatformId,
+  RealStoreListingSnapshot,
+  StoreRegion,
+  StoreTemplate,
+} from './types/storeListing';
 import { validateListingProject } from './utils/storeValidator';
 import {
   applyTemplateBlueprintToProject,
@@ -24,6 +31,7 @@ import {
 } from './utils/studioHelpers';
 import {
   auth,
+  deleteProjectFromCloud,
   fetchUserProjects,
   fetchUserTemplates,
   saveCustomTemplateToCloud,
@@ -62,26 +70,100 @@ const GoogleMiniIcon = () => (
   </svg>
 );
 
+const LOCAL_PROJECTS_KEY = 'launchcraft_projects_v1';
+const LOCAL_TEMPLATES_KEY = 'launchcraft_custom_templates_v1';
+const LOCAL_REGION_KEY = 'launchcraft_store_region_v1';
+
+function loadLocalJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 function StudioApp() {
   const [surface, setSurface] = useState<AppSurface>('landing');
   const [locale, setLocale] = useState<Locale>('en');
   const [platform, setPlatform] = useState<PlatformId>('apple');
   const [openSheet, setOpenSheet] = useState<StudioSheet>(null);
   const [activePlan, setActivePlan] = useState<PlanId>('pro');
+  const [storeRegion, setStoreRegion] = useState<StoreRegion>(() =>
+    loadLocalJson<StoreRegion>(LOCAL_REGION_KEY, 'us')
+  );
+  const [curatedListings, setCuratedListings] = useState<
+    Record<string, RealStoreListingSnapshot>
+  >({});
+  const [hydratingStore, setHydratingStore] = useState(false);
 
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
 
-  const [projects, setProjects] = useState<ListingProject[]>(() => [
-    createDemoScrewOutProject('guest'),
-    createDemoFocusCraftProject('guest'),
-  ]);
-  const [activeProjectId, setActiveProjectId] = useState<string>('proj_screwout_v2');
-  const [customTemplates, setCustomTemplates] = useState<StoreTemplate[]>([]);
+  const [projects, setProjects] = useState<ListingProject[]>(() => {
+    const saved = loadLocalJson<ListingProject[]>(LOCAL_PROJECTS_KEY, []);
+    if (Array.isArray(saved) && saved.length > 0) return saved;
+    return [createDemoScrewOutProject('guest'), createDemoFocusCraftProject('guest')];
+  });
+  const [activeProjectId, setActiveProjectId] = useState<string>(() => {
+    const saved = loadLocalJson<ListingProject[]>(LOCAL_PROJECTS_KEY, []);
+    return saved[0]?.id || 'proj_screwout_v2';
+  });
+  const [customTemplates, setCustomTemplates] = useState<StoreTemplate[]>(() =>
+    loadLocalJson<StoreTemplate[]>(LOCAL_TEMPLATES_KEY, [])
+  );
 
   const t = DICTIONARY[locale];
+
+  const hydrateCuratedStoreListings = async (region: StoreRegion, refresh = false) => {
+    setHydratingStore(true);
+    try {
+      const resp = await fetch(
+        `/api/store/curated?country=${encodeURIComponent(region)}${refresh ? '&refresh=1' : ''}`
+      );
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        listings?: Record<string, RealStoreListingSnapshot>;
+      };
+      if (data.listings) {
+        setCuratedListings(data.listings);
+      }
+    } catch {
+      // Offline / network fallback cleanly preserves static curated definitions
+    } finally {
+      setHydratingStore(false);
+    }
+  };
+
+  useEffect(() => {
+    void hydrateCuratedStoreListings(storeRegion, false);
+    try {
+      window.localStorage.setItem(LOCAL_REGION_KEY, JSON.stringify(storeRegion));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [storeRegion]);
+
+  // Persist projects & custom templates locally so guest edits survive refresh
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(projects));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [projects]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LOCAL_TEMPLATES_KEY, JSON.stringify(customTemplates));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [customTemplates]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
@@ -138,9 +220,23 @@ function StudioApp() {
     return () => window.clearTimeout(timer);
   }, [authReady, uid, activeProject]);
 
+  const hydratedCuratedTemplates = useMemo(
+    () =>
+      CURATED_TEMPLATES.map((tpl) => {
+        const realListing = curatedListings[tpl.id];
+        if (!realListing) return tpl;
+        return {
+          ...tpl,
+          realListing,
+          previewUrl: realListing.screenshots[0] || realListing.iconUrl || tpl.previewUrl,
+        };
+      }),
+    [curatedListings]
+  );
+
   const allTemplates = useMemo(
-    () => [...customTemplates, ...CURATED_TEMPLATES],
-    [customTemplates]
+    () => [...customTemplates, ...hydratedCuratedTemplates],
+    [customTemplates, hydratedCuratedTemplates]
   );
 
   const validationSummary = useMemo(
@@ -178,8 +274,21 @@ function StudioApp() {
     setOpenSheet('import');
   };
 
+  const handleDeleteActiveProject = async () => {
+    if (projects.length <= 1) return;
+    const toDelete = activeProject;
+    const remaining = projects.filter((p) => p.id !== toDelete.id);
+    setProjects(remaining);
+    setActiveProjectId(remaining[0].id);
+    if (user?.uid) {
+      await deleteProjectFromCloud(toDelete.id).catch((err) => {
+        console.error('Cloud delete failed:', err);
+      });
+    }
+  };
+
   const handleAddCustomTemplate = async (tpl: StoreTemplate) => {
-    setCustomTemplates((prev) => [tpl, ...prev]);
+    setCustomTemplates((prev) => [tpl, ...prev.filter((item) => item.id !== tpl.id)]);
     if (user?.uid) {
       await saveCustomTemplateToCloud(tpl, user.uid);
     }
@@ -232,6 +341,7 @@ function StudioApp() {
         authError={authError}
         locale={locale}
         activePlan={activePlan}
+        templates={hydratedCuratedTemplates}
         pricingStrings={t.pricing}
         onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'zh' : 'en'))}
         onGoogleSignIn={() => void handleGoogleSignIn(true)}
@@ -289,6 +399,18 @@ function StudioApp() {
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
+
+          {projects.length > 1 && (
+            <button
+              type="button"
+              onClick={() => void handleDeleteActiveProject()}
+              title={locale === 'zh' ? '删除当前项目' : 'Delete Current App'}
+              aria-label={locale === 'zh' ? '删除当前项目' : 'Delete Current App'}
+              className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-red-50 hover:border-red-200 text-slate-500 hover:text-red-600 inline-flex items-center justify-center shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Center: 3-Platform Direct Switch */}
@@ -356,6 +478,15 @@ function StudioApp() {
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             <span className="hidden xl:inline">MCP</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                validationSummary.readyToSubmit
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-red-100 text-red-700'
+              }`}
+            >
+              {validationSummary.readyToSubmit ? 'GO' : `${validationSummary.failCount}`}
+            </span>
           </button>
 
           <button
@@ -493,7 +624,13 @@ function StudioApp() {
                   project={activeProject}
                   templates={allTemplates}
                   locale={locale}
+                  storeRegion={storeRegion}
+                  hydratingStore={hydratingStore}
                   strings={t.templates}
+                  onChangeStoreRegion={setStoreRegion}
+                  onRefreshStoreListings={() =>
+                    void hydrateCuratedStoreListings(storeRegion, true)
+                  }
                   onUpdateProject={handleUpdateProject}
                   onAddCustomTemplate={handleAddCustomTemplate}
                   onApplied={() => setOpenSheet(null)}

@@ -57,7 +57,7 @@ test('applyStudioChatPatch enforces HarmonyOS <= 17 char briefIntro cap and upda
   assert.equal(gpUpdated.googlePlay.featureGraphicHasDeviceMockup, false);
 });
 
-test('applyTemplateBlueprintToProject maps top-app Slot 1-3 blueprints cleanly onto all 3 platforms', () => {
+test('applyTemplateBlueprintToProject maps top-app Slot 1-5 blueprints cleanly onto all 3 platforms', () => {
   const project = createDemoScrewOutProject('u1');
   const duolingo = CURATED_TEMPLATES.find((t) => t.id === 'tpl_duolingo_gamified')!;
   const applied = applyTemplateBlueprintToProject(project, duolingo, 'en');
@@ -67,4 +67,21 @@ test('applyTemplateBlueprintToProject maps top-app Slot 1-3 blueprints cleanly o
   assert.equal(applied.apple.screenshots[0].headline, '5 Minutes a Day');
   assert.equal(applied.googlePlay.screenshots[1].headline, 'Interactive & Fun');
   assert.equal(applied.harmonyOs.screenshots[0].headline, '每天五分钟 轻松坚持');
+});
+
+test('all 13 curated real-app templates provide real store IDs, copyStrategy, and 5-slot replication guides', () => {
+  assert.equal(CURATED_TEMPLATES.length, 13);
+  for (const tpl of CURATED_TEMPLATES) {
+    assert.ok(tpl.appleAppId, `${tpl.id} missing appleAppId`);
+    assert.ok(tpl.googlePlayPackageId, `${tpl.id} missing googlePlayPackageId`);
+    assert.ok(tpl.copyStrategy?.whyThisCopyWorks.zh, `${tpl.id} missing copyStrategy`);
+    assert.equal(tpl.slotBlueprints?.length, 5, `${tpl.id} must have 5 slot blueprints`);
+    for (let i = 1; i <= 5; i++) {
+      const slot = tpl.slotBlueprints!.find((s) => s.slot === i);
+      assert.ok(slot, `${tpl.id} missing slot ${i}`);
+      assert.ok(slot.compositionGuide?.zh, `${tpl.id} slot ${i} missing compositionGuide.zh`);
+      assert.ok(slot.whyThisWorks?.zh, `${tpl.id} slot ${i} missing whyThisWorks.zh`);
+      assert.ok(slot.replicationSteps?.zh, `${tpl.id} slot ${i} missing replicationSteps.zh`);
+    }
+  }
 });

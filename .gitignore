@@ -2,6 +2,7 @@ node_modules/
 build/
 dist/
 coverage/
+generated_assets/
 .DS_Store
 *.log
 .env*

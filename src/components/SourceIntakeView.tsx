@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   FolderGit2,
@@ -48,6 +48,12 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setRepoInput(project.repoUrl);
+    setErrorMsg('');
+    setStatusMsg('');
+  }, [project.id, project.repoUrl]);
 
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;

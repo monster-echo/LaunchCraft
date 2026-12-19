@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { Locale, StudioStrings } from '../i18n/dictionary';
+import type { StoreTemplate } from '../types/storeListing';
 import { CURATED_TEMPLATES, STUDIO_ASSETS } from '../data/presets';
 import type { PlanId } from '../utils/studioHelpers';
 import { SafeImage } from './SafeImage';
@@ -21,6 +22,7 @@ interface LandingPageProps {
   authError: string;
   locale: Locale;
   activePlan: PlanId;
+  templates?: StoreTemplate[];
   pricingStrings: StudioStrings['pricing'];
   onToggleLocale: () => void;
   onGoogleSignIn: () => void;
@@ -56,6 +58,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   authError,
   locale,
   activePlan,
+  templates = CURATED_TEMPLATES,
   pricingStrings,
   onToggleLocale,
   onGoogleSignIn,
@@ -400,7 +403,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {CURATED_TEMPLATES.map((tpl) => {
+          {templates.slice(0, 6).map((tpl) => {
+            const realShots = tpl.realListing?.screenshots || [];
             const bgCss =
               tpl.backdropCss ||
               `linear-gradient(155deg, ${tpl.palette[0]} 0%, ${tpl.palette[1]} 100%)`;
@@ -411,25 +415,50 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 onClick={() => onEnterStudio(tpl.id)}
                 className="group bg-white rounded-2xl border border-slate-200 p-4 text-left hover:border-[#2563EB] transition-all flex flex-col justify-between gap-4"
               >
-                {/* Live Visual 3-Slot Sequence Schematic */}
+                {/* Live Real Published Screenshots (or fallback schematic while hydrating) */}
                 <div className="grid grid-cols-3 gap-2">
-                  {(tpl.slotBlueprints || []).map((s) => (
-                    <SlotWireframeMini
-                      key={s.slot}
-                      framing={s.framing}
-                      backdropCss={bgCss}
-                      accentHex={tpl.palette[2] || '#2563EB'}
-                      slotNum={s.slot}
-                      label={s.headlineFormula[locale]}
-                    />
-                  ))}
+                  {realShots.length > 0
+                    ? realShots.slice(0, 3).map((shotUrl, idx) => (
+                        <div
+                          key={shotUrl}
+                          className="aspect-[9/16] rounded-xl overflow-hidden bg-slate-900 border border-slate-200"
+                        >
+                          <SafeImage
+                            src={shotUrl}
+                            alt={`${tpl.realListing?.trackName || tpl.name} ${idx + 1}`}
+                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                          />
+                        </div>
+                      ))
+                    : (tpl.slotBlueprints || []).map((s) => (
+                        <SlotWireframeMini
+                          key={s.slot}
+                          framing={s.framing}
+                          backdropCss={bgCss}
+                          accentHex={tpl.palette[2] || '#2563EB'}
+                          slotNum={s.slot}
+                          label={s.headlineFormula[locale]}
+                        />
+                      ))}
                 </div>
 
-                {/* Tight Breakdown: App + Backdrop + Slot 1 & 2 */}
+                {/* Tight Breakdown: Real App Icon + Title + Store Info */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-sm font-bold text-[#0B0F19] truncate">
-                      {locale === 'en' && tpl.nameEn ? tpl.nameEn : tpl.name}
+                    <div className="flex items-center gap-2 min-w-0">
+                      {tpl.realListing?.iconUrl && (
+                        <div className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-slate-100">
+                          <SafeImage
+                            src={tpl.realListing.iconUrl}
+                            alt={tpl.realListing.trackName}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      )}
+                      <div className="text-sm font-bold text-[#0B0F19] truncate">
+                        {tpl.realListing?.trackName ||
+                          (locale === 'en' && tpl.nameEn ? tpl.nameEn : tpl.name)}
+                      </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       {tpl.palette.slice(0, 4).map((hex) => (
@@ -441,11 +470,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       ))}
                     </div>
                   </div>
-                  <div className="text-[11px] font-medium text-[#2563EB]">
-                    {tpl.storeRank?.[locale]}
+                  <div className="text-[11px] font-medium text-[#2563EB] truncate">
+                    {tpl.realListing
+                      ? `${tpl.realListing.developer} · ${tpl.realListing.primaryGenre}${
+                          tpl.realListing.rating ? ` · ★ ${tpl.realListing.rating}` : ''
+                        }`
+                      : tpl.storeRank?.[locale]}
                   </div>
                   <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                    {tpl.backdropSpec?.[locale]}
+                    {tpl.realListing?.description || tpl.backdropSpec?.[locale]}
                   </p>
                 </div>
               </button>

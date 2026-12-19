@@ -306,7 +306,7 @@ export function applyTemplateBlueprintToProject(
     id: string;
     track: ListingProject['visualTrack'];
     slotBlueprints?: {
-      slot: 1 | 2 | 3;
+      slot: 1 | 2 | 3 | 4 | 5;
       role: { en: string; zh: string };
       headlineFormula: { en: string; zh: string };
     }[];

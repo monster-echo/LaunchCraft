@@ -136,12 +136,54 @@ export interface LocalizedCopy {
   zh: string;
 }
 
+export type StoreRegion = 'us' | 'cn' | 'jp' | 'gb';
+export type RealStoreSource = 'app_store' | 'google_play';
+
+export interface RealStoreListingSnapshot {
+  source: RealStoreSource;
+  storeId: string; // Apple trackId (e.g. "1482155847") or Google Play packageId (e.g. "com.dreamgames.royalmatch")
+  bundleId?: string;
+  country: StoreRegion;
+  storeUrl: string;
+  trackName: string;
+  developer: string;
+  primaryGenre: string;
+  genres?: string[];
+  rating?: number;
+  ratingCount?: number;
+  version?: string;
+  priceLabel?: string;
+  ageRating?: string;
+  subtitle?: string;
+  description: string;
+  releaseNotes?: string;
+  iconUrl: string;
+  screenshots: string[];
+  ipadScreenshots?: string[];
+  featureGraphicUrl?: string;
+  fetchedAtIso: string;
+}
+
 export interface TemplateSlotSpec {
-  slot: 1 | 2 | 3;
+  slot: 1 | 2 | 3 | 4 | 5;
   role: LocalizedCopy;
   whatItShows: LocalizedCopy;
+  /** Composition & layout instruction for replicating this exact frame */
+  compositionGuide?: LocalizedCopy;
+  /** Why this top app introduces/presents this slot this way (conversion psychology) */
+  whyThisWorks?: LocalizedCopy;
+  /** Step-by-step actionable guide for replicating this frame with your own app */
+  replicationSteps?: LocalizedCopy;
+  /** Optional targeted Nano Banana 3 prompt hint for this specific slot */
+  promptHint?: string;
   headlineFormula: LocalizedCopy;
   framing: 'hero_popout' | 'core_ui' | 'zoom_card' | 'depth_proof' | 'panoramic_bridge';
+}
+
+export interface TemplateCopyStrategy {
+  titleFormula: LocalizedCopy;
+  firstThreeLinesStrategy: LocalizedCopy;
+  whyThisCopyWorks: LocalizedCopy;
 }
 
 export interface StoreTemplate {
@@ -149,6 +191,14 @@ export interface StoreTemplate {
   name: string;
   nameEn?: string;
   sourceAppName: string;
+  /** Official Apple App Store numeric trackId for live real-listing hydration */
+  appleAppId?: string;
+  /** Official Google Play package ID */
+  googlePlayPackageId?: string;
+  /** Real published store listing snapshot (icon, real screenshots, real copy, rating, store link) */
+  realListing?: RealStoreListingSnapshot;
+  /** Why this benchmark app writes its title, subtitle, and description the way it does */
+  copyStrategy?: TemplateCopyStrategy;
   storeRank?: LocalizedCopy;
   category: string;
   sector?: 'game' | 'productivity' | 'consumer';
@@ -184,4 +234,34 @@ export interface ValidationSummary {
   byCategory: Record<ValidationCategory, { fail: number; warn: number; pass: number }>;
   byPlatform: Record<PlatformId, { fail: number; warn: number; pass: number }>;
   readyToSubmit: boolean;
+}
+
+export type VisualLayerKind = 'background' | 'gameplay' | 'vfx' | 'banner' | 'headline';
+
+export interface VisualLayerSpec {
+  id: string;
+  kind: VisualLayerKind;
+  name: string;
+  description: string;
+  editPrompt: string;
+}
+
+export interface NormalizedRegionBox {
+  /** All percentages 0..100 relative to the image */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface CompareDiagnosisResult {
+  score: number;
+  summary: string;
+  strengths: string[];
+  weaknesses: string[];
+  upgradePlan: string[];
+  recommendedHeadline: string;
+  recommendedSubline: string;
+  suggestedLayers: VisualLayerSpec[];
+  remakePrompt: string;
 }
