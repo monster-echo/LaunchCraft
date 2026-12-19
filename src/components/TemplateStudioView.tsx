@@ -179,6 +179,8 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
   onApplied,
 }) => {
   const [sector, setSector] = useState<'all' | 'game' | 'productivity' | 'consumer'>('all');
+  const [libraryFilter, setLibraryFilter] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(24);
   const [inspectId, setInspectId] = useState<string>(
     project.selectedTemplateId || templates[0]?.id || ''
   );
@@ -188,6 +190,10 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
   useEffect(() => {
     setSelectedSlotNum(1);
   }, [inspectId]);
+
+  useEffect(() => {
+    setVisibleLimit(24);
+  }, [sector, libraryFilter]);
 
   // Import mode: live store search/URL vs manual screenshot upload
   const [importMode, setImportMode] = useState<'store' | 'image'>('store');
@@ -205,14 +211,37 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  const visibleTemplates = useMemo(
-    () =>
-      templates.filter((t) => {
-        if (sector === 'all') return true;
-        if (t.sector) return t.sector === sector;
-        return sector === 'game' ? t.track === 'game_popout' : t.track === 'app_editorial';
-      }),
-    [templates, sector]
+  const sectorCounts = useMemo(() => {
+    const counts = { all: templates.length, game: 0, productivity: 0, consumer: 0 };
+    for (const t of templates) {
+      const s = t.sector || (t.track === 'game_popout' ? 'game' : 'consumer');
+      counts[s] += 1;
+    }
+    return counts;
+  }, [templates]);
+
+  const visibleTemplates = useMemo(() => {
+    const q = libraryFilter.trim().toLowerCase();
+    return templates.filter((t) => {
+      if (sector !== 'all') {
+        const s = t.sector || (t.track === 'game_popout' ? 'game' : 'consumer');
+        if (s !== sector) return false;
+      }
+      if (!q) return true;
+      return (
+        t.name.toLowerCase().includes(q) ||
+        (t.nameEn || '').toLowerCase().includes(q) ||
+        t.sourceAppName.toLowerCase().includes(q) ||
+        t.category.toLowerCase().includes(q) ||
+        (t.realListing?.trackName || '').toLowerCase().includes(q) ||
+        (t.realListing?.developer || '').toLowerCase().includes(q)
+      );
+    });
+  }, [templates, sector, libraryFilter]);
+
+  const pagedTemplates = useMemo(
+    () => visibleTemplates.slice(0, visibleLimit),
+    [visibleTemplates, visibleLimit]
   );
 
   const inspected = useMemo(
@@ -354,10 +383,34 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
         <div className="inline-flex items-center rounded-xl bg-slate-100 p-1">
           {(
             [
-              { id: 'all', label: locale === 'zh' ? '全部真实模板' : 'All Live Apps' },
-              { id: 'game', label: locale === 'zh' ? '头部游戏' : 'Top Games' },
-              { id: 'productivity', label: locale === 'zh' ? 'AI 与效率' : 'AI & Productivity' },
-              { id: 'consumer', label: locale === 'zh' ? '消费与健康' : 'Consumer' },
+              {
+                id: 'all',
+                label:
+                  locale === 'zh'
+                    ? `全部模板 (${sectorCounts.all})`
+                    : `All (${sectorCounts.all})`,
+              },
+              {
+                id: 'game',
+                label:
+                  locale === 'zh'
+                    ? `游戏 (${sectorCounts.game})`
+                    : `Games (${sectorCounts.game})`,
+              },
+              {
+                id: 'productivity',
+                label:
+                  locale === 'zh'
+                    ? `AI 与效率 (${sectorCounts.productivity})`
+                    : `AI & Pro (${sectorCounts.productivity})`,
+              },
+              {
+                id: 'consumer',
+                label:
+                  locale === 'zh'
+                    ? `消费与生活 (${sectorCounts.consumer})`
+                    : `Consumer (${sectorCounts.consumer})`,
+              },
             ] as const
           ).map((item) => (
             <button
@@ -965,9 +1018,32 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
         </div>
       )}
 
+      {/* Library Instant Search Bar + Count */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={libraryFilter}
+            onChange={(e) => setLibraryFilter(e.target.value)}
+            placeholder={
+              locale === 'zh'
+                ? `在 ${templates.length} 款真实上架模板中按名称 / 开发者 / 品类筛选...`
+                : `Filter ${templates.length} live store templates by name, developer, or genre...`
+            }
+            className="w-full h-9 pl-8 pr-3 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#2563EB]"
+          />
+        </div>
+        <span className="text-xs font-mono text-slate-500">
+          {locale === 'zh'
+            ? `已展示 ${pagedTemplates.length} / ${visibleTemplates.length} 款真实模板`
+            : `Showing ${pagedTemplates.length} of ${visibleTemplates.length} live templates`}
+        </span>
+      </div>
+
       {/* Real Published Template Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-        {visibleTemplates.map((tpl) => {
+        {pagedTemplates.map((tpl) => {
           const isInspected = inspected?.id === tpl.id;
           const isApplied = project.selectedTemplateId === tpl.id;
           const realShots = tpl.realListing?.screenshots || [];
@@ -1070,6 +1146,20 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
           );
         })}
       </div>
+
+      {visibleLimit < visibleTemplates.length && (
+        <div className="flex justify-center pt-2">
+          <button
+            type="button"
+            onClick={() => setVisibleLimit((n) => n + 24)}
+            className="h-10 px-6 rounded-xl bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] text-xs font-semibold text-[#0B0F19] transition-colors"
+          >
+            {locale === 'zh'
+              ? `加载更多真实模板（剩余 ${visibleTemplates.length - visibleLimit} 款）`
+              : `Load More Live Templates (${visibleTemplates.length - visibleLimit} remaining)`}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

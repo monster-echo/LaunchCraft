@@ -20,6 +20,10 @@ import {
   parseStoreUrlOrId,
   type ItunesLookupItem,
 } from './src/utils/storeListingParser';
+import {
+  buildTemplateFromCatalogEntry,
+  type RawCatalogEntry,
+} from './src/utils/catalogTemplateBuilder';
 import type {
   ListingProject,
   PlatformId,
@@ -478,6 +482,22 @@ async function resolveImageAnySource(url: string): Promise<{ mimeType: string; d
   return loadLocalOrDataImage(url) || (await fetchRemoteTrustedImageAsBase64(url));
 }
 
+// Load pre-synced 240+ real published top-chart app templates on boot (zero client bundle bloat)
+const CATALOG_SNAPSHOT_FILE = path.resolve(__dirname, 'src', 'data', 'liveCatalogSnapshots.json');
+let LIVE_CATALOG_TEMPLATES: StoreTemplate[] = [];
+try {
+  if (fs.existsSync(CATALOG_SNAPSHOT_FILE)) {
+    const rawEntries = JSON.parse(
+      fs.readFileSync(CATALOG_SNAPSHOT_FILE, 'utf-8')
+    ) as RawCatalogEntry[];
+    if (Array.isArray(rawEntries)) {
+      LIVE_CATALOG_TEMPLATES = rawEntries.map(buildTemplateFromCatalogEntry);
+    }
+  }
+} catch {
+  LIVE_CATALOG_TEMPLATES = [];
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
@@ -493,6 +513,29 @@ async function startServer() {
         text: GEMINI_TEXT_MODEL,
         image: GEMINI_IMAGE_MODEL,
       },
+    });
+  });
+
+  // 0a. Full 240+ Real Published Top-Chart Template Catalog (served from server so client bundle stays slim)
+  app.get('/api/store/catalog', (req, res) => {
+    const sector = String(req.query.sector || 'all').trim().toLowerCase();
+    const q = String(req.query.q || '').trim().toLowerCase();
+    let list = LIVE_CATALOG_TEMPLATES;
+    if (sector !== 'all') {
+      list = list.filter((t) => t.sector === sector);
+    }
+    if (q) {
+      list = list.filter(
+        (t) =>
+          t.name.toLowerCase().includes(q) ||
+          t.sourceAppName.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q)
+      );
+    }
+    res.json({
+      total: LIVE_CATALOG_TEMPLATES.length,
+      filtered: list.length,
+      templates: list,
     });
   });
 

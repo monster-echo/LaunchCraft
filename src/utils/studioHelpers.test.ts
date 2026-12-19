@@ -69,6 +69,10 @@ test('applyTemplateBlueprintToProject maps top-app Slot 1-5 blueprints cleanly o
   assert.equal(applied.harmonyOs.screenshots[0].headline, '每天五分钟 轻松坚持');
 });
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { buildTemplateFromCatalogEntry, type RawCatalogEntry } from './catalogTemplateBuilder';
+
 test('all 13 curated real-app templates provide real store IDs, copyStrategy, and 5-slot replication guides', () => {
   assert.equal(CURATED_TEMPLATES.length, 13);
   for (const tpl of CURATED_TEMPLATES) {
@@ -84,4 +88,15 @@ test('all 13 curated real-app templates provide real store IDs, copyStrategy, an
       assert.ok(slot.replicationSteps?.zh, `${tpl.id} slot ${i} missing replicationSteps.zh`);
     }
   }
+});
+
+test('synced live catalog provides 200+ real published templates with 5-slot guides', () => {
+  const catalogPath = path.resolve(process.cwd(), 'src/data/liveCatalogSnapshots.json');
+  const raw = JSON.parse(fs.readFileSync(catalogPath, 'utf-8')) as RawCatalogEntry[];
+  assert.ok(raw.length >= 200, `Expected >= 200 catalog templates, got ${raw.length}`);
+  const built = raw.map(buildTemplateFromCatalogEntry);
+  const games = built.filter((t) => t.sector === 'game');
+  assert.ok(games.length >= 100, `Expected >= 100 game templates, got ${games.length}`);
+  assert.equal(built[0].slotBlueprints?.length, 5);
+  assert.ok(built[0].realListing?.screenshots.length && built[0].realListing.screenshots.length >= 2);
 });

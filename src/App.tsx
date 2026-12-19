@@ -97,6 +97,7 @@ function StudioApp() {
   const [curatedListings, setCuratedListings] = useState<
     Record<string, RealStoreListingSnapshot>
   >({});
+  const [catalogTemplates, setCatalogTemplates] = useState<StoreTemplate[]>([]);
   const [hydratingStore, setHydratingStore] = useState(false);
 
   const [user, setUser] = useState<User | null>(null);
@@ -138,6 +139,25 @@ function StudioApp() {
       setHydratingStore(false);
     }
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch('/api/store/catalog');
+        if (!resp.ok) return;
+        const data = (await resp.json()) as { templates?: StoreTemplate[] };
+        if (!cancelled && Array.isArray(data.templates)) {
+          setCatalogTemplates(data.templates);
+        }
+      } catch {
+        // offline fallback keeps flagship curated templates
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     void hydrateCuratedStoreListings(storeRegion, false);
@@ -234,10 +254,16 @@ function StudioApp() {
     [curatedListings]
   );
 
-  const allTemplates = useMemo(
-    () => [...customTemplates, ...hydratedCuratedTemplates],
-    [customTemplates, hydratedCuratedTemplates]
-  );
+  const allTemplates = useMemo(() => {
+    const seenIds = new Set<string>();
+    const merged: StoreTemplate[] = [];
+    for (const tpl of [...customTemplates, ...hydratedCuratedTemplates, ...catalogTemplates]) {
+      if (seenIds.has(tpl.id)) continue;
+      seenIds.add(tpl.id);
+      merged.push(tpl);
+    }
+    return merged;
+  }, [customTemplates, hydratedCuratedTemplates, catalogTemplates]);
 
   const validationSummary = useMemo(
     () => validateListingProject(activeProject),
