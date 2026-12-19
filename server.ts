@@ -24,6 +24,11 @@ import {
   buildTemplateFromCatalogEntry,
   type RawCatalogEntry,
 } from './src/utils/catalogTemplateBuilder';
+import {
+  McpKeyStore,
+  extractBearerOrHeaderKey,
+  maskMcpKey,
+} from './src/utils/mcpKeyStore';
 import type {
   ListingProject,
   PlatformId,
@@ -481,6 +486,9 @@ async function resolveImageAnySource(url: string): Promise<{ mimeType: string; d
   if (!url) return null;
   return loadLocalOrDataImage(url) || (await fetchRemoteTrustedImageAsBase64(url));
 }
+
+const MCP_KEYS_FILE = path.resolve(__dirname, 'mcp_keys.json');
+const mcpKeyStore = new McpKeyStore(MCP_KEYS_FILE);
 
 // Load pre-synced 240+ real published top-chart app templates on boot (zero client bundle bloat)
 const CATALOG_SNAPSHOT_FILE = path.resolve(__dirname, 'src', 'data', 'liveCatalogSnapshots.json');
@@ -1803,7 +1811,568 @@ ${platformGuard}`;
     }
   });
 
-  // 5. Web MCP Server: Publish & Live JSON-RPC 2.0 Endpoint
+  // 5. User MCP API Key Management & Authenticated Full-Power Web MCP Server
+  app.get('/api/mcp/keys/me', (req, res) => {
+    const ownerId = safePackageId(String(req.query.ownerId || ''));
+    if (!ownerId) {
+      res.status(400).json({ error: 'Invalid ownerId' });
+      return;
+    }
+    const rec = mcpKeyStore.getActiveByOwner(ownerId);
+    const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
+    if (!rec) {
+      res.json({ hasKey: false, mcpEndpoint: `${origin}/api/mcp` });
+      return;
+    }
+    res.json({
+      hasKey: true,
+      key: rec.key,
+      maskedKey: maskMcpKey(rec.key),
+      ownerId: rec.ownerId,
+      ownerEmail: rec.ownerEmail,
+      createdAtIso: rec.createdAtIso,
+      lastUsedAtIso: rec.lastUsedAtIso,
+      callCount: rec.callCount,
+      mcpEndpoint: `${origin}/api/mcp`,
+    });
+  });
+
+  app.post('/api/mcp/keys/issue', (req, res) => {
+    const { ownerId: rawOwner = '', ownerEmail = '', ownerName = '' } = req.body as {
+      ownerId?: string;
+      ownerEmail?: string;
+      ownerName?: string;
+    };
+    const ownerId = safePackageId(rawOwner);
+    if (!ownerId) {
+      res.status(400).json({ error: '请先登录后再领取专属 MCP API Key' });
+      return;
+    }
+    const rec = mcpKeyStore.issueOrGet(
+      ownerId,
+      String(ownerEmail || '').slice(0, 200),
+      String(ownerName || '').slice(0, 120)
+    );
+    const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
+    res.json({
+      hasKey: true,
+      key: rec.key,
+      maskedKey: maskMcpKey(rec.key),
+      ownerId: rec.ownerId,
+      ownerEmail: rec.ownerEmail,
+      createdAtIso: rec.createdAtIso,
+      lastUsedAtIso: rec.lastUsedAtIso,
+      callCount: rec.callCount,
+      mcpEndpoint: `${origin}/api/mcp`,
+    });
+  });
+
+  app.post('/api/mcp/keys/rotate', (req, res) => {
+    const { ownerId: rawOwner = '', ownerEmail = '', ownerName = '' } = req.body as {
+      ownerId?: string;
+      ownerEmail?: string;
+      ownerName?: string;
+    };
+    const ownerId = safePackageId(rawOwner);
+    if (!ownerId) {
+      res.status(400).json({ error: 'Invalid ownerId' });
+      return;
+    }
+    const rec = mcpKeyStore.rotate(
+      ownerId,
+      String(ownerEmail || '').slice(0, 200),
+      String(ownerName || '').slice(0, 120)
+    );
+    const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
+    res.json({
+      hasKey: true,
+      key: rec.key,
+      maskedKey: maskMcpKey(rec.key),
+      ownerId: rec.ownerId,
+      ownerEmail: rec.ownerEmail,
+      createdAtIso: rec.createdAtIso,
+      lastUsedAtIso: rec.lastUsedAtIso,
+      callCount: rec.callCount,
+      mcpEndpoint: `${origin}/api/mcp`,
+    });
+  });
+
+  const ALL_MCP_TOOL_DEFS = [
+    {
+      name: 'search_store_templates',
+      description:
+        'Search 250+ real published App Store & Google Play top-chart templates (games & apps) by keyword or sector. Returns real icons, ratings, store URLs, and real screenshots.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Optional keyword (e.g. screw, puzzle, notion, fitness)' },
+          sector: { type: 'string', enum: ['all', 'game', 'productivity', 'consumer'] },
+          limit: { type: 'number', description: 'Max results (default 10, max 30)' },
+        },
+      },
+    },
+    {
+      name: 'get_template_teardown',
+      description:
+        'Return the full 5-slot per-screenshot composition guide, conversion psychology (why this works), replication steps, copy strategy, and real published screenshots for any template ID.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          templateId: { type: 'string', description: 'Template ID from search_store_templates (e.g. tpl_screw_jam_benchmark)' },
+        },
+        required: ['templateId'],
+      },
+    },
+    {
+      name: 'import_real_app_template',
+      description:
+        'Fetch ANY live published App Store URL/ID or Google Play URL and convert it into a reusable 5-slot template with real screenshots and guidance.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          queryOrUrl: { type: 'string', description: 'App Store URL/ID or Google Play URL' },
+          country: { type: 'string', enum: ['us', 'cn', 'jp', 'gb'] },
+        },
+        required: ['queryOrUrl'],
+      },
+    },
+    {
+      name: 'compare_and_diagnose_screenshot',
+      description:
+        'Run Gemini multimodal comparison between a user screenshot and a real top-chart benchmark template slot to get a 0-100 score, strengths, weaknesses, upgrade plan, 4 visual layers, and remake prompt.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          userImageUrl: { type: 'string', description: 'Local /src/assets/images/..., /generated/..., or data:image/... URL' },
+          templateId: { type: 'string', description: 'Benchmark template ID (e.g. tpl_screw_jam_benchmark)' },
+          slotIndex: { type: 'number', description: 'Slot 1..5' },
+          appName: { type: 'string' },
+          platform: { type: 'string', enum: ['apple', 'google_play', 'harmonyos'] },
+          locale: { type: 'string', enum: ['zh', 'en'] },
+        },
+        required: ['userImageUrl'],
+      },
+    },
+    {
+      name: 'remake_store_visual',
+      description:
+        'Use Nano Banana 3 to generate an upgraded commercial store visual (full_remake or layered/local-region layer_edit) strictly preserving the user app art style. Supports phone 9:16, iPad/tablet 3:4, header/search 16:9, and icon 1:1.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: ['full_remake', 'layer_edit'] },
+          userImageUrl: { type: 'string' },
+          appName: { type: 'string' },
+          platform: { type: 'string', enum: ['apple', 'google_play', 'harmonyos'] },
+          targetKind: { type: 'string', enum: ['screenshot', 'ipad_screenshot', 'icon', 'feature_graphic', 'header'] },
+          aspectRatio: { type: 'string', enum: ['1:1', '9:16', '16:9', '3:4'] },
+          slotIndex: { type: 'number' },
+          remakePrompt: { type: 'string' },
+          layerKind: { type: 'string', enum: ['background', 'gameplay', 'vfx', 'banner', 'headline'] },
+          layerInstruction: { type: 'string' },
+          headline: { type: 'string' },
+        },
+        required: ['userImageUrl'],
+      },
+    },
+    {
+      name: 'get_listing_package',
+      description:
+        'Return the complete multi-platform listing-package.json (Apple App Store, Google Play, HarmonyOS AppGallery metadata, legal URLs, app-ads.txt, and exact asset dimensions/URLs).',
+      inputSchema: { type: 'object', properties: { packageId: { type: 'string' } }, required: [] },
+    },
+    {
+      name: 'get_audit_manifest',
+      description:
+        'Return the structured audit-manifest.json with GO/NO_GO status and all metadata, asset, and compliance checks.',
+      inputSchema: { type: 'object', properties: { packageId: { type: 'string' } }, required: [] },
+    },
+    {
+      name: 'validate_store_compliance',
+      description:
+        'Run automated pre-flight store compliance checks filtered by platform (apple, google_play, harmonyos, or all).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          platform: { type: 'string', enum: ['all', 'apple', 'google_play', 'harmonyos'] },
+          packageId: { type: 'string' },
+        },
+      },
+    },
+    {
+      name: 'get_platform_asset_specs',
+      description:
+        'Return exact pixel dimensions, safe zones, and hard rejection redlines for Apple App Store, Google Play, or HarmonyOS AppGallery.',
+      inputSchema: {
+        type: 'object',
+        properties: { platform: { type: 'string', enum: ['apple', 'google_play', 'harmonyos'] } },
+        required: ['platform'],
+      },
+    },
+    {
+      name: 'export_fastlane_metadata',
+      description:
+        'Return a file-path-to-content map ready to write into Fastlane / App Store Connect / Play Console / HarmonyOS submission folders.',
+      inputSchema: { type: 'object', properties: { packageId: { type: 'string' } }, required: [] },
+    },
+  ];
+
+  async function handleMcpJsonRpc(
+    req: express.Request,
+    res: express.Response,
+    defaultProject: ListingProject,
+    requireApiKey: boolean
+  ) {
+    const rawKey = extractBearerOrHeaderKey(
+      {
+        authorization: req.get('authorization'),
+        'x-launchcraft-key': req.get('x-launchcraft-key'),
+        'x-api-key': req.get('x-api-key'),
+      },
+      typeof req.query.apiKey === 'string' ? req.query.apiKey : undefined
+    );
+
+    const { id = 1, method, params = {} } = req.body as {
+      id?: string | number | null;
+      method?: string;
+      params?: Record<string, unknown>;
+    };
+
+    if (requireApiKey) {
+      if (!rawKey) {
+        res.status(401).json({
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32001,
+            message: 'Missing MCP API Key. Sign in to LaunchCraft to get your lc_live_... key and pass Authorization: Bearer <key>.',
+          },
+        });
+        return;
+      }
+      const verified = mcpKeyStore.verifyAndTouch(rawKey);
+      if (!verified) {
+        res.status(401).json({
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32001,
+            message: 'Invalid or revoked LaunchCraft MCP API Key.',
+          },
+        });
+        return;
+      }
+    } else if (rawKey) {
+      mcpKeyStore.verifyAndTouch(rawKey);
+    }
+
+    const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
+    const pkgId = defaultProject.mcpPackageId;
+
+    if (method === 'initialize') {
+      res.json({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+          serverInfo: {
+            name: requireApiKey ? 'launchcraft-studio-mcp' : `launchcraft-${defaultProject.slug}`,
+            version: '2.1.0',
+          },
+        },
+      });
+      return;
+    }
+
+    if (method === 'notifications/initialized') {
+      res.status(202).end();
+      return;
+    }
+
+    if (method === 'tools/list') {
+      res.json({
+        jsonrpc: '2.0',
+        id,
+        result: { tools: ALL_MCP_TOOL_DEFS },
+      });
+      return;
+    }
+
+    if (method === 'tools/call') {
+      const toolName = String(params.name || '');
+      const args = (params.arguments as Record<string, unknown>) || {};
+      const argPkgId = safePackageId(String(args.packageId || ''));
+      const project = (argPkgId && mcpRegistry.get(argPkgId)) || defaultProject;
+      const allKnownTemplates = [...CURATED_TEMPLATES, ...LIVE_CATALOG_TEMPLATES];
+      let payload: unknown;
+
+      try {
+        if (toolName === 'search_store_templates') {
+          const q = String(args.query || '').trim().toLowerCase();
+          const sector = String(args.sector || 'all').trim().toLowerCase();
+          const lim = Math.min(30, Math.max(1, Number(args.limit || 10)));
+          let list = allKnownTemplates;
+          if (sector !== 'all') {
+            list = list.filter((t) => t.sector === sector);
+          }
+          if (q) {
+            list = list.filter(
+              (t) =>
+                t.name.toLowerCase().includes(q) ||
+                t.sourceAppName.toLowerCase().includes(q) ||
+                t.category.toLowerCase().includes(q)
+            );
+          }
+          payload = {
+            total_library_size: allKnownTemplates.length,
+            matched: list.length,
+            results: list.slice(0, lim).map((t) => ({
+              id: t.id,
+              name: t.realListing?.trackName || t.name,
+              developer: t.realListing?.developer || t.sourceAppName,
+              sector: t.sector,
+              category: t.category,
+              rating: t.realListing?.rating,
+              storeUrl: t.realListing?.storeUrl,
+              iconUrl: t.realListing?.iconUrl,
+              screenshots: (t.realListing?.screenshots || []).slice(0, 5),
+            })),
+          };
+        } else if (toolName === 'get_template_teardown') {
+          const tplId = String(args.templateId || '').trim();
+          const found = allKnownTemplates.find((t) => t.id === tplId);
+          if (!found) {
+            res.status(404).json({
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32004, message: `Template not found: ${tplId}` },
+            });
+            return;
+          }
+          let realListing = found.realListing;
+          if (!realListing && found.appleAppId) {
+            realListing = (await fetchRealAppStoreListing(found.appleAppId, 'us')) || undefined;
+          }
+          payload = {
+            id: found.id,
+            name: found.name,
+            sourceAppName: found.sourceAppName,
+            sector: found.sector,
+            palette: found.palette,
+            copyStrategy: found.copyStrategy,
+            slotBlueprints: found.slotBlueprints,
+            realListing,
+          };
+        } else if (toolName === 'import_real_app_template') {
+          const queryOrUrl = String(args.queryOrUrl || '').trim();
+          const parsed = parseStoreUrlOrId(queryOrUrl);
+          if (!parsed) {
+            res.status(400).json({
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32602, message: 'Provide a valid App Store URL/ID or Google Play URL.' },
+            });
+            return;
+          }
+          const country = parsed.country || normalizeStoreRegion(String(args.country || 'us'));
+          const listing =
+            parsed.source === 'app_store'
+              ? await fetchRealAppStoreListing(parsed.storeId, country)
+              : await fetchRealGooglePlayListing(parsed.storeId, country);
+          if (!listing) {
+            res.status(404).json({
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32004, message: 'Real store listing not found.' },
+            });
+            return;
+          }
+          payload = buildFallbackTemplateFromRealListing(listing);
+        } else if (toolName === 'compare_and_diagnose_screenshot') {
+          const userImageUrl = String(args.userImageUrl || '');
+          const tplId = String(args.templateId || 'tpl_screw_jam_benchmark');
+          const slotIndex = Math.min(5, Math.max(1, Number(args.slotIndex || 1)));
+          const foundTpl = allKnownTemplates.find((t) => t.id === tplId);
+          let refUrl = foundTpl?.realListing?.screenshots?.[slotIndex - 1] || '';
+          if (!refUrl && foundTpl?.appleAppId) {
+            const fetched = await fetchRealAppStoreListing(foundTpl.appleAppId, 'us');
+            refUrl = fetched?.screenshots?.[slotIndex - 1] || fetched?.screenshots?.[0] || '';
+          }
+          const localPort = PORT;
+          const diagResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/compare-diagnose`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userImageUrl,
+              referenceImageUrl: refUrl,
+              appName: String(args.appName || project.name),
+              referenceAppName: foundTpl?.realListing?.trackName || foundTpl?.name || 'Benchmark',
+              platform: String(args.platform || 'apple'),
+              slotIndex,
+              locale: String(args.locale || 'zh'),
+            }),
+          });
+          payload = await diagResp.json();
+        } else if (toolName === 'remake_store_visual') {
+          const localPort = PORT;
+          const remakeResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/remake-visual`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mode: String(args.mode || 'full_remake'),
+              userImageUrl: String(args.userImageUrl || ''),
+              appName: String(args.appName || project.name),
+              platform: String(args.platform || 'apple'),
+              targetKind: String(args.targetKind || 'screenshot'),
+              aspectRatio: args.aspectRatio,
+              slotIndex: Number(args.slotIndex || 1),
+              remakePrompt: String(args.remakePrompt || ''),
+              layerKind: String(args.layerKind || 'gameplay'),
+              layerInstruction: String(args.layerInstruction || ''),
+              regionBox: args.regionBox,
+              headline: String(args.headline || ''),
+            }),
+          });
+          const remakeJson = (await remakeResp.json()) as { imageUrl?: string; error?: string };
+          payload = remakeJson.imageUrl
+            ? { ...remakeJson, fullImageUrl: `${origin}${remakeJson.imageUrl}` }
+            : remakeJson;
+        } else if (toolName === 'get_listing_package') {
+          payload = buildListingPackageJson(project, origin);
+        } else if (toolName === 'get_audit_manifest') {
+          payload = buildAuditManifestJson(project);
+        } else if (toolName === 'validate_store_compliance') {
+          const summary = validateListingProject(project);
+          const pf = String(args.platform || 'all');
+          payload = {
+            platform_filter: pf,
+            ready_to_submit: summary.readyToSubmit,
+            fail_count: summary.failCount,
+            warn_count: summary.warnCount,
+            pass_count: summary.passCount,
+            items:
+              pf === 'all'
+                ? summary.items
+                : summary.items.filter((i) => i.platform === pf),
+          };
+        } else if (toolName === 'get_platform_asset_specs') {
+          const pf = String(args.platform || 'apple') as PlatformId;
+          payload = PLATFORM_SPEC_GUIDE[pf] || PLATFORM_SPEC_GUIDE.apple;
+        } else if (toolName === 'export_fastlane_metadata') {
+          payload = buildFastlaneExport(project);
+        } else {
+          res.status(400).json({
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32601, message: `Unknown tool: ${toolName}` },
+          });
+          return;
+        }
+
+        res.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+            structuredContent: payload,
+          },
+        });
+      } catch (err) {
+        res.status(500).json({
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32000,
+            message: err instanceof Error ? err.message : 'MCP tool execution failed',
+          },
+        });
+      }
+      return;
+    }
+
+    if (method === 'resources/list') {
+      res.json({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          resources: [
+            { uri: `listing://${pkgId}/listing-package.json`, name: 'listing-package.json', mimeType: 'application/json' },
+            { uri: `listing://${pkgId}/audit-manifest.json`, name: 'audit-manifest.json', mimeType: 'application/json' },
+            { uri: `listing://${pkgId}/app-ads.txt`, name: 'app-ads.txt', mimeType: 'text/plain' },
+          ],
+        },
+      });
+      return;
+    }
+
+    if (method === 'resources/read') {
+      const uri = String(params.uri || '');
+      if (uri.endsWith('/listing-package.json')) {
+        res.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(buildListingPackageJson(defaultProject, origin), null, 2) }],
+          },
+        });
+        return;
+      }
+      if (uri.endsWith('/audit-manifest.json')) {
+        res.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(buildAuditManifestJson(defaultProject), null, 2) }],
+          },
+        });
+        return;
+      }
+      if (uri.endsWith('/app-ads.txt')) {
+        res.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'text/plain', text: defaultProject.contact.appAdsTxtContent }],
+          },
+        });
+        return;
+      }
+      res.status(404).json({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32002, message: `Resource not found: ${uri}` },
+      });
+      return;
+    }
+
+    res.status(400).json({
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Unsupported MCP method: ${String(method)}` },
+    });
+  }
+
+  // Unified Authenticated User MCP Server (requires lc_live_... Bearer key)
+  app.get('/api/mcp', (_req, res) => {
+    res.json({
+      name: 'launchcraft-studio-mcp',
+      protocolVersion: '2025-03-26',
+      transport: 'streamable-http',
+      authentication: 'Authorization: Bearer lc_live_<your-key>',
+      templatesCount: CURATED_TEMPLATES.length + LIVE_CATALOG_TEMPLATES.length,
+      tools: ALL_MCP_TOOL_DEFS.map((t) => t.name),
+    });
+  });
+
+  app.post('/api/mcp', async (req, res) => {
+    const defaultProj =
+      mcpRegistry.get('pkg-screwout-3d') ||
+      Array.from(mcpRegistry.values())[0] ||
+      createDemoScrewOutProject('studio');
+    await handleMcpJsonRpc(req, res, defaultProj, true);
+  });
+
   app.post('/api/mcp/publish', (req, res) => {
     const { project } = req.body as { project?: ListingProject };
     if (!project || !project.name || !project.apple || !project.googlePlay) {
@@ -1834,13 +2403,7 @@ ${platformGuard}`;
       packageId: pkgId,
       projectName: project.name,
       updatedAt: project.updatedAtIso,
-      tools: [
-        'get_listing_package',
-        'get_audit_manifest',
-        'validate_store_compliance',
-        'get_platform_asset_specs',
-        'export_fastlane_metadata',
-      ],
+      tools: ALL_MCP_TOOL_DEFS.map((t) => t.name),
       resources: [
         `listing://${pkgId}/listing-package.json`,
         `listing://${pkgId}/audit-manifest.json`,
@@ -1849,7 +2412,7 @@ ${platformGuard}`;
     });
   });
 
-  app.post('/api/mcp/:packageId', (req, res) => {
+  app.post('/api/mcp/:packageId', async (req, res) => {
     const pkgId = safePackageId(req.params.packageId);
     if (!pkgId || !mcpRegistry.has(pkgId)) {
       res.status(404).json({
@@ -1859,233 +2422,7 @@ ${platformGuard}`;
       });
       return;
     }
-
-    const project = mcpRegistry.get(pkgId)!;
-    const { id = 1, method, params = {} } = req.body as {
-      id?: string | number | null;
-      method?: string;
-      params?: Record<string, unknown>;
-    };
-    const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
-
-    if (method === 'initialize') {
-      res.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          protocolVersion: '2025-03-26',
-          capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-          serverInfo: {
-            name: `launchcraft-${project.slug}`,
-            version: '2.0.0',
-          },
-        },
-      });
-      return;
-    }
-
-    if (method === 'notifications/initialized') {
-      res.status(202).end();
-      return;
-    }
-
-    if (method === 'tools/list') {
-      res.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          tools: [
-            {
-              name: 'get_listing_package',
-              description:
-                'Return the complete multi-platform listing-package.json (Apple App Store, Google Play, HarmonyOS AppGallery metadata, legal URLs, app-ads.txt, and exact asset dimensions/URLs).',
-              inputSchema: { type: 'object', properties: {}, required: [] },
-            },
-            {
-              name: 'get_audit_manifest',
-              description:
-                'Return the structured audit-manifest.json with GO/NO_GO status and all metadata, asset, and compliance checks.',
-              inputSchema: { type: 'object', properties: {}, required: [] },
-            },
-            {
-              name: 'validate_store_compliance',
-              description:
-                'Run automated pre-flight store compliance checks filtered by platform (apple, google_play, harmonyos, or all).',
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  platform: {
-                    type: 'string',
-                    enum: ['all', 'apple', 'google_play', 'harmonyos'],
-                  },
-                },
-              },
-            },
-            {
-              name: 'get_platform_asset_specs',
-              description:
-                'Return exact pixel dimensions, safe zones, and hard rejection redlines for Apple App Store, Google Play, or HarmonyOS AppGallery.',
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  platform: {
-                    type: 'string',
-                    enum: ['apple', 'google_play', 'harmonyos'],
-                  },
-                },
-                required: ['platform'],
-              },
-            },
-            {
-              name: 'export_fastlane_metadata',
-              description:
-                'Return a file-path-to-content map ready to write into Fastlane / App Store Connect / Play Console / HarmonyOS submission folders.',
-              inputSchema: { type: 'object', properties: {}, required: [] },
-            },
-          ],
-        },
-      });
-      return;
-    }
-
-    if (method === 'tools/call') {
-      const toolName = String(params.name || '');
-      const args = (params.arguments as Record<string, unknown>) || {};
-      let payload: unknown;
-
-      if (toolName === 'get_listing_package') {
-        payload = buildListingPackageJson(project, origin);
-      } else if (toolName === 'get_audit_manifest') {
-        payload = buildAuditManifestJson(project);
-      } else if (toolName === 'validate_store_compliance') {
-        const summary = validateListingProject(project);
-        const pf = String(args.platform || 'all');
-        payload = {
-          platform_filter: pf,
-          ready_to_submit: summary.readyToSubmit,
-          fail_count: summary.failCount,
-          warn_count: summary.warnCount,
-          pass_count: summary.passCount,
-          items:
-            pf === 'all'
-              ? summary.items
-              : summary.items.filter((i) => i.platform === pf),
-        };
-      } else if (toolName === 'get_platform_asset_specs') {
-        const pf = String(args.platform || 'apple') as PlatformId;
-        payload = PLATFORM_SPEC_GUIDE[pf] || PLATFORM_SPEC_GUIDE.apple;
-      } else if (toolName === 'export_fastlane_metadata') {
-        payload = buildFastlaneExport(project);
-      } else {
-        res.status(400).json({
-          jsonrpc: '2.0',
-          id,
-          error: { code: -32601, message: `Unknown tool: ${toolName}` },
-        });
-        return;
-      }
-
-      res.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
-          structuredContent: payload,
-        },
-      });
-      return;
-    }
-
-    if (method === 'resources/list') {
-      res.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          resources: [
-            {
-              uri: `listing://${pkgId}/listing-package.json`,
-              name: 'listing-package.json',
-              mimeType: 'application/json',
-            },
-            {
-              uri: `listing://${pkgId}/audit-manifest.json`,
-              name: 'audit-manifest.json',
-              mimeType: 'application/json',
-            },
-            {
-              uri: `listing://${pkgId}/app-ads.txt`,
-              name: 'app-ads.txt',
-              mimeType: 'text/plain',
-            },
-          ],
-        },
-      });
-      return;
-    }
-
-    if (method === 'resources/read') {
-      const uri = String(params.uri || '');
-      if (uri.endsWith('/listing-package.json')) {
-        res.json({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            contents: [
-              {
-                uri,
-                mimeType: 'application/json',
-                text: JSON.stringify(buildListingPackageJson(project, origin), null, 2),
-              },
-            ],
-          },
-        });
-        return;
-      }
-      if (uri.endsWith('/audit-manifest.json')) {
-        res.json({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            contents: [
-              {
-                uri,
-                mimeType: 'application/json',
-                text: JSON.stringify(buildAuditManifestJson(project), null, 2),
-              },
-            ],
-          },
-        });
-        return;
-      }
-      if (uri.endsWith('/app-ads.txt')) {
-        res.json({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            contents: [
-              {
-                uri,
-                mimeType: 'text/plain',
-                text: project.contact.appAdsTxtContent,
-              },
-            ],
-          },
-        });
-        return;
-      }
-      res.status(404).json({
-        jsonrpc: '2.0',
-        id,
-        error: { code: -32002, message: `Resource not found: ${uri}` },
-      });
-      return;
-    }
-
-    res.status(400).json({
-      jsonrpc: '2.0',
-      id,
-      error: { code: -32601, message: `Unsupported MCP method: ${String(method)}` },
-    });
+    await handleMcpJsonRpc(req, res, mcpRegistry.get(pkgId)!, false);
   });
 
   // Mount Vite middleware in dev, or serve dist in production

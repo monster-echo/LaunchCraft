@@ -680,8 +680,10 @@ function StudioApp() {
                 <McpAuditHubView
                   project={activeProject}
                   validation={validationSummary}
+                  user={user}
                   locale={locale}
                   strings={t.mcp}
+                  onGoogleSignIn={() => void handleGoogleSignIn(false)}
                   onUpdateProject={handleUpdateProject}
                 />
               )}

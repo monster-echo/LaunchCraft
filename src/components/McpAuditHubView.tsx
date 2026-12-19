@@ -5,13 +5,18 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   Globe,
+  KeyRound,
   Loader2,
   Play,
+  RefreshCw,
   Rocket,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type {
   ListingProject,
   PlatformId,
@@ -23,21 +28,33 @@ import { buildAuditManifestJson, buildListingPackageJson } from '../utils/storeV
 interface McpAuditHubViewProps {
   project: ListingProject;
   validation: ValidationSummary;
+  user: User | null;
   locale: Locale;
   strings: StudioStrings['mcp'];
+  onGoogleSignIn: () => void;
   onUpdateProject: (updater: (prev: ListingProject) => ListingProject) => void;
 }
 
 export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   project,
   validation,
+  user,
   locale,
   strings,
+  onGoogleSignIn,
   onUpdateProject,
 }) => {
-  const [subTab, setSubTab] = useState<'audit' | 'mcp'>('audit');
+  const [subTab, setSubTab] = useState<'audit' | 'mcp'>('mcp');
   const [platformFilter, setPlatformFilter] = useState<'all' | PlatformId>('all');
   const [onlyIssues, setOnlyIssues] = useState(false);
+
+  // User MCP API Key state
+  const [mcpKey, setMcpKey] = useState('');
+  const [maskedMcpKey, setMaskedMcpKey] = useState('');
+  const [keyCallCount, setKeyCallCount] = useState(0);
+  const [revealKey, setRevealKey] = useState(false);
+  const [keyLoading, setKeyLoading] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(false);
 
   // app-ads.txt probe state
   const [probing, setProbing] = useState(false);
@@ -46,7 +63,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   // MCP publish & test state
   const [publishing, setPublishing] = useState(false);
   const [mcpEndpoint, setMcpEndpoint] = useState(
-    `${typeof window !== 'undefined' ? window.location.origin : ''}/api/mcp/${project.mcpPackageId}`
+    `${typeof window !== 'undefined' ? window.location.origin : ''}/api/mcp`
   );
   const [publishedAt, setPublishedAt] = useState('');
   const [copied, setCopied] = useState(false);
@@ -54,14 +71,86 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   const [rpcOutput, setRpcOutput] = useState('');
   const [mcpError, setMcpError] = useState('');
 
+  // Auto-fetch or auto-issue user's personal MCP API Key when signed in
+  useEffect(() => {
+    if (!user?.uid) {
+      setMcpKey('');
+      setMaskedMcpKey('');
+      setKeyCallCount(0);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      setKeyLoading(true);
+      try {
+        const resp = await fetch('/api/mcp/keys/issue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerId: user.uid,
+            ownerEmail: user.email || '',
+            ownerName: user.displayName || '',
+          }),
+        });
+        const data = await resp.json();
+        if (!cancelled && resp.ok && data.key) {
+          setMcpKey(data.key);
+          setMaskedMcpKey(data.maskedKey || '');
+          setKeyCallCount(Number(data.callCount || 0));
+        }
+      } catch {
+        // ignore transient error
+      } finally {
+        if (!cancelled) setKeyLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, user?.email, user?.displayName]);
+
   useEffect(() => {
     setMcpEndpoint(
-      `${typeof window !== 'undefined' ? window.location.origin : ''}/api/mcp/${project.mcpPackageId}`
+      `${typeof window !== 'undefined' ? window.location.origin : ''}/api/mcp`
     );
     setPublishedAt('');
     setRpcOutput('');
     setMcpError('');
   }, [project.id, project.mcpPackageId]);
+
+  const handleRotateKey = async () => {
+    if (!user?.uid) return;
+    setKeyLoading(true);
+    setMcpError('');
+    try {
+      const resp = await fetch('/api/mcp/keys/rotate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerId: user.uid,
+          ownerEmail: user.email || '',
+          ownerName: user.displayName || '',
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Rotate failed');
+      setMcpKey(data.key);
+      setMaskedMcpKey(data.maskedKey || '');
+      setKeyCallCount(0);
+      setRevealKey(true);
+    } catch (err) {
+      setMcpError(err instanceof Error ? err.message : 'Rotate key failed');
+    } finally {
+      setKeyLoading(false);
+    }
+  };
+
+  const handleCopyKey = async () => {
+    if (!mcpKey) return;
+    await navigator.clipboard.writeText(mcpKey);
+    setCopiedKey(true);
+    setTimeout(() => setCopiedKey(false), 1800);
+  };
 
   const filteredItems = validation.items.filter((item) => {
     if (platformFilter !== 'all' && item.platform !== platformFilter) return false;
@@ -126,8 +215,11 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   const ideConfigJson = JSON.stringify(
     {
       mcpServers: {
-        [`launchcraft-${project.slug}`]: {
+        launchcraft: {
           url: mcpEndpoint,
+          headers: {
+            Authorization: `Bearer ${mcpKey || 'lc_live_SIGN_IN_TO_GET_YOUR_KEY'}`,
+          },
         },
       },
     },
@@ -145,39 +237,53 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
     setTestingTool(toolName);
     setMcpError('');
     try {
-      const targetUrl = `/api/mcp/${project.mcpPackageId}`;
+      const useAuthedEndpoint = Boolean(mcpKey);
+      const targetUrl = useAuthedEndpoint ? '/api/mcp' : `/api/mcp/${project.mcpPackageId}`;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (mcpKey) {
+        headers.Authorization = `Bearer ${mcpKey}`;
+      }
+      const toolArgs =
+        toolName === 'validate_store_compliance'
+          ? { platform: 'all', packageId: project.mcpPackageId }
+          : toolName === 'get_platform_asset_specs'
+            ? { platform: 'apple' }
+            : toolName === 'search_store_templates'
+              ? { query: 'screw', sector: 'game', limit: 3 }
+              : toolName === 'get_template_teardown'
+                ? { templateId: 'tpl_screw_jam_benchmark' }
+                : { packageId: project.mcpPackageId };
+
       let resp = await fetch(targetUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: Date.now(),
           method: 'tools/call',
           params: {
             name: toolName,
-            arguments:
-              toolName === 'validate_store_compliance'
-                ? { platform: 'all' }
-                : toolName === 'get_platform_asset_specs'
-                  ? { platform: 'apple' }
-                  : {},
+            arguments: toolArgs,
           },
         }),
       });
-      if (resp.status === 404) {
+      if (resp.status === 404 && !useAuthedEndpoint) {
         await handlePublishMcp();
         resp = await fetch(targetUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             jsonrpc: '2.0',
             id: Date.now(),
             method: 'tools/call',
-            params: { name: toolName, arguments: {} },
+            params: { name: toolName, arguments: toolArgs },
           }),
         });
       }
       const json = await resp.json();
+      if (resp.ok && useAuthedEndpoint) {
+        setKeyCallCount((c) => c + 1);
+      }
       setRpcOutput(JSON.stringify(json, null, 2));
     } catch (err) {
       setMcpError(err instanceof Error ? err.message : 'RPC call failed');
@@ -369,9 +475,92 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
         </div>
       )}
 
-      {/* SUB-VIEW 2: LIVE STREAMABLE HTTP WEB MCP */}
+      {/* SUB-VIEW 2: AUTHENTICATED USER MCP API KEY + LIVE STREAMABLE HTTP WEB MCP */}
       {subTab === 'mcp' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="space-y-5">
+          {/* User Personal MCP API Key Card */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#2563EB] flex items-center justify-center shrink-0">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[#0B0F19] flex flex-wrap items-center gap-2">
+                  <span>
+                    {locale === 'zh'
+                      ? '我的专属 LaunchCraft MCP API Key'
+                      : 'My Personal LaunchCraft MCP API Key'}
+                  </span>
+                  {mcpKey && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-mono text-emerald-700">
+                      {locale === 'zh' ? `已调用 ${keyCallCount} 次` : `${keyCallCount} calls`}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {user
+                    ? locale === 'zh'
+                      ? `已绑定账号 ${user.email || user.displayName}，凭此 Key 可在 Cursor / Claude / Antigravity 中直接调用全部 10 项 MCP 能力（253 款真实模板、Gemini 双图诊断、Banana 3 重做与三端合规校验）。`
+                      : `Bound to ${user.email || user.displayName}. Use this key in Cursor, Claude, or Antigravity to invoke all 10 LaunchCraft MCP tools.`
+                    : locale === 'zh'
+                      ? '登录 Google 账号后，系统将为你自动签发专属 lc_live_... API Key，用来接入 MCP 完成选模板、双图诊断、Banana 3 重做与三端合规发版。'
+                      : 'Sign in with Google to receive your personal lc_live_... MCP API key for Cursor, Claude, and Antigravity.'}
+                </p>
+              </div>
+            </div>
+
+            {user ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="h-9 px-3 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs text-[#0B0F19] inline-flex items-center gap-2">
+                  <span>
+                    {keyLoading
+                      ? 'Loading...'
+                      : revealKey
+                        ? mcpKey
+                        : maskedMcpKey || 'lc_live_••••••••'}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Toggle key visibility"
+                    onClick={() => setRevealKey((v) => !v)}
+                    className="text-slate-400 hover:text-[#0B0F19]"
+                  >
+                    {revealKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={!mcpKey}
+                  onClick={() => void handleCopyKey()}
+                  className="h-9 px-3 rounded-xl bg-[#0B0F19] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  {copiedKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey ? (locale === 'zh' ? '已复制 Key' : 'Copied') : (locale === 'zh' ? '复制 Key' : 'Copy Key')}
+                </button>
+                <button
+                  type="button"
+                  disabled={keyLoading}
+                  onClick={() => void handleRotateKey()}
+                  title={locale === 'zh' ? '重置并轮换新 Key（旧 Key 立即失效）' : 'Rotate API Key'}
+                  className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${keyLoading ? 'animate-spin' : ''}`} />
+                  {locale === 'zh' ? '重置 Key' : 'Rotate'}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onGoogleSignIn}
+                className="h-10 px-4 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {locale === 'zh' ? '登录获取我的 MCP Key' : 'Sign In to Get MCP Key'}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Publish & IDE Config */}
           <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -451,6 +640,8 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
           <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
             <div className="flex flex-wrap gap-2">
               {[
+                'search_store_templates',
+                'get_template_teardown',
                 'get_listing_package',
                 'get_audit_manifest',
                 'validate_store_compliance',
@@ -481,6 +672,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                   : 'Click a tool above to invoke your live JSON-RPC 2.0 MCP endpoint.')}
             </pre>
           </div>
+        </div>
         </div>
       )}
     </div>
