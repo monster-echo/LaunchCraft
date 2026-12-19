@@ -1,13 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   ArrowLeft,
+  ChevronDown,
+  Command,
+  CreditCard,
   FolderGit2,
   Globe,
+  KeyRound,
   LayoutTemplate,
   LogOut,
   Plus,
+  Search,
   ShieldCheck,
+  Smartphone,
   Trash2,
   X,
 } from 'lucide-react';
@@ -30,6 +36,12 @@ import {
   type PlanId,
 } from './utils/studioHelpers';
 import {
+  loadStoredProjects,
+  loadStoredTemplates,
+  saveStoredProjects,
+  saveStoredTemplates,
+} from './utils/assetStorage';
+import {
   auth,
   deleteProjectFromCloud,
   fetchUserProjects,
@@ -49,40 +61,40 @@ import { McpAuditHubView } from './components/McpAuditHubView';
 type AppSurface = 'landing' | 'studio';
 type StudioSheet = null | 'templates' | 'import' | 'mcp';
 
+interface CommandAction {
+  id: string;
+  label: string;
+  hint: string;
+  keywords: string;
+  group: 'store' | 'workspace' | 'app';
+  icon: 'store' | 'templates' | 'import' | 'mcp' | 'pricing' | 'lang';
+  run: () => void;
+}
+
 const GoogleMiniIcon = () => (
   <svg viewBox="0 0 24 24" aria-hidden="true" className="w-3.5 h-3.5 shrink-0">
     <path
-      fill="#4285F4"
-      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"
-    />
-    <path
-      fill="#34A853"
-      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-    />
-    <path
-      fill="#FBBC05"
-      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-    />
-    <path
-      fill="#EA4335"
-      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+      fill="currentColor"
+      d="M21.35 11.1H12v2.92h5.35c-.24 1.48-1.67 4.34-5.35 4.34-3.22 0-5.85-2.67-5.85-5.96S8.78 6.44 12 6.44c1.84 0 3.07.78 3.77 1.45l2.57-2.48C16.69 3.88 14.55 3 12 3 6.98 3 2.9 7.03 2.9 12s4.08 9 9.1 9c5.25 0 8.73-3.69 8.73-8.89 0-.6-.06-1.01-.15-1.01z"
     />
   </svg>
 );
 
-const LOCAL_PROJECTS_KEY = 'launchcraft_projects_v1';
-const LOCAL_TEMPLATES_KEY = 'launchcraft_custom_templates_v1';
 const LOCAL_REGION_KEY = 'launchcraft_store_region_v1';
 
-function loadLocalJson<T>(key: string, fallback: T): T {
-  if (typeof window === 'undefined') return fallback;
+function loadLocalRegion(): StoreRegion {
+  if (typeof window === 'undefined') return 'us';
   try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    const raw = window.localStorage.getItem(LOCAL_REGION_KEY);
+    if (!raw) return 'us';
+    return JSON.parse(raw) as StoreRegion;
   } catch {
-    return fallback;
+    return 'us';
   }
+}
+
+function createInitialDemoProjects(): ListingProject[] {
+  return [createDemoScrewOutProject('guest'), createDemoFocusCraftProject('guest')];
 }
 
 function StudioApp() {
@@ -90,10 +102,8 @@ function StudioApp() {
   const [locale, setLocale] = useState<Locale>('en');
   const [platform, setPlatform] = useState<PlatformId>('apple');
   const [openSheet, setOpenSheet] = useState<StudioSheet>(null);
-  const [activePlan, setActivePlan] = useState<PlanId>('pro');
-  const [storeRegion, setStoreRegion] = useState<StoreRegion>(() =>
-    loadLocalJson<StoreRegion>(LOCAL_REGION_KEY, 'us')
-  );
+  const [activePlan, setActivePlan] = useState<PlanId | null>(null);
+  const [storeRegion, setStoreRegion] = useState<StoreRegion>(() => loadLocalRegion());
   const [curatedListings, setCuratedListings] = useState<
     Record<string, RealStoreListingSnapshot>
   >({});
@@ -105,20 +115,61 @@ function StudioApp() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
 
-  const [projects, setProjects] = useState<ListingProject[]>(() => {
-    const saved = loadLocalJson<ListingProject[]>(LOCAL_PROJECTS_KEY, []);
-    if (Array.isArray(saved) && saved.length > 0) return saved;
-    return [createDemoScrewOutProject('guest'), createDemoFocusCraftProject('guest')];
-  });
-  const [activeProjectId, setActiveProjectId] = useState<string>(() => {
-    const saved = loadLocalJson<ListingProject[]>(LOCAL_PROJECTS_KEY, []);
-    return saved[0]?.id || 'proj_screwout_v2';
-  });
-  const [customTemplates, setCustomTemplates] = useState<StoreTemplate[]>(() =>
-    loadLocalJson<StoreTemplate[]>(LOCAL_TEMPLATES_KEY, [])
+  // Live MCP credit balance + account popover state
+  const [creditBalanceUsd, setCreditBalanceUsd] = useState<string>('$1.00');
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Command Palette (⌘K / Ctrl+K) state
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState('');
+  const [cmdIndex, setCmdIndex] = useState(0);
+  const cmdInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [projects, setProjects] = useState<ListingProject[]>(() =>
+    createInitialDemoProjects()
   );
+  const [activeProjectId, setActiveProjectId] = useState<string>('proj_screwout_v2');
+  const [customTemplates, setCustomTemplates] = useState<StoreTemplate[]>([]);
+  const storageHydratedRef = useRef(false);
 
   const t = DICTIONARY[locale];
+
+  // Hydrate projects & custom templates asynchronously from IndexedDB (with localStorage migration)
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const [storedProjects, storedTemplates] = await Promise.all([
+        loadStoredProjects(createInitialDemoProjects()),
+        loadStoredTemplates([]),
+      ]);
+      if (cancelled) return;
+      if (storedProjects.length > 0) {
+        setProjects(storedProjects);
+        setActiveProjectId((prev) =>
+          storedProjects.some((p) => p.id === prev) ? prev : storedProjects[0].id
+        );
+      }
+      if (storedTemplates.length > 0) {
+        setCustomTemplates(storedTemplates);
+      }
+      storageHydratedRef.current = true;
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist projects & custom templates asynchronously to IndexedDB
+  useEffect(() => {
+    if (!storageHydratedRef.current) return;
+    void saveStoredProjects(projects);
+  }, [projects]);
+
+  useEffect(() => {
+    if (!storageHydratedRef.current) return;
+    void saveStoredTemplates(customTemplates);
+  }, [customTemplates]);
 
   const hydrateCuratedStoreListings = async (region: StoreRegion, refresh = false) => {
     setHydratingStore(true);
@@ -168,32 +219,47 @@ function StudioApp() {
     }
   }, [storeRegion]);
 
-  // Persist projects & custom templates locally so guest edits survive refresh
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(projects));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [projects]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(LOCAL_TEMPLATES_KEY, JSON.stringify(customTemplates));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [customTemplates]);
-
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
+      if (!nextUser) {
+        setActivePlan(null);
+        setCreditBalanceUsd('$1.00');
+        setAccountMenuOpen(false);
+      }
       setAuthReady(true);
     });
     return unsubscribe;
   }, []);
 
   const uid = user?.uid;
+
+  // Fetch live MCP credit balance when signed in
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch(
+          `/api/mcp/keys/me?ownerId=${encodeURIComponent(uid)}`
+        );
+        if (!resp.ok) return;
+        const data = (await resp.json()) as {
+          welcomeBonusUsd?: string;
+          credits?: { balanceUsd?: string };
+        };
+        if (cancelled) return;
+        const nextBalance = data.credits?.balanceUsd || data.welcomeBonusUsd || '$1.00';
+        setCreditBalanceUsd(nextBalance);
+      } catch {
+        // retain default balance on offline / transient error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, uid, openSheet]);
+
   useEffect(() => {
     if (!authReady || !uid) return;
     let cancelled = false;
@@ -223,6 +289,21 @@ function StudioApp() {
       cancelled = true;
     };
   }, [authReady, uid]);
+
+  // Dismiss account popover on outside click
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        accountMenuRef.current &&
+        !accountMenuRef.current.contains(event.target as Node)
+      ) {
+        setAccountMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    return () => window.removeEventListener('mousedown', handlePointerDown);
+  }, [accountMenuOpen]);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) || projects[0],
@@ -332,6 +413,19 @@ function StudioApp() {
     setSurface('studio');
   };
 
+  const handleBrowseTemplates = useCallback(() => {
+    setSurface('studio');
+    setOpenSheet('templates');
+  }, []);
+
+  const handleOpenPricing = useCallback(() => {
+    setOpenSheet(null);
+    setSurface('landing');
+    window.setTimeout(() => {
+      document.getElementById('pricing')?.scrollIntoView({ behavior: 'smooth' });
+    }, 60);
+  }, []);
+
   const handleGoogleSignIn = async (enterStudioOnSuccess = true) => {
     setAuthError('');
     setAuthLoading(true);
@@ -354,52 +448,343 @@ function StudioApp() {
   };
 
   const handleSignOut = async () => {
+    setAccountMenuOpen(false);
     await signOutUser();
     setOpenSheet(null);
+    setActivePlan(null);
     setSurface('landing');
   };
 
+  // Command Palette actions
+  const commandActions = useMemo<CommandAction[]>(() => {
+    const isZh = locale === 'zh';
+    return [
+      {
+        id: 'store-apple',
+        label: isZh ? '切换到 Apple App Store' : 'Switch to Apple App Store',
+        hint: 'iOS · iPadOS',
+        keywords: 'apple ios app store iphone ipad',
+        group: 'store',
+        icon: 'store',
+        run: () => {
+          setSurface('studio');
+          setPlatform('apple');
+          setOpenSheet(null);
+        },
+      },
+      {
+        id: 'store-play',
+        label: isZh ? '切换到 Google Play' : 'Switch to Google Play',
+        hint: 'Android',
+        keywords: 'google play android feature graphic',
+        group: 'store',
+        icon: 'store',
+        run: () => {
+          setSurface('studio');
+          setPlatform('google_play');
+          setOpenSheet(null);
+        },
+      },
+      {
+        id: 'store-harmony',
+        label: isZh ? '切换到华为鸿蒙 AppGallery' : 'Switch to HarmonyOS AppGallery',
+        hint: 'HarmonyOS',
+        keywords: 'harmonyos huawei appgallery 鸿蒙',
+        group: 'store',
+        icon: 'store',
+        run: () => {
+          setSurface('studio');
+          setPlatform('harmonyos');
+          setOpenSheet(null);
+        },
+      },
+      {
+        id: 'open-templates',
+        label: isZh ? '打开模板库 (253+ 真实应用)' : 'Open Template Library (253+ Real Apps)',
+        hint: isZh ? '模板' : 'Templates',
+        keywords: 'templates gallery library blueprint 模板',
+        group: 'workspace',
+        icon: 'templates',
+        run: () => {
+          setSurface('studio');
+          setOpenSheet('templates');
+        },
+      },
+      {
+        id: 'open-import',
+        label: isZh ? '打开源码与素材导入' : 'Open Source & Asset Import',
+        hint: isZh ? '导入' : 'Import',
+        keywords: 'import source github repo zip 导入',
+        group: 'workspace',
+        icon: 'import',
+        run: () => {
+          setSurface('studio');
+          setOpenSheet('import');
+        },
+      },
+      {
+        id: 'open-mcp',
+        label: isZh ? '打开 MCP 密钥与合规体检中心' : 'Open MCP Keys & Audit Hub',
+        hint: creditBalanceUsd,
+        keywords: 'mcp api key audit credits compliance 密钥 体检',
+        group: 'workspace',
+        icon: 'mcp',
+        run: () => {
+          setSurface('studio');
+          setOpenSheet('mcp');
+        },
+      },
+      {
+        id: 'open-pricing',
+        label: isZh ? '查看方案与价格' : 'View Pricing & Plans',
+        hint: isZh ? '定价' : 'Pricing',
+        keywords: 'pricing plans billing credits pro studio 价格 定价',
+        group: 'app',
+        icon: 'pricing',
+        run: handleOpenPricing,
+      },
+      {
+        id: 'toggle-locale',
+        label: isZh ? '切换界面语言为 English' : 'Switch Language to 中文',
+        hint: isZh ? 'EN' : '中文',
+        keywords: 'language locale chinese english 中文 英文 语言',
+        group: 'app',
+        icon: 'lang',
+        run: () => setLocale((prev) => (prev === 'en' ? 'zh' : 'en')),
+      },
+    ];
+  }, [locale, creditBalanceUsd, handleOpenPricing]);
+
+  const filteredCommands = useMemo(() => {
+    const q = cmdQuery.trim().toLowerCase();
+    if (!q) return commandActions;
+    return commandActions.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.hint.toLowerCase().includes(q) ||
+        item.keywords.toLowerCase().includes(q)
+    );
+  }, [commandActions, cmdQuery]);
+
+  // Global ⌘K / Ctrl+K and Escape shortcuts
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCmdOpen((prev) => {
+          const next = !prev;
+          if (next) {
+            setCmdQuery('');
+            setCmdIndex(0);
+            setAccountMenuOpen(false);
+          }
+          return next;
+        });
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        if (cmdOpen) {
+          event.preventDefault();
+          setCmdOpen(false);
+        } else if (accountMenuOpen) {
+          event.preventDefault();
+          setAccountMenuOpen(false);
+        } else if (openSheet) {
+          event.preventDefault();
+          setOpenSheet(null);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [cmdOpen, accountMenuOpen, openSheet]);
+
+  useEffect(() => {
+    if (cmdOpen) {
+      window.setTimeout(() => cmdInputRef.current?.focus(), 10);
+    }
+  }, [cmdOpen]);
+
+  useEffect(() => {
+    setCmdIndex(0);
+  }, [cmdQuery]);
+
+  const executeCommand = (action: CommandAction | undefined) => {
+    if (!action) return;
+    setCmdOpen(false);
+    setCmdQuery('');
+    action.run();
+  };
+
+  const renderCommandIcon = (icon: CommandAction['icon']) => {
+    switch (icon) {
+      case 'store':
+        return <Smartphone className="w-3.5 h-3.5 shrink-0" />;
+      case 'templates':
+        return <LayoutTemplate className="w-3.5 h-3.5 shrink-0" />;
+      case 'import':
+        return <FolderGit2 className="w-3.5 h-3.5 shrink-0" />;
+      case 'mcp':
+        return <ShieldCheck className="w-3.5 h-3.5 shrink-0" />;
+      case 'pricing':
+        return <CreditCard className="w-3.5 h-3.5 shrink-0" />;
+      case 'lang':
+        return <Globe className="w-3.5 h-3.5 shrink-0" />;
+    }
+  };
+
+  const commandPaletteModal = cmdOpen ? (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={locale === 'zh' ? '快捷命令面板' : 'Command Palette'}
+      className="fixed inset-0 z-[60] bg-[var(--lc-dark-bg)]/50 backdrop-blur-[2px] flex items-start justify-center pt-[14vh] px-4"
+      onClick={() => setCmdOpen(false)}
+    >
+      <div
+        className="w-full max-w-[520px] rounded-2xl bg-[var(--lc-studio-surface)] border border-[var(--lc-studio-border)] shadow-2xl overflow-hidden animate-fade-up"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="h-12 px-4 border-b border-[var(--lc-studio-border)] flex items-center gap-2.5">
+          <Search
+            className="w-4 h-4 text-[var(--lc-studio-muted)] shrink-0"
+            aria-hidden="true"
+          />
+          <input
+            ref={cmdInputRef}
+            type="text"
+            value={cmdQuery}
+            onChange={(e) => setCmdQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setCmdIndex((prev) =>
+                  filteredCommands.length === 0
+                    ? 0
+                    : (prev + 1) % filteredCommands.length
+                );
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setCmdIndex((prev) =>
+                  filteredCommands.length === 0
+                    ? 0
+                    : (prev - 1 + filteredCommands.length) % filteredCommands.length
+                );
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                executeCommand(filteredCommands[cmdIndex]);
+              }
+            }}
+            placeholder={
+              locale === 'zh'
+                ? '跳转商店、模板库、导入、MCP 或语言…'
+                : 'Jump to store, templates, import, MCP, pricing, or language…'
+            }
+            className="flex-1 bg-transparent text-sm text-[var(--lc-studio-ink)] placeholder:text-[var(--lc-studio-muted)] focus:outline-none"
+          />
+          <kbd className="px-1.5 py-0.5 rounded bg-[var(--lc-studio-surface-2)] border border-[var(--lc-studio-border)] text-[10px] font-mono text-[var(--lc-studio-muted)]">
+            ESC
+          </kbd>
+        </div>
+
+        <div className="max-h-[340px] overflow-y-auto p-2 space-y-0.5">
+          {filteredCommands.length === 0 ? (
+            <div className="py-8 text-center text-xs text-[var(--lc-studio-muted)]">
+              {locale === 'zh' ? '没有匹配的快捷命令' : 'No matching commands'}
+            </div>
+          ) : (
+            filteredCommands.map((action, idx) => {
+              const active = idx === cmdIndex;
+              return (
+                <button
+                  key={action.id}
+                  type="button"
+                  onMouseEnter={() => setCmdIndex(idx)}
+                  onClick={() => executeCommand(action)}
+                  className={`w-full h-10 px-3 rounded-xl text-left flex items-center justify-between gap-3 transition-colors ${
+                    active
+                      ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                      : 'text-[var(--lc-studio-ink)] hover:bg-[var(--lc-studio-surface-2)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5 text-xs font-medium min-w-0 truncate">
+                    <span className={active ? 'opacity-90' : 'text-[var(--lc-studio-muted)]'}>
+                      {renderCommandIcon(action.icon)}
+                    </span>
+                    <span className="truncate">{action.label}</span>
+                  </span>
+                  <span
+                    className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                      active ? 'opacity-75' : 'text-[var(--lc-studio-muted)]'
+                    }`}
+                  >
+                    {action.hint}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="px-4 py-2 border-t border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] flex items-center justify-between text-[11px] text-[var(--lc-studio-muted)]">
+          <span>{locale === 'zh' ? '↑↓ 选择 · Enter 执行' : '↑↓ Navigate · Enter to run'}</span>
+          <span className="font-mono">⌘K / Ctrl+K</span>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   if (surface === 'landing') {
     return (
-      <LandingPage
-        user={user}
-        authLoading={authLoading}
-        authError={authError}
-        locale={locale}
-        activePlan={activePlan}
-        templates={hydratedCuratedTemplates}
-        pricingStrings={t.pricing}
-        onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'zh' : 'en'))}
-        onGoogleSignIn={() => void handleGoogleSignIn(true)}
-        onEnterStudio={handleEnterStudio}
-        onSelectPlan={setActivePlan}
-        onDismissError={() => setAuthError('')}
-      />
+      <>
+        <LandingPage
+          user={user}
+          authLoading={authLoading}
+          authError={authError}
+          locale={locale}
+          activePlan={activePlan}
+          templates={hydratedCuratedTemplates}
+          pricingStrings={t.pricing}
+          onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'zh' : 'en'))}
+          onGoogleSignIn={() => void handleGoogleSignIn(true)}
+          onEnterStudio={handleEnterStudio}
+          onBrowseTemplates={handleBrowseTemplates}
+          onSelectPlan={setActivePlan}
+          onDismissError={() => setAuthError('')}
+        />
+        {commandPaletteModal}
+      </>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] text-[#0B0F19] flex flex-col">
-      {/* Ultra-Slim Studio Bar: Back + Project (Left) | Platform (Center) | Compact Tools + Google Auth (Right) */}
-      <header className="sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-3 sm:px-4 flex items-center justify-between gap-3">
+    <div className="min-h-screen bg-[var(--lc-studio-bg)] text-[var(--lc-studio-ink)] flex flex-col">
+      {/* Monochrome Studio Bar: Back + Project (Left) | Platform (Center) | Tools + Credit + Account (Right) */}
+      <header className="sticky top-0 z-30 h-14 bg-[var(--lc-studio-surface)] border-b border-[var(--lc-studio-border)] px-3 sm:px-4 flex items-center justify-between gap-2.5">
         {/* Left: Back to Landing + Project Selector */}
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
             type="button"
             onClick={() => {
               setOpenSheet(null);
+              setAccountMenuOpen(false);
               setSurface('landing');
             }}
             aria-label={locale === 'zh' ? '返回首页' : 'Back to Home'}
-            className="h-8 px-2 rounded-lg text-xs font-medium text-slate-600 hover:text-[#0B0F19] hover:bg-slate-100 inline-flex items-center gap-1.5 transition-colors shrink-0"
+            className="h-8 px-2 rounded-lg text-xs font-medium text-[var(--lc-studio-muted)] hover:text-[var(--lc-studio-ink)] hover:bg-[var(--lc-studio-surface-2)] inline-flex items-center gap-1.5 transition-colors shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline font-display font-bold text-[#0B0F19]">
+            <span className="hidden sm:inline font-display font-bold text-[var(--lc-studio-ink)]">
               LaunchCraft
             </span>
           </button>
 
-          <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
+          <span
+            className="text-[var(--lc-studio-border)] hidden sm:inline select-none"
+            aria-hidden="true"
+          >
             /
           </span>
 
@@ -407,7 +792,7 @@ function StudioApp() {
             aria-label="Project Switcher"
             value={activeProject.id}
             onChange={(e) => setActiveProjectId(e.target.value)}
-            className="h-8 max-w-[160px] sm:max-w-[200px] px-2 text-xs font-semibold bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-[#0B0F19] focus:outline-none focus:border-[#2563EB] truncate"
+            className="h-8 max-w-[140px] sm:max-w-[180px] px-2 text-xs font-semibold bg-[var(--lc-studio-bg)] hover:bg-[var(--lc-studio-surface-2)] border border-[var(--lc-studio-border)] rounded-lg text-[var(--lc-studio-ink)] focus:outline-none focus:border-[var(--lc-accent)] truncate transition-colors"
           >
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
@@ -421,7 +806,7 @@ function StudioApp() {
             onClick={handleCreateBlankProject}
             title={locale === 'zh' ? '新建项目' : 'New App'}
             aria-label={locale === 'zh' ? '新建项目' : 'New App'}
-            className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-[#0B0F19] inline-flex items-center justify-center shrink-0"
+            className="h-8 w-8 rounded-lg border border-[var(--lc-studio-border)] bg-[var(--lc-studio-surface)] hover:bg-[var(--lc-studio-surface-2)] text-[var(--lc-studio-muted)] hover:text-[var(--lc-studio-ink)] inline-flex items-center justify-center shrink-0 transition-colors"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -432,7 +817,7 @@ function StudioApp() {
               onClick={() => void handleDeleteActiveProject()}
               title={locale === 'zh' ? '删除当前项目' : 'Delete Current App'}
               aria-label={locale === 'zh' ? '删除当前项目' : 'Delete Current App'}
-              className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-red-50 hover:border-red-200 text-slate-500 hover:text-red-600 inline-flex items-center justify-center shrink-0"
+              className="h-8 w-8 rounded-lg border border-[var(--lc-studio-border)] bg-[var(--lc-studio-surface)] hover:bg-[var(--lc-studio-surface-2)] text-[var(--lc-studio-muted)] hover:text-[var(--lc-status-err)] inline-flex items-center justify-center shrink-0 transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -440,7 +825,7 @@ function StudioApp() {
         </div>
 
         {/* Center: 3-Platform Direct Switch */}
-        <div className="hidden md:inline-flex items-center rounded-xl bg-slate-100 p-0.5 shrink-0">
+        <div className="hidden md:inline-flex items-center rounded-xl bg-[var(--lc-studio-surface-2)] border border-[var(--lc-studio-border)] p-0.5 shrink-0">
           {(
             [
               { id: 'apple', label: 'Apple' },
@@ -452,10 +837,10 @@ function StudioApp() {
               key={item.id}
               type="button"
               onClick={() => setPlatform(item.id)}
-              className={`h-7 px-3 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+              className={`h-7 px-2.5 lg:px-3 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
                 platform === item.id
-                  ? 'bg-white text-[#0B0F19] shadow-xs'
-                  : 'text-slate-600 hover:text-[#0B0F19]'
+                  ? 'bg-[var(--lc-studio-surface)] text-[var(--lc-studio-ink)] shadow-xs'
+                  : 'text-[var(--lc-studio-muted)] hover:text-[var(--lc-studio-ink)]'
               }`}
             >
               {item.label}
@@ -463,19 +848,19 @@ function StudioApp() {
           ))}
         </div>
 
-        {/* Right: Minimal Tool Triggers (Drawers, zero page nav) + Lang + Firebase Google Account */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {/* Right: Tool Triggers (clear at lg 1024px+) + Credit Pill + ⌘K + Lang + Account Popover */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setOpenSheet((s) => (s === 'import' ? null : 'import'))}
-            className={`h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+            className={`h-8 px-2 lg:px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
               openSheet === 'import'
-                ? 'bg-[#0B0F19] text-white'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B0F19]'
+                ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                : 'text-[var(--lc-studio-muted)] hover:bg-[var(--lc-studio-surface-2)] hover:text-[var(--lc-studio-ink)]'
             }`}
           >
-            <FolderGit2 className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">{t.nav.import}</span>
+            <FolderGit2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">{t.nav.import}</span>
           </button>
 
           <button
@@ -483,75 +868,180 @@ function StudioApp() {
             onClick={() =>
               setOpenSheet((s) => (s === 'templates' ? null : 'templates'))
             }
-            className={`h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+            className={`h-8 px-2 lg:px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
               openSheet === 'templates'
-                ? 'bg-[#0B0F19] text-white'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B0F19]'
+                ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                : 'text-[var(--lc-studio-muted)] hover:bg-[var(--lc-studio-surface-2)] hover:text-[var(--lc-studio-ink)]'
             }`}
           >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">{t.nav.templates}</span>
+            <LayoutTemplate className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">{t.nav.templates}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setOpenSheet((s) => (s === 'mcp' ? null : 'mcp'))}
-            className={`h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+            className={`h-8 px-2 lg:px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
               openSheet === 'mcp'
-                ? 'bg-[#0B0F19] text-white'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B0F19]'
+                ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                : 'text-[var(--lc-studio-muted)] hover:bg-[var(--lc-studio-surface-2)] hover:text-[var(--lc-studio-ink)]'
             }`}
           >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">MCP</span>
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">MCP</span>
             <span
-              className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
-                validationSummary.readyToSubmit
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-red-100 text-red-700'
+              className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold inline-flex items-center gap-1 tabular-nums ${
+                openSheet === 'mcp'
+                  ? 'bg-[var(--lc-accent-contrast)]/15 text-[var(--lc-accent-contrast)]'
+                  : 'bg-[var(--lc-studio-surface-2)] text-[var(--lc-studio-ink)]'
               }`}
             >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  validationSummary.readyToSubmit
+                    ? 'bg-[var(--lc-status-ok)]'
+                    : 'bg-[var(--lc-status-err)]'
+                }`}
+                aria-hidden="true"
+              />
               {validationSummary.readyToSubmit ? 'GO' : `${validationSummary.failCount}`}
             </span>
+          </button>
+
+          {/* Compact Monochrome Credit Pill */}
+          <button
+            type="button"
+            onClick={() => setOpenSheet('mcp')}
+            title={
+              locale === 'zh'
+                ? 'MCP 可用余额（点击查看密钥与账单）'
+                : 'MCP Credit Balance (open MCP Hub)'
+            }
+            className="hidden sm:inline-flex h-8 px-2 rounded-lg bg-[var(--lc-studio-surface-2)] hover:bg-[var(--lc-accent-subtle-bg)] border border-[var(--lc-studio-border)] text-[11px] font-mono font-semibold tabular-nums text-[var(--lc-studio-ink)] items-center gap-1.5 transition-colors shrink-0"
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full bg-[var(--lc-status-ok)] shrink-0"
+              aria-hidden="true"
+            />
+            <span>{creditBalanceUsd}</span>
+          </button>
+
+          {/* ⌘K Command Palette Trigger */}
+          <button
+            type="button"
+            onClick={() => {
+              setCmdQuery('');
+              setCmdIndex(0);
+              setCmdOpen(true);
+            }}
+            aria-label={locale === 'zh' ? '打开命令面板 (⌘K)' : 'Open Command Palette (⌘K)'}
+            title="⌘K / Ctrl+K"
+            className="hidden xl:inline-flex h-8 px-2 rounded-lg border border-[var(--lc-studio-border)] bg-[var(--lc-studio-surface)] hover:bg-[var(--lc-studio-surface-2)] text-[11px] font-mono text-[var(--lc-studio-muted)] hover:text-[var(--lc-studio-ink)] items-center gap-1 transition-colors shrink-0"
+          >
+            <Command className="w-3 h-3" />
+            <span>K</span>
           </button>
 
           <button
             type="button"
             onClick={() => setLocale((prev) => (prev === 'en' ? 'zh' : 'en'))}
             aria-label="Switch language"
-            className="h-8 px-2 text-xs font-medium text-slate-600 hover:text-[#0B0F19] inline-flex items-center gap-1"
+            className="h-8 px-2 rounded-lg text-xs font-medium text-[var(--lc-studio-muted)] hover:text-[var(--lc-studio-ink)] hover:bg-[var(--lc-studio-surface-2)] inline-flex items-center gap-1 transition-colors"
           >
             <Globe className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{locale === 'en' ? '中文' : 'EN'}</span>
           </button>
 
           {user ? (
-            <button
-              type="button"
-              onClick={() => void handleSignOut()}
-              title={user.email || user.displayName || 'Sign out'}
-              className="h-8 pl-1 pr-2.5 text-xs font-medium text-[#0B0F19] bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1.5"
-            >
-              {user.photoURL ? (
-                <img
-                  src={user.photoURL}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="w-6 h-6 rounded-full object-cover"
+            <div ref={accountMenuRef} className="relative">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={accountMenuOpen}
+                aria-label={locale === 'zh' ? '账户菜单' : 'Account menu'}
+                onClick={() => setAccountMenuOpen((prev) => !prev)}
+                className="h-8 pl-1 pr-2 text-xs font-medium text-[var(--lc-studio-ink)] bg-[var(--lc-studio-surface-2)] hover:bg-[var(--lc-accent-subtle-bg)] border border-[var(--lc-studio-border)] rounded-lg inline-flex items-center gap-1.5 transition-colors"
+              >
+                {user.photoURL ? (
+                  <img
+                    src={user.photoURL}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="w-6 h-6 rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] text-[11px] font-bold flex items-center justify-center">
+                    {(user.displayName || user.email || 'U').slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-[var(--lc-studio-muted)] transition-transform ${
+                    accountMenuOpen ? 'rotate-180' : ''
+                  }`}
                 />
-              ) : (
-                <span className="w-6 h-6 rounded-full bg-[#2563EB] text-white text-[11px] font-bold flex items-center justify-center">
-                  {(user.displayName || user.email || 'U').slice(0, 1).toUpperCase()}
-                </span>
+              </button>
+
+              {accountMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-64 rounded-xl bg-[var(--lc-studio-surface)] border border-[var(--lc-studio-border)] shadow-xl p-2 z-50 animate-fade-up"
+                >
+                  <div className="px-2.5 py-2 border-b border-[var(--lc-studio-border)]">
+                    <p className="text-xs font-semibold text-[var(--lc-studio-ink)] truncate">
+                      {user.displayName || (locale === 'zh' ? '已登录开发者' : 'Signed-in Developer')}
+                    </p>
+                    {user.email && (
+                      <p className="text-[11px] text-[var(--lc-studio-muted)] truncate mt-0.5">
+                        {user.email}
+                      </p>
+                    )}
+                    <div className="mt-2 pt-2 border-t border-[var(--lc-studio-border)] flex items-center justify-between text-[11px]">
+                      <span className="text-[var(--lc-studio-muted)]">
+                        {locale === 'zh' ? 'MCP 额度余额' : 'MCP Credit Balance'}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-[var(--lc-studio-ink)] inline-flex items-center gap-1.5">
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-[var(--lc-status-ok)]"
+                          aria-hidden="true"
+                        />
+                        {creditBalanceUsd}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-1.5 space-y-0.5">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setOpenSheet('mcp');
+                      }}
+                      className="w-full h-8 px-2.5 rounded-lg text-xs font-medium text-[var(--lc-studio-ink)] hover:bg-[var(--lc-studio-surface-2)] inline-flex items-center gap-2 transition-colors"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-[var(--lc-studio-muted)]" />
+                      <span>{locale === 'zh' ? 'MCP 密钥与额度' : 'MCP Keys & Credits'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleSignOut()}
+                      className="w-full h-8 px-2.5 rounded-lg text-xs font-medium text-[var(--lc-studio-muted)] hover:text-[var(--lc-status-err)] hover:bg-[var(--lc-studio-surface-2)] inline-flex items-center gap-2 transition-colors"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>{locale === 'zh' ? '退出登录' : 'Sign Out'}</span>
+                    </button>
+                  </div>
+                </div>
               )}
-              <LogOut className="w-3.5 h-3.5 text-slate-500" />
-            </button>
+            </div>
           ) : (
             <button
               type="button"
               disabled={authLoading}
               onClick={() => void handleGoogleSignIn(false)}
-              className="h-8 px-3 text-xs font-semibold text-[#0B0F19] bg-white hover:bg-slate-50 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="h-8 px-3 text-xs font-semibold text-[var(--lc-studio-ink)] bg-[var(--lc-studio-surface)] hover:bg-[var(--lc-studio-surface-2)] border border-[var(--lc-studio-border)] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <GoogleMiniIcon />
               <span className="hidden sm:inline">
@@ -563,8 +1053,8 @@ function StudioApp() {
       </header>
 
       {/* Mobile Platform Switch Strip (only visible < md) */}
-      <div className="md:hidden bg-white border-b border-slate-200 px-3 py-2 flex items-center justify-center">
-        <div className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 w-full max-w-xs">
+      <div className="md:hidden bg-[var(--lc-studio-surface)] border-b border-[var(--lc-studio-border)] px-3 py-2 flex items-center justify-center">
+        <div className="inline-flex items-center rounded-lg bg-[var(--lc-studio-surface-2)] border border-[var(--lc-studio-border)] p-0.5 w-full max-w-xs">
           {(
             [
               { id: 'apple', label: 'Apple' },
@@ -576,10 +1066,10 @@ function StudioApp() {
               key={item.id}
               type="button"
               onClick={() => setPlatform(item.id)}
-              className={`flex-1 h-7 rounded-md text-xs font-semibold ${
+              className={`flex-1 h-7 rounded-md text-xs font-semibold transition-colors ${
                 platform === item.id
-                  ? 'bg-white text-[#0B0F19] shadow-xs'
-                  : 'text-slate-600'
+                  ? 'bg-[var(--lc-studio-surface)] text-[var(--lc-studio-ink)] shadow-xs'
+                  : 'text-[var(--lc-studio-muted)]'
               }`}
             >
               {item.label}
@@ -590,12 +1080,18 @@ function StudioApp() {
 
       {authError && (
         <div role="alert" className="px-4 pt-3">
-          <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-4">
-            <span>{authError}</span>
+          <div className="p-2.5 rounded-lg bg-[var(--lc-studio-surface)] border border-[var(--lc-studio-border)] text-xs text-[var(--lc-studio-ink)] flex items-center justify-between gap-4">
+            <span className="inline-flex items-center gap-2">
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-[var(--lc-status-warn)] shrink-0"
+                aria-hidden="true"
+              />
+              <span>{authError}</span>
+            </span>
             <button
               type="button"
               onClick={() => setAuthError('')}
-              className="font-semibold hover:underline shrink-0"
+              className="font-semibold text-[var(--lc-studio-muted)] hover:text-[var(--lc-studio-ink)] shrink-0"
             >
               ×
             </button>
@@ -603,7 +1099,7 @@ function StudioApp() {
         </div>
       )}
 
-      {/* PURE CENTER-RIGHT STUDIO (中右结构: Center Preview + Right Gemini Copilot) */}
+      {/* PURE CENTER-RIGHT STUDIO (Center Preview + Right Gemini Copilot) */}
       <StudioCanvasView
         project={activeProject}
         templates={allTemplates}
@@ -614,20 +1110,20 @@ function StudioApp() {
         onOpenTemplates={() => setOpenSheet('templates')}
       />
 
-      {/* CLEAN MODAL DRAWER FOR TEMPLATES / IMPORT / MCP (Zero Top Nav Menu) */}
+      {/* CLEAN MODAL DRAWER FOR TEMPLATES / IMPORT / MCP */}
       {openSheet && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex justify-end"
+          className="fixed inset-0 z-50 bg-[var(--lc-dark-bg)]/45 backdrop-blur-[2px] flex justify-end"
           onClick={() => setOpenSheet(null)}
         >
           <div
-            className="w-full max-w-[1040px] bg-[#F7F8FA] h-full overflow-y-auto shadow-2xl border-l border-slate-200 flex flex-col animate-fade-up"
+            className="w-full max-w-[1040px] bg-[var(--lc-studio-bg)] h-full overflow-y-auto shadow-2xl border-l border-[var(--lc-studio-border)] flex flex-col animate-fade-up"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="sticky top-0 z-10 h-14 px-5 bg-white border-b border-slate-200 flex items-center justify-between">
-              <span className="text-sm font-bold text-[#0B0F19] font-display">
+            <div className="sticky top-0 z-10 h-14 px-5 bg-[var(--lc-studio-surface)] border-b border-[var(--lc-studio-border)] flex items-center justify-between">
+              <span className="text-sm font-bold text-[var(--lc-studio-ink)] font-display">
                 {openSheet === 'templates'
                   ? t.templates.title
                   : openSheet === 'import'
@@ -638,7 +1134,7 @@ function StudioApp() {
                 type="button"
                 aria-label="Close panel"
                 onClick={() => setOpenSheet(null)}
-                className="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-[#0B0F19] inline-flex items-center justify-center"
+                className="w-8 h-8 rounded-lg hover:bg-[var(--lc-studio-surface-2)] text-[var(--lc-studio-muted)] hover:text-[var(--lc-studio-ink)] inline-flex items-center justify-center transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -691,6 +1187,8 @@ function StudioApp() {
           </div>
         </div>
       )}
+
+      {commandPaletteModal}
     </div>
   );
 }

@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   Check,
-  CheckCircle2,
   Copy,
   Download,
   Eye,
@@ -14,7 +12,6 @@ import {
   RefreshCw,
   Rocket,
   ShieldCheck,
-  XCircle,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -342,28 +339,32 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
       {/* Focused Header + Single Binary Switch */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0B0F19] font-display">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--lc-light-text)] font-display">
             {strings.title}
           </h1>
-          <span
-            className={`text-xs font-mono font-bold tabular-nums ${
-              validation.readyToSubmit ? 'text-emerald-700' : 'text-red-600'
-            }`}
-          >
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] text-xs font-mono font-semibold text-[var(--lc-light-text)] tabular-nums">
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                validation.readyToSubmit
+                  ? 'bg-[var(--lc-status-ok)]'
+                  : 'bg-[var(--lc-status-err)]'
+              }`}
+              aria-hidden="true"
+            />
             {validation.readyToSubmit
               ? `GO · ${validation.passCount} PASS`
               : `NO-GO · ${validation.failCount} FAIL`}
           </span>
         </div>
 
-        <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1">
+        <div className="inline-flex rounded-xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] p-1">
           <button
             type="button"
             onClick={() => setSubTab('audit')}
             className={`h-8 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
               subTab === 'audit'
-                ? 'bg-[#0B0F19] text-white'
-                : 'text-slate-600 hover:text-[#0B0F19]'
+                ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                : 'text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]'
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
@@ -374,8 +375,8 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
             onClick={() => setSubTab('mcp')}
             className={`h-8 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
               subTab === 'mcp'
-                ? 'bg-[#0B0F19] text-white'
-                : 'text-slate-600 hover:text-[#0B0F19]'
+                ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                : 'text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]'
             }`}
           >
             <Rocket className="w-3.5 h-3.5" />
@@ -388,8 +389,8 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
       {subTab === 'audit' && (
         <div className="space-y-5">
           {/* Compact app-ads.txt Root Domain Probe Bar */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center gap-3">
-            <Globe className="w-4 h-4 text-[#2563EB] shrink-0" aria-hidden="true" />
+          <div className="bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] p-4 flex flex-wrap items-center gap-3">
+            <Globe className="w-4 h-4 text-[var(--lc-light-text-muted)] shrink-0" aria-hidden="true" />
             <input
               type="url"
               aria-label="Marketing URL"
@@ -401,23 +402,25 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                 }))
               }
               placeholder="https://www.example.com/"
-              className="flex-1 min-w-[220px] h-9 px-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-[#2563EB]"
+              className="flex-1 min-w-[220px] h-9 px-3 text-xs font-mono bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded-lg text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:bg-[var(--lc-light-surface)] focus:outline-none focus:border-[var(--lc-accent)] transition-colors"
             />
             <button
               type="button"
               disabled={probing}
               onClick={() => void handleProbeAdsTxt()}
-              className="h-9 px-3.5 rounded-lg bg-[#0B0F19] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+              className="h-9 px-3.5 rounded-lg bg-[var(--lc-accent)] hover:bg-[var(--lc-dark-surface-hover)] disabled:opacity-60 text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
             >
               {probing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               {strings.checkAdsTxt}
             </button>
             {probeMsg && (
-              <span
-                className={`text-xs font-medium ${
-                  probeMsg.ok ? 'text-emerald-700' : 'text-red-600'
-                }`}
-              >
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--lc-light-text)]">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    probeMsg.ok ? 'bg-[var(--lc-status-ok)]' : 'bg-[var(--lc-status-err)]'
+                  }`}
+                  aria-hidden="true"
+                />
                 {probeMsg.text}
               </span>
             )}
@@ -425,7 +428,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
 
           {/* Filter Row */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1">
+            <div className="inline-flex rounded-xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] p-1">
               {(
                 [
                   { id: 'all', label: locale === 'zh' ? '全部平台' : 'All' },
@@ -440,8 +443,8 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                   onClick={() => setPlatformFilter(p.id)}
                   className={`h-7 px-3 rounded-lg text-xs font-medium transition-colors ${
                     platformFilter === p.id
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-[#0B0F19]'
+                      ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                      : 'text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]'
                   }`}
                 >
                   {p.label}
@@ -449,41 +452,44 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
               ))}
             </div>
 
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--lc-light-text-muted)] cursor-pointer">
               <input
                 type="checkbox"
                 checked={onlyIssues}
                 onChange={(e) => setOnlyIssues(e.target.checked)}
-                className="rounded border-slate-300"
+                className="rounded border-[var(--lc-light-border-strong)] accent-[var(--lc-accent)]"
               />
               {strings.onlyIssues}
             </label>
           </div>
 
-          {/* Clean Redline Checklist */}
-          <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
+          {/* Clean Monochrome Redline Checklist with 6px Semantic Status Dots */}
+          <div className="bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] divide-y divide-[var(--lc-light-border)]">
             {filteredItems.map((item) => (
               <div
                 key={item.id}
                 className="px-4 py-3 flex items-start gap-3 text-xs"
               >
-                {item.severity === 'PASS' ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                ) : item.severity === 'WARN' ? (
-                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                ) : (
-                  <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                )}
+                <span
+                  aria-label={item.severity}
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${
+                    item.severity === 'PASS'
+                      ? 'bg-[var(--lc-status-ok)]'
+                      : item.severity === 'WARN'
+                        ? 'bg-[var(--lc-status-warn)]'
+                        : 'bg-[var(--lc-status-err)]'
+                  }`}
+                />
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-[#0B0F19]">
+                    <span className="font-semibold text-[var(--lc-light-text)]">
                       {item.rule}
                     </span>
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {item.platform} · {item.category}
+                    <span className="font-mono text-[11px] text-[var(--lc-light-text-muted)]">
+                      {item.severity} · {item.platform} · {item.category}
                     </span>
                   </div>
-                  <p className="text-slate-600 mt-0.5">{item.detail}</p>
+                  <p className="text-[var(--lc-light-text-muted)] mt-0.5">{item.detail}</p>
                 </div>
               </div>
             ))}
@@ -494,223 +500,248 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
       {/* SUB-VIEW 2: AUTHENTICATED USER MCP API KEY + LIVE STREAMABLE HTTP WEB MCP */}
       {subTab === 'mcp' && (
         <div className="space-y-5">
-          {/* User Personal MCP API Key Card */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#2563EB] flex items-center justify-center shrink-0">
-                <KeyRound className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-[#0B0F19] flex flex-wrap items-center gap-2">
-                  <span>
-                    {locale === 'zh'
-                      ? '我的专属 LaunchCraft MCP API Key'
-                      : 'My Personal LaunchCraft MCP API Key'}
-                  </span>
-                  {mcpKey ? (
-                    <>
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-mono font-bold text-emerald-700">
-                        {locale === 'zh'
-                          ? `余额 ${balanceUsd} / ${grantedUsd}`
-                          : `Balance ${balanceUsd} / ${grantedUsd}`}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[10px] font-mono text-slate-600">
-                        {locale === 'zh' ? `已调用 ${keyCallCount} 次` : `${keyCallCount} calls`}
-                      </span>
-                    </>
-                  ) : (
-                    <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-mono font-bold text-amber-800">
-                      {locale === 'zh' ? '注册即赠 $1.00 额度' : '$1.00 Free Welcome Credit'}
-                    </span>
-                  )}
+          {/* User Personal MCP API Key Card with Crisp Single-Row Telemetry Bar */}
+          <div className="bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[var(--lc-light-surface-subtle)] border border-[var(--lc-light-border)] text-[var(--lc-light-text)] flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4" />
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {user
-                    ? locale === 'zh'
-                      ? `已绑定账号 ${user.email || user.displayName}（新用户已赠 $1.00 额度：253 款模板检索与合规校验免费 · Gemini 诊断 $0.02/次 · Banana 3 出图 $0.08/次）。`
-                      : `Bound to ${user.email || user.displayName} ($1.00 welcome credit included: templates & audits $0.00 · Gemini diagnose $0.02 · Banana 3 render $0.08).`
-                    : locale === 'zh'
-                      ? '登录注册即赠 $1.00 AI 体验额度并签发专属 lc_live_... MCP Key，可在 Cursor / Claude / Antigravity 中直接调用全部 11 项能力。'
-                      : 'Sign up with Google to get $1.00 free AI credit + your personal lc_live_... MCP API key for Cursor, Claude, and Antigravity.'}
-                </p>
-                {user && grantedCents > 0 && (
-                  <div className="mt-2 max-w-xs h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-500 rounded-full transition-all"
-                      style={{
-                        width: `${Math.min(100, Math.max(0, Math.round((balanceCents / grantedCents) * 100)))}%`,
-                      }}
-                    />
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-[var(--lc-light-text)] flex flex-wrap items-center gap-2">
+                    <span>
+                      {locale === 'zh' ? 'LaunchCraft MCP API Key' : 'LaunchCraft MCP API Key'}
+                    </span>
+                    {user && (
+                      <span className="text-[11px] font-mono font-normal text-[var(--lc-light-text-muted)] truncate">
+                        {user.email || user.displayName}
+                      </span>
+                    )}
                   </div>
-                )}
+                  {/* Single-Row Telemetry Bar */}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono text-[var(--lc-light-text-muted)] mt-0.5 tabular-nums">
+                    <span className="inline-flex items-center gap-1.5 text-[var(--lc-light-text)] font-semibold">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          mcpKey ? 'bg-[var(--lc-status-ok)]' : 'bg-[var(--lc-status-warn)]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      {mcpKey
+                        ? locale === 'zh'
+                          ? `余额 ${balanceUsd}/${grantedUsd}`
+                          : `Balance ${balanceUsd}/${grantedUsd}`
+                        : locale === 'zh'
+                          ? '赠 $1.00 额度'
+                          : '$1.00 Credit'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{locale === 'zh' ? '诊断 $0.02' : 'Diagnose $0.02'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{locale === 'zh' ? '重绘 $0.08' : 'Remake $0.08'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate max-w-[220px]" title={mcpEndpoint}>
+                      /api/mcp
+                    </span>
+                    {mcpKey && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {locale === 'zh' ? `${keyCallCount} 次调用` : `${keyCallCount} calls`}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
 
-            {user ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="h-9 px-3 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs text-[#0B0F19] inline-flex items-center gap-2">
-                  <span>
-                    {keyLoading
-                      ? 'Loading...'
-                      : revealKey
-                        ? mcpKey
-                        : maskedMcpKey || 'lc_live_••••••••'}
-                  </span>
+              {user ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="h-9 px-3 rounded-xl bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] font-mono text-xs text-[var(--lc-light-text)] inline-flex items-center gap-2">
+                    <span>
+                      {keyLoading
+                        ? 'Loading...'
+                        : revealKey
+                          ? mcpKey
+                          : maskedMcpKey || 'lc_live_••••••••'}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Toggle key visibility"
+                      onClick={() => setRevealKey((v) => !v)}
+                      className="text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)] transition-colors"
+                    >
+                      {revealKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    aria-label="Toggle key visibility"
-                    onClick={() => setRevealKey((v) => !v)}
-                    className="text-slate-400 hover:text-[#0B0F19]"
+                    disabled={!mcpKey}
+                    onClick={() => void handleCopyKey()}
+                    className="h-9 px-3 rounded-xl bg-[var(--lc-accent)] hover:bg-[var(--lc-dark-surface-hover)] text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                   >
-                    {revealKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    {copiedKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedKey ? (locale === 'zh' ? '已复制 Key' : 'Copied') : (locale === 'zh' ? '复制 Key' : 'Copy Key')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={keyLoading}
+                    onClick={() => void handleRotateKey()}
+                    title={locale === 'zh' ? '重置并轮换新 Key（旧 Key 立即失效）' : 'Rotate API Key'}
+                    className="h-9 px-3 rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] text-xs font-medium text-[var(--lc-light-text)] inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${keyLoading ? 'animate-spin' : ''}`} />
+                    {locale === 'zh' ? '重置 Key' : 'Rotate'}
                   </button>
                 </div>
+              ) : (
                 <button
                   type="button"
-                  disabled={!mcpKey}
-                  onClick={() => void handleCopyKey()}
-                  className="h-9 px-3 rounded-xl bg-[#0B0F19] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  onClick={onGoogleSignIn}
+                  className="h-9 px-4 rounded-xl bg-[var(--lc-accent)] hover:bg-[var(--lc-dark-surface-hover)] text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
                 >
-                  {copiedKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedKey ? (locale === 'zh' ? '已复制 Key' : 'Copied') : (locale === 'zh' ? '复制 Key' : 'Copy Key')}
+                  <KeyRound className="w-3.5 h-3.5" />
+                  {locale === 'zh' ? '登录获取 MCP Key' : 'Sign In to Get MCP Key'}
                 </button>
-                <button
-                  type="button"
-                  disabled={keyLoading}
-                  onClick={() => void handleRotateKey()}
-                  title={locale === 'zh' ? '重置并轮换新 Key（旧 Key 立即失效）' : 'Rotate API Key'}
-                  className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${keyLoading ? 'animate-spin' : ''}`} />
-                  {locale === 'zh' ? '重置 Key' : 'Rotate'}
-                </button>
+              )}
+            </div>
+
+            {user && grantedCents > 0 && (
+              <div className="h-1 w-full rounded-full bg-[var(--lc-light-surface-subtle)] overflow-hidden">
+                <div
+                  className="h-full bg-[var(--lc-accent)] rounded-full transition-all"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, Math.round((balanceCents / grantedCents) * 100)))}%`,
+                  }}
+                />
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={onGoogleSignIn}
-                className="h-10 px-4 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                {locale === 'zh' ? '登录获取我的 MCP Key' : 'Sign In to Get MCP Key'}
-              </button>
             )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Publish & IDE Config */}
-          <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-mono text-slate-500 truncate">
-                {mcpEndpoint}
-              </span>
-              <div className="flex items-center gap-2">
+            {/* Publish & IDE Config */}
+            <div className="lg:col-span-6 bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-mono text-[var(--lc-light-text-muted)] truncate">
+                  {mcpEndpoint}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={publishing}
+                    onClick={() => void handlePublishMcp()}
+                    className="h-9 px-3.5 rounded-xl bg-[var(--lc-accent)] hover:bg-[var(--lc-dark-surface-hover)] disabled:opacity-60 text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    {publishing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Rocket className="w-3.5 h-3.5" />
+                    )}
+                    {strings.publishCta}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadListingPackage}
+                    title="Download standard listing-package.json"
+                    className="h-9 px-2.5 rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] text-xs font-medium text-[var(--lc-light-text)] inline-flex items-center gap-1 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    listing.json
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadAuditManifest}
+                    title="Download standard audit-manifest.json"
+                    className="h-9 px-2.5 rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] text-xs font-medium text-[var(--lc-light-text)] inline-flex items-center gap-1 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    audit.json
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadAppAds}
+                    title="Download app-ads.txt"
+                    className="h-9 px-2.5 rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] text-xs font-medium text-[var(--lc-light-text)] inline-flex items-center gap-1 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    app-ads.txt
+                  </button>
+                </div>
+              </div>
+
+              {publishedAt && (
+                <div className="inline-flex items-center gap-1.5 text-xs text-[var(--lc-light-text)] font-medium">
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--lc-status-ok)] shrink-0"
+                    aria-hidden="true"
+                  />
+                  {locale === 'zh' ? `已发布 · ${publishedAt}` : `Live · ${publishedAt}`}
+                </div>
+              )}
+
+              {mcpError && (
+                <div className="inline-flex items-center gap-1.5 text-xs text-[var(--lc-light-text)]">
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--lc-status-err)] shrink-0"
+                    aria-hidden="true"
+                  />
+                  {mcpError}
+                </div>
+              )}
+
+              <div className="relative">
+                <pre className="p-4 rounded-xl bg-[var(--lc-dark-bg)] border border-[var(--lc-dark-border)] text-[var(--lc-dark-text)] text-xs font-mono overflow-x-auto leading-relaxed">
+                  {ideConfigJson}
+                </pre>
                 <button
                   type="button"
-                  disabled={publishing}
-                  onClick={() => void handlePublishMcp()}
-                  className="h-9 px-3.5 rounded-xl bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  onClick={() => void handleCopyConfig()}
+                  className="absolute top-3 right-3 h-7 px-2.5 rounded-md bg-[var(--lc-dark-surface)] hover:bg-[var(--lc-dark-surface-hover)] border border-[var(--lc-dark-border)] text-[var(--lc-dark-text)] text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
                 >
-                  {publishing ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Rocket className="w-3.5 h-3.5" />
-                  )}
-                  {strings.publishCta}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadListingPackage}
-                  title="Download standard listing-package.json"
-                  className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-[#0B0F19] inline-flex items-center gap-1"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  listing.json
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadAuditManifest}
-                  title="Download standard audit-manifest.json"
-                  className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-[#0B0F19] inline-flex items-center gap-1"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  audit.json
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadAppAds}
-                  title="Download app-ads.txt"
-                  className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-[#0B0F19] inline-flex items-center gap-1"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  app-ads.txt
+                  {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  {copied ? strings.copied : strings.copyConfig}
                 </button>
               </div>
             </div>
 
-            {publishedAt && (
-              <div className="text-xs text-emerald-700 font-medium">
-                {locale === 'zh' ? `已发布 · ${publishedAt}` : `Live · ${publishedAt}`}
+            {/* Live JSON-RPC 2.0 Tool Tester */}
+            <div className="lg:col-span-6 bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] p-5 space-y-4">
+              <div className="flex flex-wrap gap-2">
+                {[
+                  'get_account_credits',
+                  'search_store_templates',
+                  'get_template_teardown',
+                  'get_listing_package',
+                  'get_audit_manifest',
+                  'validate_store_compliance',
+                  'get_platform_asset_specs',
+                  'export_fastlane_metadata',
+                ].map((tool) => (
+                  <button
+                    key={tool}
+                    type="button"
+                    disabled={testingTool !== null}
+                    onClick={() => void handleCallTool(tool)}
+                    className="h-8 px-3 rounded-lg bg-[var(--lc-light-surface-subtle)] hover:bg-[var(--lc-accent)] hover:text-[var(--lc-accent-contrast)] text-xs font-mono font-medium text-[var(--lc-light-text)] inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    {testingTool === tool ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Play className="w-3 h-3" />
+                    )}
+                    {tool}
+                  </button>
+                ))}
               </div>
-            )}
 
-            {mcpError && (
-              <div className="text-xs text-red-600">{mcpError}</div>
-            )}
-
-            <div className="relative">
-              <pre className="p-4 rounded-xl bg-[#0B0F19] text-slate-100 text-xs font-mono overflow-x-auto leading-relaxed">
-                {ideConfigJson}
+              <pre className="p-4 rounded-xl bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] text-[11px] font-mono text-[var(--lc-light-text)] h-[220px] overflow-auto leading-relaxed">
+                {rpcOutput ||
+                  (locale === 'zh'
+                    ? '点击上方 MCP 工具按钮，实时验证 JSON-RPC 2.0 响应。'
+                    : 'Click a tool above to invoke your live JSON-RPC 2.0 MCP endpoint.')}
               </pre>
-              <button
-                type="button"
-                onClick={() => void handleCopyConfig()}
-                className="absolute top-3 right-3 h-7 px-2.5 rounded-md bg-white/10 hover:bg-white/20 text-white text-[11px] font-medium inline-flex items-center gap-1"
-              >
-                {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                {copied ? strings.copied : strings.copyConfig}
-              </button>
             </div>
           </div>
-
-          {/* Live JSON-RPC 2.0 Tool Tester */}
-          <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-            <div className="flex flex-wrap gap-2">
-              {[
-                'get_account_credits',
-                'search_store_templates',
-                'get_template_teardown',
-                'get_listing_package',
-                'get_audit_manifest',
-                'validate_store_compliance',
-                'get_platform_asset_specs',
-                'export_fastlane_metadata',
-              ].map((tool) => (
-                <button
-                  key={tool}
-                  type="button"
-                  disabled={testingTool !== null}
-                  onClick={() => void handleCallTool(tool)}
-                  className="h-8 px-3 rounded-lg bg-slate-100 hover:bg-[#0B0F19] hover:text-white text-xs font-mono font-medium text-[#0B0F19] inline-flex items-center gap-1.5 transition-colors"
-                >
-                  {testingTool === tool ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Play className="w-3 h-3" />
-                  )}
-                  {tool}
-                </button>
-              ))}
-            </div>
-
-            <pre className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-800 h-[220px] overflow-auto leading-relaxed">
-              {rpcOutput ||
-                (locale === 'zh'
-                  ? '点击上方 MCP 工具按钮，实时验证 JSON-RPC 2.0 响应。'
-                  : 'Click a tool above to invoke your live JSON-RPC 2.0 MCP endpoint.')}
-            </pre>
-          </div>
-        </div>
         </div>
       )}
     </div>

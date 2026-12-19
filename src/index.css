@@ -35,6 +35,19 @@
     --lc-accent-on-dark: #F7F6F2;
     --lc-accent-contrast: #FFFFFF;
     --lc-accent-subtle-bg: #EAE7DF;
+
+    /* Studio Shell & Workspace Surface Tokens */
+    --lc-studio-bg: #F4F3EE;
+    --lc-studio-surface: #FFFFFF;
+    --lc-studio-surface-2: #ECEAE3;
+    --lc-studio-border: rgba(20, 20, 19, 0.10);
+    --lc-studio-ink: #141413;
+    --lc-studio-muted: #666560;
+
+    /* Restrained Semantic Status Dots */
+    --lc-status-ok: #15803D;
+    --lc-status-warn: #B45309;
+    --lc-status-err: #B91C1C;
   }
 
   html {
@@ -126,6 +139,15 @@
   }
 }
 
+@keyframes lc-scan-bar {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(260%, 0, 0);
+  }
+}
+
 .animate-float-slow {
   animation: floatSlow 6.5s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
@@ -157,12 +179,17 @@
   animation: fadeSlideUp 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.animate-lc-scan-bar {
+  animation: lc-scan-bar 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-float-slow,
   .animate-float-delayed,
   .animate-marquee,
   .animate-scan-sweep,
-  .animate-fade-up {
+  .animate-fade-up,
+  .animate-lc-scan-bar {
     animation: none !important;
     transition: none !important;
   }

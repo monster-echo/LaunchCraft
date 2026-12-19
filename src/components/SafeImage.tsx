@@ -25,10 +25,13 @@ export function SafeImage({
       <div
         role="img"
         aria-label={alt}
-        className={`flex flex-col items-center justify-center bg-gradient-to-br from-slate-100 to-slate-200/80 text-slate-500 p-4 text-center ${className}`}
+        className={`flex flex-col items-center justify-center bg-[var(--lc-studio-surface-2)] border border-[var(--lc-studio-border)] text-[var(--lc-studio-muted)] p-4 text-center ${className}`}
       >
-        <ImageIcon className="w-6 h-6 text-slate-400 mb-1.5" aria-hidden="true" />
-        <span className="text-xs font-medium text-slate-600 line-clamp-2">
+        <ImageIcon
+          className="w-6 h-6 text-[var(--lc-studio-muted)] opacity-70 mb-1.5"
+          aria-hidden="true"
+        />
+        <span className="text-xs font-medium text-[var(--lc-studio-muted)] line-clamp-2">
           {fallbackLabel || alt}
         </span>
       </div>

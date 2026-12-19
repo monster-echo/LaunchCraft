@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Crop,
   ExternalLink,
   Layers,
@@ -26,6 +28,13 @@ import type { Locale } from '../i18n/dictionary';
 import type { EditableAssetTarget, StudioCopyPatch } from '../utils/studioHelpers';
 import { SafeImage } from './SafeImage';
 
+export interface BatchRemakeProgress {
+  active: boolean;
+  current: number;
+  total: number;
+  slotIndex?: number;
+}
+
 export interface WorkbenchTabProps {
   activeTab: 'compare' | 'layers' | 'chat';
   onChangeTab: (tab: 'compare' | 'layers' | 'chat') => void;
@@ -34,6 +43,8 @@ export interface WorkbenchTabProps {
   appName: string;
   target: EditableAssetTarget;
   targetLabel: string;
+  targetWidth?: number;
+  targetHeight?: number;
   currentImageUrl: string;
   activeTemplate?: StoreTemplate;
   activeSlotBlueprint?: TemplateSlotSpec;
@@ -41,7 +52,45 @@ export interface WorkbenchTabProps {
   busy: boolean;
   onBusyChange: (busy: boolean) => void;
   onApplyImageAndCopy: (newImageUrl?: string, copyPatch?: StudioCopyPatch) => void;
+  batchProgress?: BatchRemakeProgress;
+  onBatchRemakeAll?: () => void;
   chatContent: React.ReactNode;
+}
+
+interface AssetAspectMeta {
+  cssAspectRatio: string;
+  ratio: number;
+  layout: 'portrait' | 'square' | 'landscape';
+}
+
+function getAssetAspectMeta(
+  target: EditableAssetTarget,
+  targetWidth?: number,
+  targetHeight?: number
+): AssetAspectMeta {
+  if (target.kind === 'icon') {
+    return { cssAspectRatio: '1 / 1', ratio: 1, layout: 'square' };
+  }
+  if (target.kind === 'feature_graphic') {
+    return {
+      cssAspectRatio: '1024 / 500',
+      ratio: 1024 / 500,
+      layout: 'landscape',
+    };
+  }
+  if (target.kind === 'header') {
+    return { cssAspectRatio: '16 / 9', ratio: 16 / 9, layout: 'landscape' };
+  }
+  const w = targetWidth && targetWidth > 0 ? targetWidth : 9;
+  const h = targetHeight && targetHeight > 0 ? targetHeight : 16;
+  const ratio = w / h;
+  const layout: AssetAspectMeta['layout'] =
+    ratio > 1.15 ? 'landscape' : ratio >= 0.85 ? 'square' : 'portrait';
+  return {
+    cssAspectRatio: `${w} / ${h}`,
+    ratio,
+    layout,
+  };
 }
 
 const DEFAULT_LAYERS_ZH: VisualLayerSpec[] = [
@@ -122,6 +171,8 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
   appName,
   target,
   targetLabel,
+  targetWidth,
+  targetHeight,
   currentImageUrl,
   activeTemplate,
   activeSlotBlueprint,
@@ -129,6 +180,8 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
   busy,
   onBusyChange,
   onApplyImageAndCopy,
+  batchProgress,
+  onBatchRemakeAll,
   chatContent,
 }) => {
   const slotKey = `${platform}_${target.kind}_${target.kind === 'screenshot' ? target.slotIndex : 0}`;
@@ -145,11 +198,20 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
   const [draggingStart, setDraggingStart] = useState<{ x: number; y: number } | null>(null);
   const [panelError, setPanelError] = useState('');
   const [panelStatus, setPanelStatus] = useState('');
+  const [activeOperation, setActiveOperation] = useState<
+    null | 'diagnose' | 'remake' | 'layer'
+  >(null);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const [blueprintExpanded, setBlueprintExpanded] = useState(false);
 
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
 
   const diagnosis = diagnosesBySlot[slotKey];
   const slotHistory = historyBySlot[slotKey] || [];
+  const aspectMeta = useMemo(
+    () => getAssetAspectMeta(target, targetWidth, targetHeight),
+    [target, targetWidth, targetHeight]
+  );
 
   const layers = useMemo<VisualLayerSpec[]>(() => {
     if (diagnosis?.suggestedLayers && diagnosis.suggestedLayers.length > 0) {
@@ -163,11 +225,12 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     [layers, selectedLayerKind]
   );
 
-  // Sync default instruction when switching layers
   useEffect(() => {
     setPanelError('');
     setPanelStatus('');
     setRegionBox(null);
+    setDetailsExpanded(false);
+    setBlueprintExpanded(false);
   }, [slotKey]);
 
   const pushHistory = (label: string, prevUrl: string) => {
@@ -182,6 +245,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     if (busy) return;
     setPanelError('');
     setPanelStatus('');
+    setActiveOperation('diagnose');
     onBusyChange(true);
     try {
       const resp = await fetch('/api/ai/compare-diagnose', {
@@ -213,12 +277,13 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       setDiagnosesBySlot((prev) => ({ ...prev, [slotKey]: data.diagnosis }));
       setPanelStatus(
         locale === 'zh'
-          ? 'Gemini 已完成竞品对比诊断与分层拆解，可直接一键重做或进入分层精修。'
-          : 'Gemini finished benchmark comparison & layer breakdown.'
+          ? 'Gemini 诊断完成，可直接一键重做或展开详情。'
+          : 'Gemini diagnosis ready. Remake now or expand details.'
       );
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'Diagnosis failed');
     } finally {
+      setActiveOperation(null);
       onBusyChange(false);
     }
   };
@@ -228,6 +293,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     setPanelError('');
     setPanelStatus('');
     const prevUrl = currentImageUrl;
+    setActiveOperation('remake');
     onBusyChange(true);
     try {
       const promptToUse =
@@ -248,7 +314,10 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
           targetKind: target.kind,
           slotIndex: target.kind === 'screenshot' ? target.slotIndex : 1,
           remakePrompt: promptToUse,
-          headline: diagnosis?.recommendedHeadline || activeSlotBlueprint?.headlineFormula[locale] || '',
+          headline:
+            diagnosis?.recommendedHeadline ||
+            activeSlotBlueprint?.headlineFormula[locale] ||
+            '',
           locale,
         }),
       });
@@ -267,12 +336,13 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       );
       setPanelStatus(
         locale === 'zh'
-          ? 'Nano Banana 3 已生成新版商业宣传图！可切到「分层精修」做局部微调，或一键撤回。'
-          : 'Nano Banana 3 generated the upgraded poster! Fine-tune in Layers or revert anytime.'
+          ? 'Nano Banana 3 已生成新版海报，可进入分层精修或撤回。'
+          : 'Nano Banana 3 generated the upgraded poster.'
       );
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'Remake failed');
     } finally {
+      setActiveOperation(null);
       onBusyChange(false);
     }
   };
@@ -282,6 +352,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     setPanelError('');
     setPanelStatus('');
     const prevUrl = currentImageUrl;
+    setActiveOperation('layer');
     onBusyChange(true);
     try {
       const instruction = layerInstruction.trim() || activeLayer?.editPrompt || '';
@@ -312,12 +383,13 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       setLayerInstruction('');
       setPanelStatus(
         locale === 'zh'
-          ? `已完成「${activeLayer?.name}」${regionBox ? '局部框选' : ''}精修，可继续叠加其他图层或一键撤回。`
+          ? `已完成「${activeLayer?.name}」${regionBox ? '局部框选' : ''}精修。`
           : `Updated "${activeLayer?.name}" layer.`
       );
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'Layer edit failed');
     } finally {
+      setActiveOperation(null);
       onBusyChange(false);
     }
   };
@@ -354,23 +426,47 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     setRegionBox((prev) => (prev && prev.w >= 4 && prev.h >= 4 ? prev : null));
   };
 
+  const isWorking = busy || Boolean(batchProgress?.active);
+  const progressCaption = batchProgress?.active
+    ? locale === 'zh'
+      ? `Banana 3 批量重做中 ${batchProgress.current}/${batchProgress.total}...`
+      : `Batch Remake ${batchProgress.current}/${batchProgress.total}...`
+    : activeOperation === 'diagnose'
+      ? locale === 'zh'
+        ? 'Gemini 双图视觉扫描分析中...'
+        : 'Gemini scanning frames...'
+      : activeOperation === 'layer'
+        ? locale === 'zh'
+          ? 'Nano Banana 3 局部图层重绘中...'
+          : 'Banana 3 refining layer...'
+        : locale === 'zh'
+          ? 'Nano Banana 3 商业海报渲染中...'
+          : 'Banana 3 rendering poster...';
+
+  const regionCanvasWidthClass =
+    aspectMeta.layout === 'landscape'
+      ? 'w-full'
+      : aspectMeta.layout === 'square'
+        ? 'w-[216px]'
+        : 'w-[190px]';
+
   return (
-    <aside className="w-full lg:w-[410px] xl:w-[440px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col lg:h-[calc(100vh-56px)] lg:sticky lg:top-14">
+    <aside className="w-full lg:w-[410px] xl:w-[440px] shrink-0 bg-[var(--lc-light-surface)] border-t lg:border-t-0 lg:border-l border-[var(--lc-light-border)] flex flex-col lg:h-[calc(100vh-56px)] lg:sticky lg:top-14">
       {/* Top 3-Step Workflow Switcher: 对比诊断 | 分层精修 | 自由对话 */}
-      <div className="p-3.5 border-b border-slate-100 space-y-2.5">
+      <div className="p-3.5 border-b border-[var(--lc-light-border)] space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
-            <Sparkles className="w-4 h-4 text-[#2563EB] shrink-0" />
-            <span className="text-xs font-bold text-[#0B0F19] truncate">
+            <Sparkles className="w-4 h-4 text-[var(--lc-light-text)] shrink-0" />
+            <span className="text-xs font-bold text-[var(--lc-light-text)] truncate">
               {targetLabel}
             </span>
           </div>
-          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+          <span className="text-[10px] font-mono text-[var(--lc-light-text-muted)] shrink-0">
             Gemini + Banana 3
           </span>
         </div>
 
-        <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--lc-light-surface-subtle)] p-1 border border-[var(--lc-light-border)]">
           {(
             [
               {
@@ -398,8 +494,8 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                 onClick={() => onChangeTab(tab.id)}
                 className={`h-8 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-all ${
                   activeTab === tab.id
-                    ? 'bg-white text-[#0B0F19] shadow-xs'
-                    : 'text-slate-600 hover:text-[#0B0F19]'
+                    ? 'bg-[var(--lc-light-surface)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)]'
+                    : 'text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -410,20 +506,42 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
         </div>
       </div>
 
+      {/* Restrained Monochrome Scanning Progress Indicator */}
+      {isWorking && activeTab !== 'chat' && (
+        <div className="px-3.5 pt-2.5">
+          <div className="relative overflow-hidden rounded-xl border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface-subtle)] px-3 py-2">
+            <div className="pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent)]/12 to-transparent animate-scan-sweep" />
+            <div className="relative flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--lc-light-text)]">
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span className="truncate">{progressCaption}</span>
+              </span>
+              {batchProgress?.active && (
+                <span className="tabular-nums font-semibold shrink-0">
+                  {batchProgress.current}/{batchProgress.total}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Global Error / Status Strip */}
-      {(panelError || panelStatus) && activeTab !== 'chat' && (
+      {(panelError || panelStatus) && activeTab !== 'chat' && !isWorking && (
         <div className="px-3.5 pt-2.5">
           {panelError && (
             <div
               role="alert"
-              className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-700 leading-relaxed"
+              className="p-2.5 rounded-xl bg-[var(--lc-light-surface-subtle)] border border-[var(--lc-light-border-strong)] text-[11px] text-[var(--lc-light-text)] leading-relaxed flex items-start gap-2"
             >
-              {panelError}
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--lc-light-text)]" />
+              <span>{panelError}</span>
             </div>
           )}
           {panelStatus && !panelError && (
-            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 leading-relaxed">
-              {panelStatus}
+            <div className="p-2.5 rounded-xl bg-[var(--lc-light-surface-subtle)] border border-[var(--lc-light-border)] text-[11px] text-[var(--lc-light-text)] leading-relaxed flex items-start gap-2">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--lc-light-text-muted)]" />
+              <span>{panelStatus}</span>
             </div>
           )}
         </div>
@@ -431,24 +549,107 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
 
       {/* TAB 1: COMPARE & PROS/CONS DIAGNOSIS */}
       {activeTab === 'compare' && (
-        <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
-          {/* Side-by-side visual comparison */}
-          <div className="grid grid-cols-2 gap-2.5">
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+          {/* Pinned Above-the-Fold Primary Action Row */}
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isWorking}
+                onClick={() => void handleRunCompareDiagnosis()}
+                className="h-9 px-2.5 rounded-xl border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] disabled:opacity-50 text-[var(--lc-light-text)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                {activeOperation === 'diagnose' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <ScanSearch className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="truncate">
+                  {locale === 'zh' ? '对比诊断' : 'Compare & Diagnose'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isWorking}
+                onClick={() => void handleFullRemake()}
+                className="h-9 px-2.5 rounded-xl bg-[var(--lc-accent)] hover:opacity-90 disabled:opacity-50 text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity"
+              >
+                {activeOperation === 'remake' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="truncate">
+                  {locale === 'zh' ? 'Banana 3 重做' : 'Remake Banana 3'}
+                </span>
+              </button>
+            </div>
+
+            {onBatchRemakeAll && (
+              <button
+                type="button"
+                disabled={isWorking}
+                onClick={onBatchRemakeAll}
+                className="w-full h-8 px-3 rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface-subtle)] hover:border-[var(--lc-light-border-strong)] disabled:opacity-50 text-[var(--lc-light-text)] text-[11px] font-medium inline-flex items-center justify-between transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {batchProgress?.active ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Wand2 className="w-3 h-3 text-[var(--lc-light-text-muted)]" />
+                  )}
+                  {batchProgress?.active
+                    ? locale === 'zh'
+                      ? `批量重做全部 5 张中 (${batchProgress.current}/${batchProgress.total})`
+                      : `Batch Remaking All 5 (${batchProgress.current}/${batchProgress.total})`
+                    : locale === 'zh'
+                      ? '批量一键重做全部 5 张截图'
+                      : 'Batch Remake All 5 Slots'}
+                </span>
+                <span className="font-mono text-[10px] text-[var(--lc-light-text-muted)] tabular-nums">
+                  {batchProgress?.active
+                    ? `${batchProgress.current}/${batchProgress.total}`
+                    : '5×'}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {/* Dynamic-Aspect Visual Comparison */}
+          <div
+            className={
+              aspectMeta.layout === 'landscape'
+                ? 'grid grid-cols-1 gap-2.5'
+                : 'grid grid-cols-2 gap-2.5'
+            }
+          >
             <div className="space-y-1">
-              <div className="text-[10px] font-bold text-slate-500 uppercase">
-                {locale === 'zh' ? '我的当前截图' : 'My Current Frame'}
+              <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--lc-light-text-muted)] uppercase tracking-wide">
+                <span>{locale === 'zh' ? '当前素材' : 'Current'}</span>
+                <span className="font-mono tabular-nums">
+                  {targetWidth && targetHeight ? `${targetWidth}×${targetHeight}` : aspectMeta.cssAspectRatio}
+                </span>
               </div>
-              <div className="aspect-[9/16] rounded-xl overflow-hidden border border-slate-200 bg-slate-900">
+              <div
+                style={{ aspectRatio: aspectMeta.cssAspectRatio }}
+                className="relative w-full rounded-xl overflow-hidden border border-[var(--lc-light-border-strong)] bg-[var(--lc-dark-bg)]"
+              >
                 <SafeImage
                   src={currentImageUrl}
                   alt={targetLabel}
                   className="w-full h-full object-cover"
                 />
+                {isWorking && (
+                  <div className="absolute inset-0 bg-[var(--lc-dark-bg)]/35 overflow-hidden">
+                    <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent-on-dark)]/30 to-transparent animate-scan-sweep" />
+                  </div>
+                )}
               </div>
             </div>
 
             <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10px] font-bold text-[#2563EB] uppercase">
+              <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[var(--lc-light-text)] uppercase tracking-wide">
                 <span className="truncate">
                   {activeTemplate?.realListing?.trackName || activeTemplate?.name || 'Benchmark'}
                 </span>
@@ -457,13 +658,16 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                     href={activeTemplate.realListing.storeUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="shrink-0 hover:underline"
+                    className="shrink-0 text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]"
                   >
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 )}
               </div>
-              <div className="aspect-[9/16] rounded-xl overflow-hidden border border-blue-200 bg-slate-900">
+              <div
+                style={{ aspectRatio: aspectMeta.cssAspectRatio }}
+                className="w-full rounded-xl overflow-hidden border border-[var(--lc-light-border)] bg-[var(--lc-dark-bg)]"
+              >
                 <SafeImage
                   src={referenceImageUrl || activeTemplate?.previewUrl || ''}
                   alt="Benchmark reference"
@@ -473,93 +677,47 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
             </div>
           </div>
 
-          {/* Primary Action: Run Gemini Compare & Diagnose */}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleRunCompareDiagnosis()}
-            className="w-full h-10 rounded-xl bg-[#0B0F19] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-          >
-            {busy ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <ScanSearch className="w-4 h-4" />
-            )}
-            {busy
-              ? locale === 'zh'
-                ? 'Gemini 正在双图对比分析...'
-                : 'Comparing both frames...'
-              : locale === 'zh'
-                ? 'Gemini 双图对比：找出优缺点与改造方案'
-                : 'Compare & Diagnose Pros / Cons'}
-          </button>
-
-          {/* Diagnosis Report Output */}
+          {/* Compact Scannable Score Pills + Expandable Details Accordion */}
           {diagnosis ? (
-            <div className="space-y-3 animate-fade-up">
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[11px] font-bold text-[#0B0F19]">
-                    {locale === 'zh' ? '商业转化诊断评分' : 'Conversion Score'}
+            <div className="rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-bg)] overflow-hidden animate-fade-up">
+              <div className="p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-2 py-0.5 rounded-md bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] font-mono text-xs font-bold tabular-nums shrink-0">
+                      {Math.round(diagnosis.score)}/100
+                    </span>
+                    <p className="text-[11px] text-[var(--lc-light-text)] font-medium truncate">
+                      {diagnosis.summary}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
-                    {diagnosis.summary}
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onChangeTab('layers')}
+                    className="text-[10px] font-semibold text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)] shrink-0"
+                  >
+                    {locale === 'zh' ? '分层 →' : 'Layers →'}
+                  </button>
                 </div>
-                <span
-                  className={`px-2.5 py-1 rounded-lg font-mono text-sm font-extrabold shrink-0 ${
-                    diagnosis.score >= 80
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : diagnosis.score >= 60
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-red-100 text-red-700'
-                  }`}
-                >
-                  {Math.round(diagnosis.score)}/100
-                </span>
-              </div>
 
-              {/* Strengths */}
-              <div className="rounded-xl bg-emerald-50/60 border border-emerald-200/80 p-3 space-y-1.5">
-                <div className="text-[11px] font-bold text-emerald-900 inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  {locale === 'zh' ? '优点（重做时保留）' : 'Strengths to Keep'}
+                {/* Scannable Count Pills */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="px-2 py-0.5 rounded-md bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] text-[10px] font-mono text-[var(--lc-light-text)] inline-flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3 text-[var(--lc-light-text-muted)]" />
+                    +{diagnosis.strengths.length} {locale === 'zh' ? '优点' : 'Keep'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] text-[10px] font-mono text-[var(--lc-light-text)] inline-flex items-center gap-1">
+                    <AlertTriangle className="w-3 h-3 text-[var(--lc-light-text-muted)]" />
+                    −{diagnosis.weaknesses.length} {locale === 'zh' ? '短板' : 'Gaps'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] text-[10px] font-mono text-[var(--lc-light-text)] inline-flex items-center gap-1">
+                    <Wand2 className="w-3 h-3 text-[var(--lc-light-text-muted)]" />
+                    {diagnosis.upgradePlan.length} {locale === 'zh' ? '步骤' : 'Steps'}
+                  </span>
                 </div>
-                <ul className="space-y-1 text-[11px] text-emerald-950/90 list-disc pl-4">
-                  {diagnosis.strengths.map((s, i) => (
-                    <li key={i}>{s}</li>
-                  ))}
-                </ul>
-              </div>
 
-              {/* Weaknesses */}
-              <div className="rounded-xl bg-red-50/60 border border-red-200/80 p-3 space-y-1.5">
-                <div className="text-[11px] font-bold text-red-900 inline-flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5 text-red-600" />
-                  {locale === 'zh' ? '缺点与转化折损点' : 'Weaknesses vs. Benchmark'}
-                </div>
-                <ul className="space-y-1 text-[11px] text-red-950/90 list-disc pl-4">
-                  {diagnosis.weaknesses.map((w, i) => (
-                    <li key={i}>{w}</li>
-                  ))}
-                </ul>
-              </div>
-
-              {/* Upgrade Plan */}
-              <div className="rounded-xl bg-blue-50/50 border border-blue-200/80 p-3 space-y-1.5">
-                <div className="text-[11px] font-bold text-[#0B0F19] inline-flex items-center gap-1.5">
-                  <Wand2 className="w-3.5 h-3.5 text-[#2563EB]" />
-                  {locale === 'zh' ? '改造制作清单' : 'Upgrade Plan'}
-                </div>
-                <ol className="space-y-1 text-[11px] text-slate-700 list-decimal pl-4">
-                  {diagnosis.upgradePlan.map((step, i) => (
-                    <li key={i}>{step}</li>
-                  ))}
-                </ol>
                 {diagnosis.recommendedHeadline && (
-                  <div className="pt-2 border-t border-blue-200/60 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-[#1D4ED8] truncate">
-                      {locale === 'zh' ? '推荐大字：' : 'Headline: '}
+                  <div className="pt-2 border-t border-[var(--lc-light-border)] flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--lc-light-text)] truncate">
                       {diagnosis.recommendedHeadline}
                     </span>
                     <button
@@ -570,72 +728,120 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                           subline: diagnosis.recommendedSubline,
                         })
                       }
-                      className="px-2 py-0.5 rounded bg-white border border-blue-200 text-[10px] font-semibold text-[#2563EB] hover:bg-blue-100 shrink-0"
+                      className="px-2 py-0.5 rounded-md bg-[var(--lc-light-surface)] border border-[var(--lc-light-border-strong)] text-[10px] font-semibold text-[var(--lc-light-text)] hover:bg-[var(--lc-light-surface-subtle)] shrink-0"
                     >
-                      {locale === 'zh' ? '套用标题' : 'Apply'}
+                      {locale === 'zh' ? '套用大字' : 'Apply Copy'}
                     </button>
                   </div>
                 )}
               </div>
 
-              {/* One-Click Banana 3 Full Remake CTA */}
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleFullRemake()}
-                  className="flex-1 h-10 rounded-xl bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                >
-                  {busy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5" />
-                  )}
-                  {locale === 'zh' ? 'Banana 3 按方案一键重做' : 'Remake with Banana 3'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChangeTab('layers')}
-                  className="h-10 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0B0F19] shrink-0"
-                >
-                  {locale === 'zh' ? '分层精修 →' : 'Layers →'}
-                </button>
-              </div>
+              {/* Accordion Toggle */}
+              <button
+                type="button"
+                onClick={() => setDetailsExpanded((v) => !v)}
+                className="w-full px-3 py-2 border-t border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] text-[11px] font-medium text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)] flex items-center justify-between transition-colors"
+              >
+                <span>
+                  {detailsExpanded
+                    ? locale === 'zh'
+                      ? '收起诊断详情'
+                      : 'Hide diagnosis details'
+                    : locale === 'zh'
+                      ? '展开优缺点与改造清单'
+                      : 'Expand pros, cons & plan'}
+                </span>
+                {detailsExpanded ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {detailsExpanded && (
+                <div className="p-3 border-t border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] space-y-3 text-[11px] leading-relaxed">
+                  <div className="space-y-1">
+                    <div className="font-semibold text-[var(--lc-light-text)] inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)]" />
+                      {locale === 'zh' ? '保留优点' : 'Strengths'}
+                    </div>
+                    <ul className="space-y-1 text-[var(--lc-light-text-muted)] list-disc pl-4">
+                      {diagnosis.strengths.map((s, i) => (
+                        <li key={i}>{s}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="font-semibold text-[var(--lc-light-text)] inline-flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)]" />
+                      {locale === 'zh' ? '转化短板' : 'Weaknesses'}
+                    </div>
+                    <ul className="space-y-1 text-[var(--lc-light-text-muted)] list-disc pl-4">
+                      {diagnosis.weaknesses.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="font-semibold text-[var(--lc-light-text)] inline-flex items-center gap-1.5">
+                      <Wand2 className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)]" />
+                      {locale === 'zh' ? '改造清单' : 'Upgrade Plan'}
+                    </div>
+                    <ol className="space-y-1 text-[var(--lc-light-text-muted)] list-decimal pl-4">
+                      {diagnosis.upgradePlan.map((step, i) => (
+                        <li key={i}>{step}</li>
+                      ))}
+                    </ol>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
-            /* Pre-diagnosis static slot guide from benchmark template */
             activeSlotBlueprint && (
-              <div className="rounded-xl bg-blue-50/50 border border-blue-200/70 p-3 space-y-1.5 text-[11px] leading-relaxed text-slate-700">
-                <div className="font-bold text-[#2563EB]">
-                  {activeSlotBlueprint.role[locale]}
-                </div>
-                {activeSlotBlueprint.compositionGuide && (
-                  <p>
-                    <span className="font-semibold text-[#0B0F19]">
-                      {locale === 'zh' ? '构图参考：' : 'Layout: '}
-                    </span>
-                    {activeSlotBlueprint.compositionGuide[locale]}
-                  </p>
-                )}
-                {activeSlotBlueprint.whyThisWorks && (
-                  <p>
-                    <span className="font-semibold text-[#0B0F19]">
-                      {locale === 'zh' ? '为什么这样介绍：' : 'Why: '}
-                    </span>
-                    {activeSlotBlueprint.whyThisWorks[locale]}
-                  </p>
-                )}
+              <div className="rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-bg)] overflow-hidden">
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => void handleFullRemake()}
-                  className="mt-1 w-full h-9 rounded-lg bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                  onClick={() => setBlueprintExpanded((v) => !v)}
+                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--lc-light-surface-subtle)] transition-colors"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {locale === 'zh'
-                    ? '直接按标杆构图用 Banana 3 重做'
-                    : 'Direct Remake via Banana 3'}
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-mono uppercase text-[var(--lc-light-text-muted)]">
+                      {locale === 'zh'
+                        ? `第 ${activeSlotBlueprint.slot} 槽位构图基准`
+                        : `Slot ${activeSlotBlueprint.slot} Blueprint`}
+                    </div>
+                    <div className="text-[11px] font-semibold text-[var(--lc-light-text)] truncate mt-0.5">
+                      {activeSlotBlueprint.role[locale]}
+                    </div>
+                  </div>
+                  {blueprintExpanded ? (
+                    <ChevronUp className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)] shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)] shrink-0" />
+                  )}
                 </button>
+                {blueprintExpanded && (
+                  <div className="px-3 pb-3 pt-2 border-t border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] space-y-1.5 text-[11px] leading-relaxed text-[var(--lc-light-text-muted)]">
+                    {activeSlotBlueprint.compositionGuide && (
+                      <p>
+                        <span className="font-semibold text-[var(--lc-light-text)]">
+                          {locale === 'zh' ? '构图：' : 'Layout: '}
+                        </span>
+                        {activeSlotBlueprint.compositionGuide[locale]}
+                      </p>
+                    )}
+                    {activeSlotBlueprint.whyThisWorks && (
+                      <p>
+                        <span className="font-semibold text-[var(--lc-light-text)]">
+                          {locale === 'zh' ? '原理：' : 'Why: '}
+                        </span>
+                        {activeSlotBlueprint.whyThisWorks[locale]}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             )
           )}
@@ -645,23 +851,23 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       {/* TAB 2: LAYERED & LOCAL REGION PRECISION EDITING */}
       {activeTab === 'layers' && (
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
-          {/* Interactive Local Region Mask Canvas */}
+          {/* Interactive Local Region Mask Canvas with Dynamic Aspect Ratio */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-bold text-[#0B0F19] inline-flex items-center gap-1">
-                <Crop className="w-3.5 h-3.5 text-[#2563EB]" />
+              <span className="font-semibold text-[var(--lc-light-text)] inline-flex items-center gap-1">
+                <Crop className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)]" />
                 {locale === 'zh'
-                  ? '在图上拖拽框选局部修改区（不框选则改整层）'
-                  : 'Drag to mask a local region (optional)'}
+                  ? '拖拽框选局部区域（不框选则改整层）'
+                  : 'Drag to mask local region (optional)'}
               </span>
               {regionBox && (
                 <button
                   type="button"
                   onClick={() => setRegionBox(null)}
-                  className="text-[10px] text-slate-500 hover:text-red-600 inline-flex items-center gap-0.5"
+                  className="text-[10px] text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)] inline-flex items-center gap-0.5"
                 >
                   <X className="w-3 h-3" />
-                  {locale === 'zh' ? '清除框选' : 'Clear'}
+                  {locale === 'zh' ? '清除' : 'Clear'}
                 </button>
               )}
             </div>
@@ -671,13 +877,19 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
-              className="relative mx-auto w-[190px] aspect-[9/16] rounded-xl overflow-hidden border border-slate-300 bg-slate-900 select-none cursor-crosshair touch-none"
+              style={{ aspectRatio: aspectMeta.cssAspectRatio }}
+              className={`relative mx-auto ${regionCanvasWidthClass} rounded-xl overflow-hidden border border-[var(--lc-light-border-strong)] bg-[var(--lc-dark-bg)] select-none cursor-crosshair touch-none`}
             >
               <SafeImage
                 src={currentImageUrl}
                 alt="Region mask target"
                 className="w-full h-full object-cover pointer-events-none"
               />
+              {isWorking && (
+                <div className="absolute inset-0 bg-[var(--lc-dark-bg)]/40 overflow-hidden pointer-events-none">
+                  <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent-on-dark)]/30 to-transparent animate-scan-sweep" />
+                </div>
+              )}
               {regionBox && (
                 <div
                   style={{
@@ -686,9 +898,9 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                     width: `${regionBox.w}%`,
                     height: `${regionBox.h}%`,
                   }}
-                  className="absolute border-2 border-dashed border-[#38BDF8] bg-[#2563EB]/25 rounded-sm pointer-events-none"
+                  className="absolute border-2 border-dashed border-[var(--lc-accent-on-dark)] bg-[var(--lc-dark-bg)]/35 rounded-sm pointer-events-none"
                 >
-                  <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-[#2563EB] text-white text-[9px] font-mono whitespace-nowrap">
+                  <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-[var(--lc-dark-bg)] border border-[var(--lc-dark-border-strong)] text-[var(--lc-dark-text)] text-[9px] font-mono tabular-nums whitespace-nowrap">
                     {Math.round(regionBox.w)}%×{Math.round(regionBox.h)}%
                   </span>
                 </div>
@@ -698,8 +910,8 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
 
           {/* 4 Visual Layers Stack */}
           <div className="space-y-1.5">
-            <div className="text-[11px] font-bold text-[#0B0F19]">
-              {locale === 'zh' ? '选择要精修的视觉图层' : 'Select Visual Layer'}
+            <div className="text-[11px] font-semibold text-[var(--lc-light-text)]">
+              {locale === 'zh' ? '选择视觉图层' : 'Select Visual Layer'}
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               {layers.map((layer) => {
@@ -714,14 +926,14 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                     }}
                     className={`p-2 rounded-xl border text-left transition-all ${
                       active
-                        ? 'border-[#2563EB] bg-blue-50/70 ring-1 ring-[#2563EB]'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
+                        ? 'border-[var(--lc-accent)] bg-[var(--lc-light-surface-subtle)]'
+                        : 'border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] hover:border-[var(--lc-light-border-strong)]'
                     }`}
                   >
-                    <div className="text-[11px] font-bold text-[#0B0F19] truncate">
+                    <div className="text-[11px] font-semibold text-[var(--lc-light-text)] truncate">
                       {layer.name}
                     </div>
-                    <div className="text-[10px] text-slate-500 line-clamp-2 mt-0.5 leading-snug">
+                    <div className="text-[10px] text-[var(--lc-light-text-muted)] line-clamp-2 mt-0.5 leading-snug">
                       {layer.description}
                     </div>
                   </button>
@@ -738,38 +950,38 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
               onChange={(e) => setLayerInstruction(e.target.value)}
               placeholder={
                 locale === 'zh'
-                  ? `描述对「${activeLayer?.name}」${regionBox ? '框选区域' : ''}的局部修改，例如：放大火炬道具并加上金色融化火花...`
+                  ? `描述对「${activeLayer?.name}」${regionBox ? '框选区域' : ''}的局部修改...`
                   : `Describe your edit for "${activeLayer?.name}"...`
               }
-              className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-[#2563EB] resize-none"
+              className="w-full p-2.5 text-xs bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded-xl text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:bg-[var(--lc-light-surface)] focus:outline-none focus:border-[var(--lc-accent)] resize-none"
             />
 
             <button
               type="button"
-              disabled={busy}
+              disabled={isWorking}
               onClick={() => void handleLayerLocalEdit()}
-              className="w-full h-10 rounded-xl bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              className="w-full h-10 rounded-xl bg-[var(--lc-accent)] hover:opacity-90 disabled:opacity-50 text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity"
             >
-              {busy ? (
+              {activeOperation === 'layer' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Wand2 className="w-3.5 h-3.5" />
               )}
-              {busy
+              {activeOperation === 'layer'
                 ? locale === 'zh'
                   ? 'Nano Banana 3 正在局部重绘...'
                   : 'Editing layer...'
                 : locale === 'zh'
-                  ? `Banana 3 精修「${activeLayer?.name}」${regionBox ? '（仅改框选区）' : ''}`
+                  ? `Banana 3 精修「${activeLayer?.name}」${regionBox ? '（框选区）' : ''}`
                   : `Edit "${activeLayer?.name}" Layer`}
             </button>
           </div>
 
           {/* Version History / Revert Strip */}
           {slotHistory.length > 0 && (
-            <div className="pt-2 border-t border-slate-100 space-y-1.5">
-              <div className="text-[11px] font-bold text-slate-600">
-                {locale === 'zh' ? '历史版本（点击一键回退）' : 'Version History (Click to Revert)'}
+            <div className="pt-2 border-t border-[var(--lc-light-border)] space-y-1.5">
+              <div className="text-[11px] font-semibold text-[var(--lc-light-text-muted)]">
+                {locale === 'zh' ? '历史版本（点击回退）' : 'Version History (Click to Revert)'}
               </div>
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 {slotHistory.map((item, idx) => (
@@ -777,19 +989,26 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                     key={`${item.imageUrl}_${idx}`}
                     type="button"
                     onClick={() => onApplyImageAndCopy(item.imageUrl)}
-                    className="group shrink-0 w-12 space-y-1 text-center"
+                    className={`group shrink-0 space-y-1 text-center ${
+                      aspectMeta.layout === 'landscape' ? 'w-20' : 'w-12'
+                    }`}
                   >
-                    <div className="relative aspect-[9/16] rounded-lg overflow-hidden border border-slate-200 group-hover:border-[#2563EB]">
+                    <div
+                      style={{ aspectRatio: aspectMeta.cssAspectRatio }}
+                      className="relative rounded-lg overflow-hidden border border-[var(--lc-light-border)] group-hover:border-[var(--lc-accent)] bg-[var(--lc-dark-bg)]"
+                    >
                       <SafeImage
                         src={item.imageUrl}
                         alt={item.label}
                         className="w-full h-full object-cover"
                       />
-                      <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                      <span className="absolute inset-0 bg-[var(--lc-dark-bg)]/55 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-[var(--lc-dark-text)]">
                         <RotateCcw className="w-3.5 h-3.5" />
                       </span>
                     </div>
-                    <div className="text-[9px] text-slate-500 truncate">{item.label}</div>
+                    <div className="text-[9px] text-[var(--lc-light-text-muted)] truncate">
+                      {item.label}
+                    </div>
                   </button>
                 ))}
               </div>

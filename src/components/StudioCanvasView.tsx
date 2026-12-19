@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   Download,
-  ExternalLink,
   Eye,
   EyeOff,
   ImagePlus,
@@ -10,8 +10,6 @@ import {
   RotateCcw,
   Send,
   SlidersHorizontal,
-  Sparkles,
-  Wand2,
   X,
 } from 'lucide-react';
 import type {
@@ -26,8 +24,12 @@ import {
   type EditableAssetTarget,
   type StudioCopyPatch,
 } from '../utils/studioHelpers';
+import { downloadZip, type ZipEntryInput } from '../utils/zipExporter';
 import { SafeImage } from './SafeImage';
-import { VisualWorkbenchPanel } from './VisualWorkbenchPanel';
+import {
+  VisualWorkbenchPanel,
+  type BatchRemakeProgress,
+} from './VisualWorkbenchPanel';
 
 interface StudioCanvasViewProps {
   project: ListingProject;
@@ -49,12 +51,22 @@ interface ChatTurn {
   targetSnapshot?: EditableAssetTarget;
 }
 
-async function exportExactOpaquePng(
+function getDefaultCanvasFill(): string {
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    const token = getComputedStyle(document.documentElement)
+      .getPropertyValue('--lc-dark-bg')
+      .trim();
+    if (token) return token;
+  }
+  return '#0E0E10';
+}
+
+async function renderOpaquePngBlob(
   imageUrl: string,
   targetW: number,
   targetH: number,
-  filename: string
-): Promise<void> {
+  bgFill?: string
+): Promise<Blob> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -67,31 +79,46 @@ async function exportExactOpaquePng(
         reject(new Error('Canvas unavailable'));
         return;
       }
-      ctx.fillStyle = '#0B1224';
+      ctx.fillStyle = bgFill || getDefaultCanvasFill();
       ctx.fillRect(0, 0, targetW, targetH);
 
       const scale = Math.max(targetW / img.width, targetH / img.height);
       const drawW = img.width * scale;
       const drawH = img.height * scale;
-      ctx.drawImage(img, (targetW - drawW) / 2, (targetH - drawH) / 2, drawW, drawH);
+      ctx.drawImage(
+        img,
+        (targetW - drawW) / 2,
+        (targetH - drawH) / 2,
+        drawW,
+        drawH
+      );
 
       canvas.toBlob((blob) => {
         if (!blob) {
           reject(new Error('Export failed'));
           return;
         }
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        a.click();
-        URL.revokeObjectURL(url);
-        resolve();
+        resolve(blob);
       }, 'image/png');
     };
     img.onerror = () => reject(new Error('Image load failed'));
     img.src = imageUrl;
   });
+}
+
+async function exportExactOpaquePng(
+  imageUrl: string,
+  targetW: number,
+  targetH: number,
+  filename: string
+): Promise<void> {
+  const blob = await renderOpaquePngBlob(imageUrl, targetW, targetH);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
@@ -127,6 +154,13 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState('');
   const [exportMsg, setExportMsg] = useState('');
+  const [zipBusy, setZipBusy] = useState(false);
+  const [zipMsg, setZipMsg] = useState('');
+  const [batchProgress, setBatchProgress] = useState<BatchRemakeProgress>({
+    active: false,
+    current: 0,
+    total: 0,
+  });
 
   const [messages, setMessages] = useState<ChatTurn[]>(() => [
     {
@@ -216,7 +250,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
 
   const sendChatMessage = async (promptText: string) => {
     const cleaned = promptText.trim();
-    if (!cleaned || chatBusy) return;
+    if (!cleaned || chatBusy || batchProgress.active) return;
 
     setChatError('');
     setChatInput('');
@@ -232,7 +266,6 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     setMessages((prev) => [...prev, userTurn]);
     setChatBusy(true);
 
-    // Enrich template recipe with active top-app Backdrop + Composition + Slot blueprint
     const enrichedRecipe = [
       activeTemplate?.promptRecipe || '',
       activeTemplate?.backdropSpec?.en
@@ -349,6 +382,232 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     }
   };
 
+  const handleExportAllZip = async () => {
+    if (zipBusy) return;
+    setZipBusy(true);
+    setZipMsg(locale === 'zh' ? '打包中...' : 'Packing...');
+    const entries: ZipEntryInput[] = [];
+    const warnings: string[] = [];
+
+    try {
+      const screenshots =
+        platform === 'apple'
+          ? project.apple.screenshots
+          : platform === 'google_play'
+            ? project.googlePlay.screenshots
+            : project.harmonyOs.screenshots;
+
+      const iconUrl =
+        platform === 'apple'
+          ? project.apple.iconUrl
+          : platform === 'google_play'
+            ? project.googlePlay.iconUrl
+            : project.harmonyOs.iconUrl;
+      const iconSize = platform === 'google_play' ? 512 : 1024;
+
+      const totalSteps = screenshots.length + 2;
+      let doneSteps = 0;
+
+      for (const slot of screenshots) {
+        doneSteps += 1;
+        setZipMsg(`ZIP ${doneSteps}/${totalSteps}`);
+        if (!slot.imageUrl) continue;
+        try {
+          const w = slot.width || 1080;
+          const h = slot.height || 1920;
+          const pngBlob = await renderOpaquePngBlob(slot.imageUrl, w, h);
+          entries.push({
+            name: `screenshots/0${slot.slotIndex}_${platform}_${w}x${h}.png`,
+            data: pngBlob,
+          });
+        } catch {
+          warnings.push(`Skipped screenshot slot ${slot.slotIndex} (CORS/load error)`);
+        }
+      }
+
+      doneSteps += 1;
+      setZipMsg(`ZIP ${doneSteps}/${totalSteps}`);
+      if (iconUrl) {
+        try {
+          const iconBlob = await renderOpaquePngBlob(iconUrl, iconSize, iconSize);
+          entries.push({
+            name: `icon_${iconSize}x${iconSize}.png`,
+            data: iconBlob,
+          });
+        } catch {
+          warnings.push('Skipped app icon (CORS/load error)');
+        }
+      }
+
+      if (platform === 'apple' && project.apple.headerUrl) {
+        try {
+          const headerBlob = await renderOpaquePngBlob(
+            project.apple.headerUrl,
+            1920,
+            1080
+          );
+          entries.push({ name: 'apple_header_1920x1080.png', data: headerBlob });
+        } catch {
+          warnings.push('Skipped Apple header (CORS/load error)');
+        }
+      } else if (platform === 'google_play' && project.googlePlay.featureGraphicUrl) {
+        try {
+          const fgBlob = await renderOpaquePngBlob(
+            project.googlePlay.featureGraphicUrl,
+            1024,
+            500
+          );
+          entries.push({ name: 'feature_graphic_1024x500.png', data: fgBlob });
+        } catch {
+          warnings.push('Skipped Feature Graphic (CORS/load error)');
+        }
+      }
+
+      // Fastlane metadata .txt files + listing-package.json
+      const metaName =
+        platform === 'apple'
+          ? project.apple.title
+          : platform === 'google_play'
+            ? project.googlePlay.title
+            : project.harmonyOs.appName;
+      const metaSubtitle =
+        platform === 'apple'
+          ? project.apple.subtitle
+          : platform === 'google_play'
+            ? project.googlePlay.shortDescription
+            : project.harmonyOs.briefIntro;
+      const metaDescription =
+        platform === 'apple'
+          ? project.apple.description
+          : platform === 'google_play'
+            ? project.googlePlay.fullDescription
+            : project.harmonyOs.fullDescription;
+      const metaKeywords =
+        platform === 'apple'
+          ? project.apple.keywords
+          : project.sellingPoints.join(', ');
+
+      entries.push(
+        { name: 'listing-package.json', data: JSON.stringify(project, null, 2) },
+        { name: 'fastlane/name.txt', data: metaName || '' },
+        { name: 'fastlane/subtitle.txt', data: metaSubtitle || '' },
+        { name: 'fastlane/description.txt', data: metaDescription || '' },
+        { name: 'fastlane/keywords.txt', data: metaKeywords || '' }
+      );
+
+      if (warnings.length > 0) {
+        entries.push({
+          name: 'fastlane/export-notes.txt',
+          data: warnings.join('\n'),
+        });
+      }
+
+      await downloadZip(entries, `${project.slug}_${platform}_listing_kit.zip`);
+      setZipMsg(locale === 'zh' ? 'ZIP 已导出' : 'ZIP Ready');
+      setTimeout(() => setZipMsg(''), 2500);
+    } catch (err) {
+      setZipMsg(err instanceof Error ? err.message : 'ZIP Error');
+      setTimeout(() => setZipMsg(''), 3000);
+    } finally {
+      setZipBusy(false);
+    }
+  };
+
+  const handleBatchRemakeAll = async () => {
+    if (chatBusy || batchProgress.active) return;
+
+    const screenshots =
+      platform === 'apple'
+        ? project.apple.screenshots
+        : platform === 'google_play'
+          ? project.googlePlay.screenshots
+          : project.harmonyOs.screenshots;
+
+    const slotsToRun = screenshots.slice(0, 5);
+    if (slotsToRun.length === 0) return;
+
+    const appName =
+      platform === 'harmonyos'
+        ? project.harmonyOs.appName
+        : platform === 'google_play'
+          ? project.googlePlay.title
+          : project.apple.title;
+
+    const refShots = activeTemplate?.realListing?.screenshots || [];
+
+    setChatError('');
+    setChatBusy(true);
+    setBatchProgress({
+      active: true,
+      current: 1,
+      total: slotsToRun.length,
+      slotIndex: slotsToRun[0].slotIndex,
+    });
+
+    try {
+      for (let i = 0; i < slotsToRun.length; i++) {
+        const slot = slotsToRun[i];
+        const slotTarget: EditableAssetTarget = {
+          kind: 'screenshot',
+          platform,
+          slotIndex: slot.slotIndex,
+        };
+        setTarget(slotTarget);
+        setBatchProgress({
+          active: true,
+          current: i + 1,
+          total: slotsToRun.length,
+          slotIndex: slot.slotIndex,
+        });
+
+        const blueprint = activeTemplate?.slotBlueprints?.find(
+          (b) => b.slot === slot.slotIndex
+        );
+        const refImg =
+          refShots[(slot.slotIndex - 1) % Math.max(1, refShots.length)] ||
+          refShots[0] ||
+          '';
+
+        const resp = await fetch('/api/ai/remake-visual', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'full_remake',
+            userImageUrl: slot.imageUrl,
+            referenceImageUrl: refImg,
+            appName,
+            platform,
+            targetKind: 'screenshot',
+            slotIndex: slot.slotIndex,
+            remakePrompt:
+              blueprint?.promptHint ||
+              activeTemplate?.promptRecipe ||
+              'Upgrade into a high-conversion full-bleed commercial store poster with crisp subject scale and vivid polish.',
+            headline: slot.headline || blueprint?.headlineFormula[locale] || '',
+            locale,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(
+            data.error || `Slot ${slot.slotIndex} remake failed`
+          );
+        }
+
+        if (data.imageUrl) {
+          onUpdateProject((prev) =>
+            applyStudioChatPatch(prev, slotTarget, data.imageUrl)
+          );
+        }
+      }
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Batch remake failed');
+    } finally {
+      setBatchProgress({ active: false, current: 0, total: 0 });
+      setChatBusy(false);
+    }
+  };
+
   const isSelected = (candidate: EditableAssetTarget) => {
     if (candidate.kind !== target.kind || candidate.platform !== target.platform) {
       return false;
@@ -359,20 +618,32 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     return true;
   };
 
+  const isSlotScanning = (candidate: EditableAssetTarget) => {
+    if (
+      batchProgress.active &&
+      candidate.kind === 'screenshot' &&
+      candidate.platform === platform &&
+      candidate.slotIndex === batchProgress.slotIndex
+    ) {
+      return true;
+    }
+    return chatBusy && isSelected(candidate);
+  };
+
   return (
-    <div className="flex-1 flex flex-col lg:flex-row min-h-0">
+    <div className="flex-1 flex flex-col lg:flex-row min-h-0 bg-[var(--lc-light-bg)]">
       {/* CENTER: Full-Focus Storefront Visual Preview */}
       <section className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 space-y-4">
-        {/* Whisper-thin Canvas Controls Strip */}
+        {/* Whisper-thin Monochrome Canvas Controls Strip */}
         <div className="max-w-[920px] mx-auto flex flex-wrap items-center justify-between gap-2.5">
           {/* Active Top-App Template Blueprint Trigger */}
           <button
             type="button"
             onClick={onOpenTemplates}
-            className="h-8 px-3 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] text-xs font-medium text-[#0B0F19] inline-flex items-center gap-2 transition-colors"
+            className="h-8 px-3 rounded-lg bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)] text-xs font-medium text-[var(--lc-light-text)] inline-flex items-center gap-2 transition-colors"
           >
-            <LayoutTemplate className="w-3.5 h-3.5 text-[#2563EB]" />
-            <span className="truncate max-w-[210px]">
+            <LayoutTemplate className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)]" />
+            <span className="truncate max-w-[200px]">
               {locale === 'en' && activeTemplate?.nameEn
                 ? activeTemplate.nameEn
                 : activeTemplate?.name}
@@ -381,7 +652,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               {(activeTemplate?.palette || []).slice(0, 3).map((hex) => (
                 <span
                   key={hex}
-                  className="w-2.5 h-2.5 rounded-full border border-slate-300"
+                  className="w-2.5 h-2.5 rounded-full border border-[var(--lc-light-border-strong)]"
                   style={{ backgroundColor: hex }}
                 />
               ))}
@@ -390,14 +661,14 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             {platform === 'apple' && (
-              <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 text-xs">
+              <div className="inline-flex rounded-lg bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] p-0.5 text-xs">
                 <button
                   type="button"
                   onClick={() => setAppleMode('search_3up')}
-                  className={`px-2.5 py-1 rounded-md font-medium ${
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
                     appleMode === 'search_3up'
-                      ? 'bg-[#0B0F19] text-white'
-                      : 'text-slate-600'
+                      ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                      : 'text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]'
                   }`}
                 >
                   {strings.search3Up}
@@ -405,10 +676,10 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setAppleMode('product_page')}
-                  className={`px-2.5 py-1 rounded-md font-medium ${
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
                     appleMode === 'product_page'
-                      ? 'bg-[#0B0F19] text-white'
-                      : 'text-slate-600'
+                      ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                      : 'text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]'
                   }`}
                 >
                   {strings.productPage}
@@ -420,12 +691,12 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowSafeGuides((v) => !v)}
-                className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
+                className="h-8 px-2.5 rounded-lg border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] text-xs font-medium text-[var(--lc-light-text)] inline-flex items-center gap-1.5 transition-colors"
               >
                 {showSafeGuides ? (
-                  <Eye className="w-3.5 h-3.5 text-[#2563EB]" />
+                  <Eye className="w-3.5 h-3.5 text-[var(--lc-light-text)]" />
                 ) : (
-                  <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+                  <EyeOff className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)]" />
                 )}
                 {showSafeGuides ? strings.guidesOn : strings.guidesOff}
               </button>
@@ -445,9 +716,9 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             <button
               type="button"
               onClick={() => slotUploadRef.current?.click()}
-              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
+              className="h-8 px-2.5 rounded-lg border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] text-xs font-medium text-[var(--lc-light-text)] inline-flex items-center gap-1.5 transition-colors"
             >
-              <ImagePlus className="w-3.5 h-3.5 text-[#2563EB]" />
+              <ImagePlus className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)]" />
               {locale === 'zh' ? '换本地图' : 'Replace Image'}
             </button>
 
@@ -456,8 +727,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               onClick={() => setShowFieldsDrawer((v) => !v)}
               className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
                 showFieldsDrawer
-                  ? 'border-[#2563EB] bg-blue-50 text-[#2563EB]'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  ? 'border-[var(--lc-accent)] bg-[var(--lc-light-surface-subtle)] text-[var(--lc-light-text)]'
+                  : 'border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] text-[var(--lc-light-text)] hover:bg-[var(--lc-light-surface-subtle)]'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -467,28 +738,42 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             <button
               type="button"
               onClick={() => void handleExportActive()}
-              className="h-8 px-3 rounded-lg bg-[#0B0F19] hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
+              className="h-8 px-2.5 rounded-lg border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] text-[var(--lc-light-text)] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
               {exportMsg || strings.exportPng}
+            </button>
+
+            <button
+              type="button"
+              disabled={zipBusy}
+              onClick={() => void handleExportAllZip()}
+              className="h-8 px-3 rounded-lg bg-[var(--lc-accent)] hover:opacity-90 disabled:opacity-50 text-[var(--lc-accent-contrast)] text-xs font-medium inline-flex items-center gap-1.5 transition-opacity"
+            >
+              {zipBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Archive className="w-3.5 h-3.5" />
+              )}
+              {zipMsg || (locale === 'zh' ? '打包导出 (ZIP)' : 'Export All (ZIP)')}
             </button>
           </div>
         </div>
 
         {/* Storefront Stage Card */}
-        <div className="max-w-[920px] mx-auto bg-white rounded-2xl border border-slate-200 p-5 sm:p-6">
+        <div className="max-w-[920px] mx-auto bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] p-5 sm:p-6">
           {/* APPLE STOREFRONT STAGE */}
           {platform === 'apple' && (
             <div className="space-y-5">
-              <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-100">
+              <div className="flex items-center justify-between gap-4 pb-4 border-b border-[var(--lc-light-border)]">
                 <div className="flex items-center gap-3.5 min-w-0">
                   <button
                     type="button"
                     onClick={() => setTarget({ kind: 'icon', platform: 'apple' })}
                     className={`relative w-14 h-14 rounded-[14px] overflow-hidden shrink-0 transition-all ${
                       isSelected({ kind: 'icon', platform: 'apple' })
-                        ? 'ring-2 ring-[#2563EB] ring-offset-2'
-                        : 'border border-slate-200 hover:ring-2 hover:ring-slate-300'
+                        ? 'ring-2 ring-[var(--lc-accent)] ring-offset-2 ring-offset-[var(--lc-light-surface)]'
+                        : 'border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
                     }`}
                   >
                     <SafeImage
@@ -496,25 +781,25 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                       alt={project.apple.title}
                       className="w-full h-full object-cover"
                     />
-                    {chatBusy && isSelected({ kind: 'icon', platform: 'apple' }) && (
-                      <div className="absolute inset-0 bg-blue-950/35 overflow-hidden">
-                        <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent animate-scan-sweep" />
+                    {isSlotScanning({ kind: 'icon', platform: 'apple' }) && (
+                      <div className="absolute inset-0 bg-[var(--lc-dark-bg)]/45 overflow-hidden">
+                        <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent-on-dark)]/40 to-transparent animate-scan-sweep" />
                       </div>
                     )}
                   </button>
                   <div className="min-w-0">
-                    <div className="text-base font-bold text-[#0B0F19] truncate">
+                    <div className="text-base font-bold text-[var(--lc-light-text)] truncate">
                       {project.apple.title}
                     </div>
-                    <div className="text-xs text-slate-500 truncate mt-0.5">
+                    <div className="text-xs text-[var(--lc-light-text-muted)] truncate mt-0.5">
                       {project.apple.subtitle}
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-1 font-mono tabular-nums">
+                    <div className="text-[11px] text-[var(--lc-light-text-muted)] mt-1 font-mono tabular-nums">
                       {project.apple.category} · {project.apple.ageRating} · 6.3&quot; 1206×2622
                     </div>
                   </div>
                 </div>
-                <span className="h-8 px-5 rounded-full bg-[#2563EB]/10 text-[#2563EB] text-xs font-bold inline-flex items-center shrink-0">
+                <span className="h-8 px-5 rounded-full bg-[var(--lc-light-surface-subtle)] border border-[var(--lc-light-border-strong)] text-[var(--lc-light-text)] text-xs font-bold inline-flex items-center shrink-0">
                   GET
                 </span>
               </div>
@@ -523,10 +808,10 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setTarget({ kind: 'header', platform: 'apple' })}
-                  className={`relative w-full aspect-[16/7] rounded-2xl overflow-hidden block text-left transition-all ${
+                  className={`relative w-full aspect-[16/7] rounded-2xl overflow-hidden block text-left transition-all bg-[var(--lc-dark-bg)] ${
                     isSelected({ kind: 'header', platform: 'apple' })
-                      ? 'ring-2 ring-[#2563EB] ring-offset-2'
-                      : 'border border-slate-200 hover:border-slate-300'
+                      ? 'ring-2 ring-[var(--lc-accent)] ring-offset-2 ring-offset-[var(--lc-light-surface)]'
+                      : 'border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
                   }`}
                 >
                   <SafeImage
@@ -534,12 +819,12 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     alt="Apple Store Header"
                     className="w-full h-full object-cover"
                   />
-                  {chatBusy && isSelected({ kind: 'header', platform: 'apple' }) && (
-                    <div className="absolute inset-0 bg-blue-950/35 overflow-hidden">
-                      <div className="absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/40 to-transparent animate-scan-sweep" />
+                  {isSlotScanning({ kind: 'header', platform: 'apple' }) && (
+                    <div className="absolute inset-0 bg-[var(--lc-dark-bg)]/45 overflow-hidden">
+                      <div className="absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-[var(--lc-accent-on-dark)]/40 to-transparent animate-scan-sweep" />
                     </div>
                   )}
-                  <div className="absolute bottom-2.5 left-3 px-2.5 py-1 rounded-md bg-black/65 text-[11px] font-mono text-white">
+                  <div className="absolute bottom-2.5 left-3 px-2.5 py-1 rounded-md bg-[var(--lc-dark-bg)]/75 text-[11px] font-mono text-[var(--lc-dark-text)]">
                     Header &amp; Search Banner · 5244×2950
                   </div>
                 </button>
@@ -549,7 +834,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 className={
                   appleMode === 'search_3up'
                     ? 'grid grid-cols-3 gap-4 max-w-[660px] mx-auto'
-                    : 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3'
+                    : 'flex gap-3.5 overflow-x-auto pb-2 snap-x snap-mandatory'
                 }
               >
                 {(appleMode === 'search_3up'
@@ -562,39 +847,46 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     slotIndex: slot.slotIndex,
                   };
                   const active = isSelected(candidate);
+                  const scanning = isSlotScanning(candidate);
                   return (
                     <button
                       key={slot.id}
                       type="button"
                       onClick={() => setTarget(candidate)}
-                      className={`group relative rounded-[20px] overflow-hidden aspect-[1206/2622] bg-slate-900 text-left transition-all ${
+                      className={`group relative rounded-[20px] overflow-hidden aspect-[1206/2622] bg-[var(--lc-dark-bg)] text-left transition-all ${
+                        appleMode === 'product_page'
+                          ? 'shrink-0 w-[184px] sm:w-[196px] snap-start'
+                          : ''
+                      } ${
                         active
-                          ? 'ring-2 ring-[#2563EB] ring-offset-2 scale-[1.01]'
-                          : 'border border-slate-200 hover:border-slate-400'
+                          ? 'ring-2 ring-[var(--lc-accent)] ring-offset-2 ring-offset-[var(--lc-light-surface)] scale-[1.01]'
+                          : 'border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
                       }`}
                     >
-                      <div className="absolute top-2 left-1/2 -translate-x-1/2 z-10 w-11 h-2.5 rounded-full bg-black/90" />
+                      <div className="absolute top-2 left-1/2 -translate-x-1/2 z-10 w-11 h-2.5 rounded-full bg-[var(--lc-dark-bg)]/90" />
                       <SafeImage
                         src={slot.imageUrl}
                         alt={slot.headline}
                         className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                       />
 
-                      {chatBusy && active && (
-                        <div className="absolute inset-0 z-20 bg-blue-950/40 backdrop-blur-[1px] overflow-hidden flex items-center justify-center">
-                          <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent animate-scan-sweep" />
-                          <span className="relative z-10 px-2.5 py-1 rounded-md bg-black/70 text-[10px] font-medium text-white inline-flex items-center gap-1.5">
+                      {scanning && (
+                        <div className="absolute inset-0 z-20 bg-[var(--lc-dark-bg)]/50 backdrop-blur-[1px] overflow-hidden flex items-center justify-center">
+                          <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent-on-dark)]/40 to-transparent animate-scan-sweep" />
+                          <span className="relative z-10 px-2.5 py-1 rounded-md bg-[var(--lc-dark-bg)]/85 border border-[var(--lc-dark-border-strong)] text-[10px] font-mono font-medium text-[var(--lc-dark-text)] inline-flex items-center gap-1.5 tabular-nums">
                             <Loader2 className="w-3 h-3 animate-spin" />
-                            Banana 3
+                            {batchProgress.active
+                              ? `${batchProgress.current}/${batchProgress.total}`
+                              : 'Banana 3'}
                           </span>
                         </div>
                       )}
 
-                      <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/85 via-black/40 to-transparent">
-                        <div className="text-[10px] font-mono text-blue-300">
+                      <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-[var(--lc-dark-bg)]/90 via-[var(--lc-dark-bg)]/45 to-transparent">
+                        <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)]">
                           0{slot.slotIndex}
                         </div>
-                        <div className="text-xs font-bold text-white leading-tight line-clamp-2 mt-0.5">
+                        <div className="text-xs font-bold text-[var(--lc-dark-text)] leading-tight line-clamp-2 mt-0.5">
                           {slot.headline}
                         </div>
                       </div>
@@ -613,10 +905,10 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 onClick={() =>
                   setTarget({ kind: 'feature_graphic', platform: 'google_play' })
                 }
-                className={`relative w-full aspect-[1024/500] rounded-2xl overflow-hidden bg-slate-900 block text-left transition-all ${
+                className={`relative w-full aspect-[1024/500] rounded-2xl overflow-hidden bg-[var(--lc-dark-bg)] block text-left transition-all ${
                   isSelected({ kind: 'feature_graphic', platform: 'google_play' })
-                    ? 'ring-2 ring-[#2563EB] ring-offset-2'
-                    : 'border border-slate-200 hover:border-slate-400'
+                    ? 'ring-2 ring-[var(--lc-accent)] ring-offset-2 ring-offset-[var(--lc-light-surface)]'
+                    : 'border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
                 }`}
               >
                 <SafeImage
@@ -629,27 +921,26 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                   <>
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-[15%] border border-dashed border-amber-300/90 rounded-lg"
+                      className="pointer-events-none absolute inset-[15%] border border-dashed border-[var(--lc-accent-on-dark)]/85 rounded-lg"
                     />
                     <div
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-0 flex items-center justify-center"
                     >
-                      <div className="w-12 h-12 rounded-full bg-black/55 border border-white/50 flex items-center justify-center text-white text-sm pl-0.5">
+                      <div className="w-12 h-12 rounded-full bg-[var(--lc-dark-bg)]/65 border border-[var(--lc-dark-border-strong)] flex items-center justify-center text-[var(--lc-dark-text)] text-sm pl-0.5">
                         ▶
                       </div>
                     </div>
                   </>
                 )}
 
-                {chatBusy &&
-                  isSelected({ kind: 'feature_graphic', platform: 'google_play' }) && (
-                    <div className="absolute inset-0 z-20 bg-blue-950/40 overflow-hidden flex items-center justify-center">
-                      <div className="absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent animate-scan-sweep" />
-                    </div>
-                  )}
+                {isSlotScanning({ kind: 'feature_graphic', platform: 'google_play' }) && (
+                  <div className="absolute inset-0 z-20 bg-[var(--lc-dark-bg)]/45 overflow-hidden flex items-center justify-center">
+                    <div className="absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-[var(--lc-accent-on-dark)]/40 to-transparent animate-scan-sweep" />
+                  </div>
+                )}
 
-                <div className="absolute bottom-2.5 left-3 px-2.5 py-1 rounded-md bg-black/70 text-[11px] font-mono text-white">
+                <div className="absolute bottom-2.5 left-3 px-2.5 py-1 rounded-md bg-[var(--lc-dark-bg)]/75 text-[11px] font-mono text-[var(--lc-dark-text)]">
                   Feature Graphic · 1024×500 · 15% Safe Margin
                 </div>
               </button>
@@ -661,10 +952,10 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     onClick={() =>
                       setTarget({ kind: 'icon', platform: 'google_play' })
                     }
-                    className={`w-13 h-13 rounded-2xl overflow-hidden shrink-0 ${
+                    className={`w-13 h-13 rounded-2xl overflow-hidden shrink-0 transition-all ${
                       isSelected({ kind: 'icon', platform: 'google_play' })
-                        ? 'ring-2 ring-[#2563EB] ring-offset-2'
-                        : 'border border-slate-200'
+                        ? 'ring-2 ring-[var(--lc-accent)] ring-offset-2 ring-offset-[var(--lc-light-surface)]'
+                        : 'border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
                     }`}
                   >
                     <SafeImage
@@ -674,15 +965,15 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     />
                   </button>
                   <div className="min-w-0">
-                    <div className="text-base font-bold text-[#0B0F19] truncate">
+                    <div className="text-base font-bold text-[var(--lc-light-text)] truncate">
                       {project.googlePlay.title}
                     </div>
-                    <div className="text-xs text-slate-600 line-clamp-1 mt-0.5">
+                    <div className="text-xs text-[var(--lc-light-text-muted)] line-clamp-1 mt-0.5">
                       {project.googlePlay.shortDescription}
                     </div>
                   </div>
                 </div>
-                <span className="h-9 px-5 rounded-lg bg-[#01875F] text-white text-xs font-semibold inline-flex items-center shrink-0">
+                <span className="h-9 px-5 rounded-lg bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center shrink-0">
                   Install
                 </span>
               </div>
@@ -695,15 +986,16 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     slotIndex: slot.slotIndex,
                   };
                   const active = isSelected(candidate);
+                  const scanning = isSlotScanning(candidate);
                   return (
                     <button
                       key={slot.id}
                       type="button"
                       onClick={() => setTarget(candidate)}
-                      className={`group relative rounded-xl overflow-hidden aspect-[9/16] bg-slate-900 text-left transition-all ${
+                      className={`group relative rounded-xl overflow-hidden aspect-[9/16] bg-[var(--lc-dark-bg)] text-left transition-all ${
                         active
-                          ? 'ring-2 ring-[#2563EB] ring-offset-2'
-                          : 'border border-slate-200 hover:border-slate-400'
+                          ? 'ring-2 ring-[var(--lc-accent)] ring-offset-2 ring-offset-[var(--lc-light-surface)]'
+                          : 'border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
                       }`}
                     >
                       <SafeImage
@@ -711,13 +1003,19 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         alt={slot.headline}
                         className="w-full h-full object-cover"
                       />
-                      {chatBusy && active && (
-                        <div className="absolute inset-0 z-20 bg-blue-950/40 overflow-hidden">
-                          <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent animate-scan-sweep" />
+                      {scanning && (
+                        <div className="absolute inset-0 z-20 bg-[var(--lc-dark-bg)]/50 overflow-hidden flex items-center justify-center">
+                          <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent-on-dark)]/40 to-transparent animate-scan-sweep" />
+                          <span className="relative z-10 px-2 py-0.5 rounded bg-[var(--lc-dark-bg)]/85 border border-[var(--lc-dark-border-strong)] text-[10px] font-mono text-[var(--lc-dark-text)] inline-flex items-center gap-1 tabular-nums">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            {batchProgress.active
+                              ? `${batchProgress.current}/${batchProgress.total}`
+                              : 'Banana 3'}
+                          </span>
                         </div>
                       )}
-                      <div className="absolute inset-x-0 bottom-0 p-2.5 bg-gradient-to-t from-black/85 to-transparent">
-                        <div className="text-xs font-bold text-white leading-tight line-clamp-2">
+                      <div className="absolute inset-x-0 bottom-0 p-2.5 bg-gradient-to-t from-[var(--lc-dark-bg)]/90 to-transparent">
+                        <div className="text-xs font-bold text-[var(--lc-dark-text)] leading-tight line-clamp-2">
                           {slot.headline}
                         </div>
                       </div>
@@ -731,17 +1029,17 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
           {/* HARMONYOS APPGALLERY STAGE */}
           {platform === 'harmonyos' && (
             <div className="space-y-5">
-              <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-100">
+              <div className="flex items-center justify-between gap-4 pb-4 border-b border-[var(--lc-light-border)]">
                 <div className="flex items-center gap-3.5 min-w-0">
                   <button
                     type="button"
                     onClick={() =>
                       setTarget({ kind: 'icon', platform: 'harmonyos' })
                     }
-                    className={`w-14 h-14 rounded-[14px] overflow-hidden shrink-0 ${
+                    className={`w-14 h-14 rounded-[14px] overflow-hidden shrink-0 transition-all ${
                       isSelected({ kind: 'icon', platform: 'harmonyos' })
-                        ? 'ring-2 ring-[#2563EB] ring-offset-2'
-                        : 'border border-slate-200'
+                        ? 'ring-2 ring-[var(--lc-accent)] ring-offset-2 ring-offset-[var(--lc-light-surface)]'
+                        : 'border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
                     }`}
                   >
                     <SafeImage
@@ -751,27 +1049,27 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     />
                   </button>
                   <div className="min-w-0">
-                    <div className="text-base font-bold text-[#0B0F19] truncate">
+                    <div className="text-base font-bold text-[var(--lc-light-text)] truncate">
                       {project.harmonyOs.appName}
                     </div>
-                    <div className="text-xs text-slate-600 truncate mt-0.5">
+                    <div className="text-xs text-[var(--lc-light-text-muted)] truncate mt-0.5">
                       {project.harmonyOs.briefIntro}
                       <span
                         className={`ml-2 font-mono tabular-nums ${
                           project.harmonyOs.briefIntro.length > 17
-                            ? 'text-red-600 font-bold'
-                            : 'text-emerald-700'
+                            ? 'text-[var(--lc-light-text)] font-bold underline'
+                            : 'text-[var(--lc-light-text-muted)]'
                         }`}
                       >
                         ({project.harmonyOs.briefIntro.length}/17)
                       </span>
                     </div>
-                    <div className="text-[11px] font-mono text-slate-400 mt-1 truncate">
+                    <div className="text-[11px] font-mono text-[var(--lc-light-text-muted)] mt-1 truncate">
                       {project.harmonyOs.bundleName} · {project.harmonyOs.icpNumber}
                     </div>
                   </div>
                 </div>
-                <span className="h-8 px-5 rounded-full bg-[#0A59F7] text-white text-xs font-semibold inline-flex items-center shrink-0">
+                <span className="h-8 px-5 rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center shrink-0">
                   {locale === 'zh' ? '安装' : 'Install'}
                 </span>
               </div>
@@ -784,15 +1082,16 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     slotIndex: slot.slotIndex,
                   };
                   const active = isSelected(candidate);
+                  const scanning = isSlotScanning(candidate);
                   return (
                     <button
                       key={slot.id}
                       type="button"
                       onClick={() => setTarget(candidate)}
-                      className={`group relative rounded-2xl overflow-hidden aspect-[9/16] bg-slate-900 text-left transition-all ${
+                      className={`group relative rounded-2xl overflow-hidden aspect-[9/16] bg-[var(--lc-dark-bg)] text-left transition-all ${
                         active
-                          ? 'ring-2 ring-[#2563EB] ring-offset-2'
-                          : 'border border-slate-200 hover:border-slate-400'
+                          ? 'ring-2 ring-[var(--lc-accent)] ring-offset-2 ring-offset-[var(--lc-light-surface)]'
+                          : 'border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
                       }`}
                     >
                       <SafeImage
@@ -800,16 +1099,22 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         alt={slot.headline}
                         className="w-full h-full object-cover"
                       />
-                      {chatBusy && active && (
-                        <div className="absolute inset-0 z-20 bg-blue-950/40 overflow-hidden">
-                          <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent animate-scan-sweep" />
+                      {scanning && (
+                        <div className="absolute inset-0 z-20 bg-[var(--lc-dark-bg)]/50 overflow-hidden flex items-center justify-center">
+                          <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent-on-dark)]/40 to-transparent animate-scan-sweep" />
+                          <span className="relative z-10 px-2 py-0.5 rounded bg-[var(--lc-dark-bg)]/85 border border-[var(--lc-dark-border-strong)] text-[10px] font-mono text-[var(--lc-dark-text)] inline-flex items-center gap-1 tabular-nums">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            {batchProgress.active
+                              ? `${batchProgress.current}/${batchProgress.total}`
+                              : 'Banana 3'}
+                          </span>
                         </div>
                       )}
-                      <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/85 to-transparent">
-                        <div className="text-[10px] font-mono text-emerald-300">
+                      <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-[var(--lc-dark-bg)]/90 to-transparent">
+                        <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)]">
                           0{slot.slotIndex} · 1080×1920
                         </div>
-                        <div className="text-xs font-bold text-white leading-tight line-clamp-2 mt-0.5">
+                        <div className="text-xs font-bold text-[var(--lc-dark-text)] leading-tight line-clamp-2 mt-0.5">
                           {slot.headline}
                         </div>
                       </div>
@@ -823,9 +1128,9 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
 
         {/* Collapsible Minimal Fields Editor */}
         {showFieldsDrawer && (
-          <div className="max-w-[920px] mx-auto bg-white rounded-2xl border border-slate-200 p-4 space-y-3 animate-fade-up">
+          <div className="max-w-[920px] mx-auto bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] p-4 space-y-3 animate-fade-up">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#0B0F19]">
+              <span className="text-xs font-bold text-[var(--lc-light-text)]">
                 {platform === 'apple'
                   ? 'Apple App Store'
                   : platform === 'google_play'
@@ -835,7 +1140,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowFieldsDrawer(false)}
-                className="text-slate-400 hover:text-slate-700"
+                className="text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -844,7 +1149,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             {platform === 'apple' && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-slate-600 flex justify-between">
+                  <span className="text-[11px] font-medium text-[var(--lc-light-text-muted)] flex justify-between">
                     <span>Title</span>
                     <span className="font-mono tabular-nums">
                       {project.apple.title.length}/30
@@ -858,11 +1163,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         apple: { ...prev.apple, title: e.target.value },
                       }))
                     }
-                    className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg"
+                    className="w-full h-9 px-2.5 text-xs bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)] rounded-lg focus:outline-none focus:border-[var(--lc-accent)]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-slate-600 flex justify-between">
+                  <span className="text-[11px] font-medium text-[var(--lc-light-text-muted)] flex justify-between">
                     <span>Subtitle</span>
                     <span className="font-mono tabular-nums">
                       {project.apple.subtitle.length}/30
@@ -876,11 +1181,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         apple: { ...prev.apple, subtitle: e.target.value },
                       }))
                     }
-                    className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg"
+                    className="w-full h-9 px-2.5 text-xs bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)] rounded-lg focus:outline-none focus:border-[var(--lc-accent)]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-slate-600 flex justify-between">
+                  <span className="text-[11px] font-medium text-[var(--lc-light-text-muted)] flex justify-between">
                     <span>Keywords</span>
                     <span className="font-mono tabular-nums">
                       {project.apple.keywords.length}/100
@@ -894,7 +1199,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         apple: { ...prev.apple, keywords: e.target.value },
                       }))
                     }
-                    className="w-full h-9 px-2.5 text-xs font-mono border border-slate-200 rounded-lg"
+                    className="w-full h-9 px-2.5 text-xs font-mono bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)] rounded-lg focus:outline-none focus:border-[var(--lc-accent)]"
                   />
                 </label>
               </div>
@@ -903,7 +1208,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             {platform === 'google_play' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-slate-600 flex justify-between">
+                  <span className="text-[11px] font-medium text-[var(--lc-light-text-muted)] flex justify-between">
                     <span>Title</span>
                     <span className="font-mono tabular-nums">
                       {project.googlePlay.title.length}/30
@@ -917,11 +1222,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         googlePlay: { ...prev.googlePlay, title: e.target.value },
                       }))
                     }
-                    className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg"
+                    className="w-full h-9 px-2.5 text-xs bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)] rounded-lg focus:outline-none focus:border-[var(--lc-accent)]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-slate-600 flex justify-between">
+                  <span className="text-[11px] font-medium text-[var(--lc-light-text-muted)] flex justify-between">
                     <span>Short Description</span>
                     <span className="font-mono tabular-nums">
                       {project.googlePlay.shortDescription.length}/80
@@ -938,7 +1243,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         },
                       }))
                     }
-                    className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg"
+                    className="w-full h-9 px-2.5 text-xs bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)] rounded-lg focus:outline-none focus:border-[var(--lc-accent)]"
                   />
                 </label>
               </div>
@@ -947,7 +1252,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             {platform === 'harmonyos' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-slate-600 flex justify-between">
+                  <span className="text-[11px] font-medium text-[var(--lc-light-text-muted)] flex justify-between">
                     <span>App Name</span>
                     <span className="font-mono tabular-nums">
                       {project.harmonyOs.appName.length}/30
@@ -961,11 +1266,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         harmonyOs: { ...prev.harmonyOs, appName: e.target.value },
                       }))
                     }
-                    className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg"
+                    className="w-full h-9 px-2.5 text-xs bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)] rounded-lg focus:outline-none focus:border-[var(--lc-accent)]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-slate-600 flex justify-between">
+                  <span className="text-[11px] font-medium text-[var(--lc-light-text-muted)] flex justify-between">
                     <span>Brief Intro (≤17)</span>
                     <span className="font-mono tabular-nums">
                       {project.harmonyOs.briefIntro.length}/17
@@ -979,7 +1284,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         harmonyOs: { ...prev.harmonyOs, briefIntro: e.target.value },
                       }))
                     }
-                    className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg"
+                    className="w-full h-9 px-2.5 text-xs bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)] rounded-lg focus:outline-none focus:border-[var(--lc-accent)]"
                   />
                 </label>
               </div>
@@ -987,9 +1292,9 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
 
             {/* Selected Screenshot Slot Headline / Subline Editor */}
             {target.kind === 'screenshot' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--lc-light-border)]">
                 <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-slate-600">
+                  <span className="text-[11px] font-medium text-[var(--lc-light-text-muted)]">
                     {locale === 'zh'
                       ? `第 ${target.slotIndex} 张截图主标题`
                       : `Slot ${target.slotIndex} Headline`}
@@ -1003,11 +1308,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         })
                       )
                     }
-                    className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg"
+                    className="w-full h-9 px-2.5 text-xs bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)] rounded-lg focus:outline-none focus:border-[var(--lc-accent)]"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-slate-600">
+                  <span className="text-[11px] font-medium text-[var(--lc-light-text-muted)]">
                     {locale === 'zh'
                       ? `第 ${target.slotIndex} 张截图副标题`
                       : `Slot ${target.slotIndex} Subline`}
@@ -1021,14 +1326,14 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         })
                       )
                     }
-                    className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg"
+                    className="w-full h-9 px-2.5 text-xs bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)] rounded-lg focus:outline-none focus:border-[var(--lc-accent)]"
                   />
                 </label>
               </div>
             )}
 
             {/* Compliance Quick Switches */}
-            <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-3 text-[11px] text-slate-700">
+            <div className="pt-2 border-t border-[var(--lc-light-border)] flex flex-wrap gap-3 text-[11px] text-[var(--lc-light-text)]">
               {platform === 'apple' && (
                 <>
                   <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -1041,6 +1346,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                           apple: { ...prev.apple, hasUIScene: e.target.checked },
                         }))
                       }
+                      className="accent-[var(--lc-accent)]"
                     />
                     UIScene Lifecycle
                   </label>
@@ -1054,6 +1360,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                           apple: { ...prev.apple, hasPrivacyManifest: e.target.checked },
                         }))
                       }
+                      className="accent-[var(--lc-accent)]"
                     />
                     PrivacyInfo.xcprivacy
                   </label>
@@ -1071,6 +1378,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                           },
                         }))
                       }
+                      className="accent-[var(--lc-accent)]"
                     />
                     ATT + Tracking Aligned
                   </label>
@@ -1091,6 +1399,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                           },
                         }))
                       }
+                      className="accent-[var(--lc-accent)]"
                     />
                     16KB Page Size
                   </label>
@@ -1107,6 +1416,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                           },
                         }))
                       }
+                      className="accent-[var(--lc-accent)]"
                     />
                     No extractNativeLibs=&quot;true&quot;
                   </label>
@@ -1124,6 +1434,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                           },
                         }))
                       }
+                      className="accent-[var(--lc-accent)]"
                     />
                     AD_ID &amp; Data Safety
                   </label>
@@ -1144,6 +1455,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                           },
                         }))
                       }
+                      className="accent-[var(--lc-accent)]"
                     />
                     {locale === 'zh' ? '鸿蒙专项 ICP 备案' : 'HarmonyOS ICP'}
                   </label>
@@ -1160,6 +1472,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                           },
                         }))
                       }
+                      className="accent-[var(--lc-accent)]"
                     />
                     {locale === 'zh' ? '软著名称一致' : 'Copyright Matched'}
                   </label>
@@ -1180,6 +1493,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                           },
                         }))
                       }
+                      className="accent-[var(--lc-accent)]"
                     />
                     {locale === 'zh' ? '隐私弹窗与零提前初始化' : 'Privacy & Zero Pre-Consent SDK'}
                   </label>
@@ -1205,6 +1519,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
         }
         target={target}
         targetLabel={targetMeta.label}
+        targetWidth={targetMeta.width}
+        targetHeight={targetMeta.height}
         currentImageUrl={currentTargetImage}
         activeTemplate={activeTemplate}
         activeSlotBlueprint={activeSlotBlueprint}
@@ -1216,134 +1532,137 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             applyStudioChatPatch(prev, target, newImageUrl, copyPatch)
           )
         }
+        batchProgress={batchProgress}
+        onBatchRemakeAll={() => void handleBatchRemakeAll()}
         chatContent={
           <>
             {/* Conversation Thread */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3.5 min-h-[260px]">
-          {messages.map((m) => (
-            <div
-              key={m.id}
-              className={`flex flex-col ${
-                m.role === 'user' ? 'items-end' : 'items-start'
-              }`}
-            >
-              <div
-                className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
-                  m.role === 'user'
-                    ? 'bg-[#0B0F19] text-white'
-                    : 'bg-slate-100 text-[#0B0F19]'
-                }`}
-              >
-                {m.targetLabel && m.role === 'user' && (
-                  <div className="text-[10px] text-slate-300 font-mono mb-1">
-                    {m.targetLabel}
-                  </div>
-                )}
-                <p>{m.text}</p>
+              {messages.map((m) => (
+                <div
+                  key={m.id}
+                  className={`flex flex-col ${
+                    m.role === 'user' ? 'items-end' : 'items-start'
+                  }`}
+                >
+                  <div
+                    className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                      m.role === 'user'
+                        ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                        : 'bg-[var(--lc-light-surface-subtle)] border border-[var(--lc-light-border)] text-[var(--lc-light-text)]'
+                    }`}
+                  >
+                    {m.targetLabel && m.role === 'user' && (
+                      <div className="text-[10px] text-[var(--lc-dark-text-muted)] font-mono mb-1">
+                        {m.targetLabel}
+                      </div>
+                    )}
+                    <p>{m.text}</p>
 
-                {m.newImageUrl && (
-                  <div className="mt-2.5 space-y-2">
-                    <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-900 max-h-44">
-                      <SafeImage
-                        src={m.newImageUrl}
-                        alt="Generated visual preview"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                    {m.previousImageUrl && (
-                      <button
-                        type="button"
-                        onClick={() => handleRevertImage(m)}
-                        className="text-[11px] font-medium text-slate-600 hover:text-[#0B0F19] inline-flex items-center gap-1"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        {strings.chatUndo}
-                      </button>
+                    {m.newImageUrl && (
+                      <div className="mt-2.5 space-y-2">
+                        <div className="rounded-xl overflow-hidden border border-[var(--lc-light-border)] bg-[var(--lc-dark-bg)] max-h-44">
+                          <SafeImage
+                            src={m.newImageUrl}
+                            alt="Generated visual preview"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        {m.previousImageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => handleRevertImage(m)}
+                            className="text-[11px] font-medium text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)] inline-flex items-center gap-1"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            {strings.chatUndo}
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
+                </div>
+              ))}
+
+              {chatBusy && (
+                <div className="relative overflow-hidden flex items-center gap-2 text-xs text-[var(--lc-light-text)] bg-[var(--lc-light-surface-subtle)] border border-[var(--lc-light-border-strong)] rounded-xl px-3 py-2.5">
+                  <div className="pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent)]/10 to-transparent animate-scan-sweep" />
+                  <Loader2 className="relative w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="relative">{strings.chatGenerating}</span>
+                </div>
+              )}
+
+              {chatError && (
+                <div
+                  role="alert"
+                  className="text-xs text-[var(--lc-light-text)] bg-[var(--lc-light-surface-subtle)] border border-[var(--lc-light-border-strong)] rounded-xl px-3 py-2"
+                >
+                  {chatError}
+                </div>
+              )}
+
+              <div ref={chatEndRef} />
+            </div>
+
+            {/* One-Click Commercial Prompts + Chat Input */}
+            <div className="p-3.5 border-t border-[var(--lc-light-border)] bg-[var(--lc-light-bg)] space-y-2.5">
+              <div className="flex flex-wrap gap-1.5">
+                {activeSlotBlueprint && (
+                  <button
+                    type="button"
+                    disabled={chatBusy}
+                    onClick={() =>
+                      void sendChatMessage(
+                        locale === 'zh'
+                          ? `严格复刻「${activeTemplate?.realListing?.trackName || activeTemplate?.name}」第 ${activeSlotBlueprint.slot} 张（${activeSlotBlueprint.role.zh}）：构图要求「${activeSlotBlueprint.compositionGuide?.zh || activeSlotBlueprint.whatItShows.zh}」，复刻步骤「${activeSlotBlueprint.replicationSteps?.zh || ''}」。请结合参考实图风格，将当前画面升级为商业级商店海报。`
+                          : `Replicate ${activeTemplate?.realListing?.trackName || activeTemplate?.nameEn || activeTemplate?.name} Slot ${activeSlotBlueprint.slot} (${activeSlotBlueprint.role.en}): layout (${activeSlotBlueprint.compositionGuide?.en || activeSlotBlueprint.whatItShows.en}), steps (${activeSlotBlueprint.replicationSteps?.en || ''}). ${activeSlotBlueprint.promptHint || ''}`
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-[var(--lc-light-surface-subtle)] hover:border-[var(--lc-accent)] border border-[var(--lc-light-border-strong)] text-[11px] font-semibold text-[var(--lc-light-text)] transition-colors disabled:opacity-50"
+                  >
+                    {locale === 'zh'
+                      ? `按第 ${activeSlotBlueprint.slot} 张构图一键复刻`
+                      : `Replicate Slot ${activeSlotBlueprint.slot}`}
+                  </button>
                 )}
+                {strings.quickPrompts.slice(0, 3).map((qp) => (
+                  <button
+                    key={qp.label}
+                    type="button"
+                    disabled={chatBusy}
+                    onClick={() => void sendChatMessage(qp.prompt)}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] hover:border-[var(--lc-light-border-strong)] border border-[var(--lc-light-border)] text-[11px] font-medium text-[var(--lc-light-text)] transition-colors disabled:opacity-50"
+                  >
+                    {qp.label}
+                  </button>
+                ))}
               </div>
-            </div>
-          ))}
 
-          {chatBusy && (
-            <div className="flex items-center gap-2 text-xs text-[#2563EB] bg-blue-50/80 border border-blue-100 rounded-xl px-3 py-2.5">
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span>{strings.chatGenerating}</span>
-            </div>
-          )}
-
-          {chatError && (
-            <div
-              role="alert"
-              className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2"
-            >
-              {chatError}
-            </div>
-          )}
-
-          <div ref={chatEndRef} />
-        </div>
-
-        {/* One-Click Commercial Prompts + Chat Input */}
-        <div className="p-3.5 border-t border-slate-100 bg-slate-50/60 space-y-2.5">
-          <div className="flex flex-wrap gap-1.5">
-            {activeSlotBlueprint && (
-              <button
-                type="button"
-                disabled={chatBusy}
-                onClick={() =>
-                  void sendChatMessage(
-                    locale === 'zh'
-                      ? `严格复刻「${activeTemplate?.realListing?.trackName || activeTemplate?.name}」第 ${activeSlotBlueprint.slot} 张（${activeSlotBlueprint.role.zh}）：构图要求「${activeSlotBlueprint.compositionGuide?.zh || activeSlotBlueprint.whatItShows.zh}」，复刻步骤「${activeSlotBlueprint.replicationSteps?.zh || ''}」。请结合参考实图风格，将当前画面升级为商业级商店海报。`
-                      : `Replicate ${activeTemplate?.realListing?.trackName || activeTemplate?.nameEn || activeTemplate?.name} Slot ${activeSlotBlueprint.slot} (${activeSlotBlueprint.role.en}): layout (${activeSlotBlueprint.compositionGuide?.en || activeSlotBlueprint.whatItShows.en}), steps (${activeSlotBlueprint.replicationSteps?.en || ''}). ${activeSlotBlueprint.promptHint || ''}`
-                  )
-                }
-                className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-semibold text-[#2563EB] transition-colors disabled:opacity-50"
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void sendChatMessage(chatInput);
+                }}
+                className="flex items-center gap-2"
               >
-                {locale === 'zh'
-                  ? `按第 ${activeSlotBlueprint.slot} 张构图一键复刻`
-                  : `Replicate Slot ${activeSlotBlueprint.slot}`}
-              </button>
-            )}
-            {strings.quickPrompts.slice(0, 3).map((qp) => (
-              <button
-                key={qp.label}
-                type="button"
-                disabled={chatBusy}
-                onClick={() => void sendChatMessage(qp.prompt)}
-                className="px-2.5 py-1 rounded-lg bg-white hover:bg-blue-50 hover:text-[#2563EB] hover:border-blue-200 border border-slate-200 text-[11px] font-medium text-slate-700 transition-colors disabled:opacity-50"
-              >
-                {qp.label}
-              </button>
-            ))}
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void sendChatMessage(chatInput);
-            }}
-            className="flex items-center gap-2"
-          >
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              disabled={chatBusy}
-              placeholder={strings.chatPlaceholder}
-              className="flex-1 h-10 px-3 text-xs bg-white border border-slate-200 rounded-xl text-[#0B0F19] placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB]"
-            />
-            <button
-              type="submit"
-              disabled={chatBusy || !chatInput.trim()}
-              aria-label={strings.chatSend}
-              className="h-10 w-10 rounded-xl bg-[#2563EB] hover:bg-blue-700 disabled:opacity-50 text-white inline-flex items-center justify-center shrink-0 transition-colors"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
-        </div>
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  disabled={chatBusy}
+                  placeholder={strings.chatPlaceholder}
+                  className="flex-1 h-10 px-3 text-xs bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] rounded-xl text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:outline-none focus:border-[var(--lc-accent)]"
+                />
+                <button
+                  type="submit"
+                  disabled={chatBusy || !chatInput.trim()}
+                  aria-label={strings.chatSend}
+                  className="h-10 w-10 rounded-xl bg-[var(--lc-accent)] hover:opacity-90 disabled:opacity-50 text-[var(--lc-accent-contrast)] inline-flex items-center justify-center shrink-0 transition-opacity"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+            </div>
           </>
         }
       />

@@ -24,12 +24,13 @@ interface LandingPageProps {
   authLoading: boolean;
   authError: string;
   locale: Locale;
-  activePlan: PlanId;
+  activePlan: PlanId | null;
   templates?: StoreTemplate[];
   pricingStrings: StudioStrings['pricing'];
   onToggleLocale: () => void;
   onGoogleSignIn: () => void;
   onEnterStudio: (templateId?: string) => void;
+  onBrowseTemplates?: () => void;
   onSelectPlan: (planId: PlanId) => void;
   onDismissError: () => void;
 }
@@ -37,7 +38,171 @@ interface LandingPageProps {
 const INDIE_CONTACT_EMAIL = 'rwecho@live.com';
 const INDIE_GITHUB_URL = 'https://github.com/monster-echo/LaunchCraft';
 const HERO_BEFORE_IMG = SCREWOUT_REAL_ASSETS.slot1;
-const HERO_AFTER_IMG = '/src/assets/images/screwout/slot_01_remake.jpg';
+const HERO_AFTER_IMG = SCREWOUT_REAL_ASSETS.slot1Remake;
+
+const MARQUEE_FALLBACK_IMGS = [
+  SCREWOUT_REAL_ASSETS.slot1Remake,
+  SCREWOUT_REAL_ASSETS.slot1,
+  SCREWOUT_REAL_ASSETS.slot2,
+  SCREWOUT_REAL_ASSETS.slot3,
+  SCREWOUT_REAL_ASSETS.slot4,
+  SCREWOUT_REAL_ASSETS.slot5,
+];
+
+const CATEGORY_EN_MAP: Record<string, string> = {
+  '休闲益智游戏': 'Puzzle Games',
+  '社交棋盘游戏': 'Board Games',
+  '动作竞技游戏': 'Action Games',
+  '策略生存 SLG': 'Strategy SLG',
+  '休闲跑酷游戏': 'Arcade Runner',
+  '学习与习惯养成': 'Education & Habit',
+  '效率与 AI 工具': 'Productivity & AI',
+  '金融与运动健康': 'Finance & Fitness',
+  '视频与创作工具': 'Photo & Video',
+  '健康与生活方式': 'Health & Lifestyle',
+};
+
+function formatTemplateCategory(tpl: StoreTemplate, locale: Locale): string {
+  if (locale === 'zh') return tpl.category;
+  if (tpl.realListing?.primaryGenre && !/[\u4e00-\u9fff]/.test(tpl.realListing.primaryGenre)) {
+    return tpl.realListing.primaryGenre;
+  }
+  const mapped = CATEGORY_EN_MAP[tpl.category];
+  if (mapped) return mapped;
+  if (/[\u4e00-\u9fff]/.test(tpl.category)) {
+    return tpl.sector === 'game' ? 'Games' : 'Apps';
+  }
+  return tpl.category;
+}
+
+interface HeroCompareStageProps {
+  beforeTag: string;
+  afterTag: string;
+  dragHint: string;
+}
+
+const HeroCompareStage: React.FC<HeroCompareStageProps> = React.memo(
+  ({ beforeTag, afterTag, dragHint }) => {
+    const stageRef = useRef<HTMLDivElement | null>(null);
+    const draggingRef = useRef(false);
+
+    useEffect(() => {
+      const el = stageRef.current;
+      if (!el) return;
+      el.style.setProperty('--split-pos', '52%');
+
+      const mediaQuery =
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia('(prefers-reduced-motion: reduce)')
+          : null;
+      if (mediaQuery?.matches) return;
+
+      let raf = 0;
+      const start = performance.now();
+      const tick = (now: number) => {
+        if (!draggingRef.current && stageRef.current) {
+          const elapsed = (now - start) / 1000;
+          const next = 50 + Math.sin(elapsed * 0.75) * 22;
+          stageRef.current.style.setProperty('--split-pos', `${next.toFixed(2)}%`);
+        }
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+      return () => cancelAnimationFrame(raf);
+    }, []);
+
+    const updateSplitFromPointer = (clientX: number) => {
+      const el = stageRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0) return;
+      const pct = Math.max(8, Math.min(92, ((clientX - rect.left) / rect.width) * 100));
+      el.style.setProperty('--split-pos', `${pct.toFixed(2)}%`);
+    };
+
+    return (
+      <div className="relative w-full max-w-[420px]">
+        <div
+          ref={stageRef}
+          style={{ '--split-pos': '52%' } as React.CSSProperties}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            draggingRef.current = true;
+            updateSplitFromPointer(e.clientX);
+          }}
+          onPointerMove={(e) => {
+            if (!draggingRef.current) return;
+            updateSplitFromPointer(e.clientX);
+          }}
+          onPointerUp={() => {
+            draggingRef.current = false;
+          }}
+          onPointerCancel={() => {
+            draggingRef.current = false;
+          }}
+          className="relative mx-auto w-[270px] sm:w-[296px] max-w-full aspect-[9/16] rounded-[24px] overflow-hidden border border-[var(--lc-dark-border-strong)] bg-[var(--lc-dark-surface)] select-none cursor-ew-resize touch-none"
+        >
+          <SafeImage
+            src={HERO_AFTER_IMG}
+            alt="LaunchCraft Banana 3 Commercial Remake"
+            className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          />
+
+          <div
+            className="absolute inset-0 overflow-hidden pointer-events-none"
+            style={{ clipPath: 'inset(0 calc(100% - var(--split-pos, 52%)) 0 0)' }}
+          >
+            <SafeImage
+              src={HERO_BEFORE_IMG}
+              alt="Original Raw App Screenshot"
+              className="w-full h-full object-cover"
+            />
+          </div>
+
+          {/* Crisp 1px Monochrome Divider */}
+          <div
+            className="absolute inset-y-0 w-px bg-[var(--lc-accent-on-dark)] pointer-events-none"
+            style={{ left: 'var(--split-pos, 52%)' }}
+          >
+            <div className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-[var(--lc-accent-on-dark)] text-[var(--lc-dark-bg)] shadow-lg flex items-center justify-center">
+              <MoveHorizontal className="w-4 h-4" />
+            </div>
+          </div>
+
+          <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-[var(--lc-dark-bg)]/80 backdrop-blur-sm border border-[var(--lc-dark-border)] text-[10px] font-mono text-[var(--lc-dark-text)] pointer-events-none">
+            {beforeTag}
+          </span>
+          <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-[var(--lc-accent-on-dark)] text-[var(--lc-dark-bg)] text-[10px] font-mono font-bold pointer-events-none">
+            {afterTag}
+          </span>
+          <span className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[var(--lc-dark-bg)]/80 backdrop-blur-sm border border-[var(--lc-dark-border)] text-[10px] text-[var(--lc-dark-text)] whitespace-nowrap pointer-events-none">
+            {dragHint}
+          </span>
+        </div>
+
+        {/* Minimal Monochrome Floating Spec Pills */}
+        <div className="hidden sm:block animate-float-slow absolute -left-8 top-16 px-3.5 py-2.5 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)]">
+          <div className="text-[11px] font-semibold text-[var(--lc-dark-text)]">
+            Nano Banana 3
+          </div>
+          <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)]">
+            9:16 · 3:4 · 16:9
+          </div>
+        </div>
+
+        <div className="hidden sm:block animate-float-delayed absolute -right-6 bottom-16 px-3.5 py-2.5 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)]">
+          <div className="text-[11px] font-semibold text-[var(--lc-dark-text)]">
+            11 MCP Tools
+          </div>
+          <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)]">
+            $1.00 Welcome Credit
+          </div>
+        </div>
+      </div>
+    );
+  }
+);
+HeroCompareStage.displayName = 'HeroCompareStage';
 
 const GoogleGIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
@@ -59,34 +224,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onToggleLocale,
   onGoogleSignIn,
   onEnterStudio,
+  onBrowseTemplates,
   onSelectPlan,
   onDismissError,
 }) => {
-  const [splitPos, setSplitPos] = useState(52);
-  const [userDragging, setUserDragging] = useState(false);
   const [copiedEmail, setCopiedEmail] = useState(false);
-  const compareRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (userDragging) return;
-    let raf = 0;
-    const start = performance.now();
-    const tick = (now: number) => {
-      const elapsed = (now - start) / 1000;
-      const next = 50 + Math.sin(elapsed * 0.75) * 22;
-      setSplitPos(next);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [userDragging]);
-
-  const updateSplitFromPointer = (clientX: number) => {
-    const rect = compareRef.current?.getBoundingClientRect();
-    if (!rect || rect.width === 0) return;
-    const pct = Math.max(8, Math.min(92, ((clientX - rect.left) / rect.width) * 100));
-    setSplitPos(pct);
-  };
 
   const handleCopyEmail = async () => {
     try {
@@ -111,7 +253,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           googleCta: 'Google 登录 · 赠 $1.00',
           signingIn: '正在连接...',
           tryDemo: '浏览演示',
-          eyebrow: '253+ 真实上架模板 · Gemini 诊断 · Banana 3 · Web MCP',
+          eyebrow: '253+ 真实模板 · Banana 3 · MCP',
           heroLine1: '把你的截图，做成',
           heroAccent: '畅销榜级海报',
           heroSub: '对标真实爆款构图，一键生成三端合规宣传图与上架文案。',
@@ -159,7 +301,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           googleCta: 'Sign in · $1.00 Credit',
           signingIn: 'Connecting...',
           tryDemo: 'Explore Demo',
-          eyebrow: '253+ Live Store Templates · Gemini Audit · Banana 3 · Web MCP',
+          eyebrow: '253+ Templates · Banana 3',
           heroLine1: 'Turn raw screenshots into',
           heroAccent: 'store-ready craft',
           heroSub:
@@ -193,7 +335,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             },
           ],
           ctaTitle: 'Give your next release a quiet, unmistakable edge',
-          ctaSub: '$1.00 free AI credit on sign-up · 253 templates & 27-rule audits free',
+          ctaSub: '$1.00 free AI credit on sign-up · 253 templates & 46-rule audits free',
           footerMaker:
             'Independent maker service — focused solely on store visuals, copy, and live MCP.',
           contactLabel: 'Email',
@@ -282,9 +424,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
             {/* Left 6 Cols: Calm Editorial Typography */}
-            <div className="lg:col-span-6 space-y-7 animate-fade-up">
-              <div className="inline-flex items-center px-3.5 py-1.5 rounded-full bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] text-[11px] font-mono text-[var(--lc-dark-text-muted)]">
-                {copy.eyebrow}
+            <div className="lg:col-span-6 min-w-0 space-y-7 animate-fade-up">
+              <div className="inline-flex items-center max-w-full px-3.5 py-1.5 rounded-full bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] text-[11px] font-mono text-[var(--lc-dark-text-muted)]">
+                <span className="truncate">{copy.eyebrow}</span>
               </div>
 
               <h1 className="text-4xl sm:text-5xl lg:text-[58px] font-bold tracking-[-0.035em] leading-[1.06] text-balance font-display">
@@ -332,81 +474,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
 
             {/* Right 6 Cols: Clean Interactive Before/After Stage */}
-            <div className="lg:col-span-6 flex justify-center lg:justify-end">
-              <div className="relative w-full max-w-[420px]">
-                <div
-                  ref={compareRef}
-                  onPointerDown={(e) => {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    setUserDragging(true);
-                    updateSplitFromPointer(e.clientX);
-                  }}
-                  onPointerMove={(e) => {
-                    if (e.buttons !== 1 && !userDragging) return;
-                    if (userDragging) updateSplitFromPointer(e.clientX);
-                  }}
-                  onPointerUp={() => setUserDragging(false)}
-                  onMouseEnter={() => setUserDragging(true)}
-                  onMouseLeave={() => setUserDragging(false)}
-                  className="relative mx-auto w-[270px] sm:w-[296px] aspect-[9/16] rounded-[24px] overflow-hidden border border-[var(--lc-dark-border-strong)] bg-[var(--lc-dark-surface)] select-none cursor-ew-resize touch-none"
-                >
-                  <SafeImage
-                    src={HERO_AFTER_IMG}
-                    alt="LaunchCraft Banana 3 Commercial Remake"
-                    className="absolute inset-0 w-full h-full object-cover pointer-events-none"
-                  />
-
-                  <div
-                    className="absolute inset-0 overflow-hidden pointer-events-none"
-                    style={{ clipPath: `inset(0 ${100 - splitPos}% 0 0)` }}
-                  >
-                    <SafeImage
-                      src={HERO_BEFORE_IMG}
-                      alt="Original Raw App Screenshot"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-
-                  {/* Crisp 1px Monochrome Divider */}
-                  <div
-                    className="absolute inset-y-0 w-px bg-[var(--lc-accent-on-dark)] pointer-events-none"
-                    style={{ left: `${splitPos}%` }}
-                  >
-                    <div className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-[var(--lc-accent-on-dark)] text-[var(--lc-dark-bg)] shadow-lg flex items-center justify-center">
-                      <MoveHorizontal className="w-4 h-4" />
-                    </div>
-                  </div>
-
-                  <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-[var(--lc-dark-bg)]/80 backdrop-blur-sm border border-[var(--lc-dark-border)] text-[10px] font-mono text-[var(--lc-dark-text)] pointer-events-none">
-                    {copy.beforeTag}
-                  </span>
-                  <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-[var(--lc-accent-on-dark)] text-[var(--lc-dark-bg)] text-[10px] font-mono font-bold pointer-events-none">
-                    {copy.afterTag}
-                  </span>
-                  <span className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[var(--lc-dark-bg)]/80 backdrop-blur-sm border border-[var(--lc-dark-border)] text-[10px] text-[var(--lc-dark-text)] whitespace-nowrap pointer-events-none">
-                    {copy.dragHint}
-                  </span>
-                </div>
-
-                {/* Minimal Monochrome Floating Spec Pills */}
-                <div className="hidden sm:block animate-float-slow absolute -left-8 top-16 px-3.5 py-2.5 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)]">
-                  <div className="text-[11px] font-semibold text-[var(--lc-dark-text)]">
-                    Nano Banana 3
-                  </div>
-                  <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)]">
-                    9:16 · 3:4 · 16:9
-                  </div>
-                </div>
-
-                <div className="hidden sm:block animate-float-delayed absolute -right-6 bottom-16 px-3.5 py-2.5 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)]">
-                  <div className="text-[11px] font-semibold text-[var(--lc-dark-text)]">
-                    11 MCP Tools
-                  </div>
-                  <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)]">
-                    $1.00 Welcome Credit
-                  </div>
-                </div>
-              </div>
+            <div className="lg:col-span-6 min-w-0 flex justify-center lg:justify-end">
+              <HeroCompareStage
+                beforeTag={copy.beforeTag}
+                afterTag={copy.afterTag}
+                dragHint={copy.dragHint}
+              />
             </div>
           </div>
         </div>
@@ -431,7 +504,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => onEnterStudio()}
+            onClick={() => (onBrowseTemplates ? onBrowseTemplates() : onEnterStudio())}
             className="text-xs font-medium text-[var(--lc-dark-text-muted)] hover:text-[var(--lc-dark-text)] inline-flex items-center gap-1.5 transition-colors"
           >
             <span>{copy.marqueeCta}</span>
@@ -443,10 +516,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="animate-marquee gap-4 px-4">
             {marqueeItems.map((tpl, idx) => {
               const realShots = tpl.realListing?.screenshots || [];
-              const previewImg = realShots[0] || tpl.previewUrl;
+              const safePreview =
+                tpl.previewUrl && !tpl.previewUrl.startsWith('/src/assets/images/')
+                  ? tpl.previewUrl
+                  : MARQUEE_FALLBACK_IMGS[idx % MARQUEE_FALLBACK_IMGS.length];
+              const previewImg = realShots[0] || safePreview;
               const appTitle =
                 tpl.realListing?.trackName ||
                 (locale === 'en' && tpl.nameEn ? tpl.nameEn : tpl.name);
+              const categoryLabel = formatTemplateCategory(tpl, locale);
               return (
                 <button
                   key={`${tpl.id}_${idx}`}
@@ -477,7 +555,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           </div>
                           <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)] truncate">
                             {tpl.realListing?.rating ? `★ ${tpl.realListing.rating} · ` : ''}
-                            {tpl.category}
+                            {categoryLabel}
                           </div>
                         </div>
                       </div>
@@ -545,29 +623,35 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                     {idx === 1 && (
                       <div className="relative w-full max-w-[200px] space-y-2">
-                        {['Gameplay 80%', 'VFX & Motion', 'Brand Ribbon'].map((layer, lIdx) => (
+                        {[
+                          { label: 'Gameplay 80%', shift: 'group-hover:-translate-x-1.5 group-hover:-translate-y-0.5' },
+                          { label: 'VFX & Motion', shift: 'translate-x-1.5 group-hover:translate-x-3' },
+                          { label: 'Brand Ribbon', shift: 'translate-x-3 group-hover:translate-x-5 group-hover:translate-y-0.5' },
+                        ].map((layer) => (
                           <div
-                            key={layer}
-                            className="h-8 px-3 rounded-xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] flex items-center justify-between text-[11px] font-mono text-[var(--lc-dark-text)] transition-transform duration-500"
-                            style={{ transform: `translateX(${lIdx * 5}px)` }}
+                            key={layer.label}
+                            className={`h-8 px-3 rounded-xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] group-hover:border-[var(--lc-dark-border-strong)] flex items-center justify-between text-[11px] font-mono text-[var(--lc-dark-text)] transition-all duration-500 ${layer.shift}`}
                           >
-                            <span>{layer}</span>
-                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--lc-dark-text)]" />
+                            <span>{layer.label}</span>
+                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--lc-dark-text)] opacity-60 group-hover:opacity-100 transition-opacity duration-300" />
                           </div>
                         ))}
                       </div>
                     )}
 
                     {idx === 2 && (
-                      <div className="w-full max-w-[220px] rounded-xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] p-3 font-mono text-[10px] text-[var(--lc-dark-text)] space-y-1.5">
+                      <div className="w-full max-w-[220px] rounded-xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] group-hover:border-[var(--lc-dark-border-strong)] p-3 font-mono text-[10px] text-[var(--lc-dark-text)] space-y-1.5 transition-all duration-500 group-hover:-translate-y-1">
                         <div className="flex items-center justify-between">
                           <span>POST /api/mcp</span>
-                          <span className="text-[var(--lc-dark-text-muted)]">200 OK</span>
+                          <span className="inline-flex items-center gap-1.5 text-[var(--lc-dark-text-muted)] group-hover:text-[var(--lc-dark-text)] transition-colors duration-300">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--lc-dark-text)] opacity-60 group-hover:opacity-100 transition-opacity" />
+                            <span>200 OK</span>
+                          </span>
                         </div>
                         <div className="text-[var(--lc-dark-text-muted)] truncate">
                           Bearer lc_live_••••
                         </div>
-                        <div className="pt-1 text-[var(--lc-dark-text)]">
+                        <div className="pt-1 text-[var(--lc-dark-text)] transition-transform duration-300 group-hover:translate-x-1">
                           → remake_store_visual
                         </div>
                       </div>

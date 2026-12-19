@@ -3,6 +3,7 @@ build/
 dist/
 coverage/
 generated_assets/
+generated_assets/*.jpg
 mcp_keys.json
 .DS_Store
 *.log

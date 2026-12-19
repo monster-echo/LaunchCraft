@@ -5,13 +5,14 @@ export { STUDIO_ASSETS };
 export const CURATED_TEMPLATES = REAL_BENCHMARK_TEMPLATES;
 
 export const SCREWOUT_REAL_ASSETS = {
-  icon: '/src/assets/images/screwout/icon.png',
-  featureGraphic: '/src/assets/images/screwout/feature_graphic.png',
-  slot1: '/src/assets/images/screwout/slot_01.png',
-  slot2: '/src/assets/images/screwout/slot_02.png',
-  slot3: '/src/assets/images/screwout/slot_03.png',
-  slot4: '/src/assets/images/screwout/slot_04.png',
-  slot5: '/src/assets/images/screwout/slot_05.png',
+  icon: '/demo/screwout/icon.png',
+  featureGraphic: '/demo/screwout/feature_graphic.png',
+  slot1: '/demo/screwout/slot_01.png',
+  slot1Remake: '/demo/screwout/slot_01_remake.jpg',
+  slot2: '/demo/screwout/slot_02.png',
+  slot3: '/demo/screwout/slot_03.png',
+  slot4: '/demo/screwout/slot_04.png',
+  slot5: '/demo/screwout/slot_05.png',
 };
 
 export function createDemoScrewOutProject(ownerId = 'guest'): ListingProject {
@@ -335,11 +336,11 @@ export function createDemoFocusCraftProject(ownerId = 'guest'): ListingProject {
       description:
         '告别臃肿的待办清单，用 FocusCraft 重新找回心流。我们为创作者、程序员与深度学习者打造极简视觉与智能复盘体验。\n\n• 专注计时环：支持自定义番茄周期、白噪音与锁屏实时活动；\n• 智能复盘卡：自动梳理每日高频专注时段，生成清晰周报图表；\n• 隐私优先：无广告追踪，所有数据端侧加密。',
       category: 'Productivity',
-      iconUrl: STUDIO_ASSETS.editorialAi,
+      iconUrl: SCREWOUT_REAL_ASSETS.icon,
       screenshots: base.apple.screenshots.map((s, idx) => ({
         ...s,
         headline: ['极简专注 一键入流', '智能复盘 洞察效率', '精密数据 清晰可见', '灵活周期 适配日程', '纯净无扰 隐私优先'][idx] || s.headline,
-        imageUrl: idx % 2 === 0 ? STUDIO_ASSETS.editorialAi : STUDIO_ASSETS.darkPro,
+        imageUrl: [SCREWOUT_REAL_ASSETS.slot1Remake, SCREWOUT_REAL_ASSETS.slot2, SCREWOUT_REAL_ASSETS.slot3, SCREWOUT_REAL_ASSETS.slot4, SCREWOUT_REAL_ASSETS.slot5][idx] || SCREWOUT_REAL_ASSETS.slot1Remake,
       })),
     },
     googlePlay: {
@@ -347,11 +348,11 @@ export function createDemoFocusCraftProject(ownerId = 'guest'): ListingProject {
       title: 'FocusCraft: Deep Work',
       shortDescription: 'Minimalist focus ring, daily rhythm analytics, and zero-distraction sessions.',
       category: 'Productivity',
-      iconUrl: STUDIO_ASSETS.editorialAi,
+      iconUrl: SCREWOUT_REAL_ASSETS.icon,
       screenshots: base.googlePlay.screenshots.map((s, idx) => ({
         ...s,
         headline: ['Enter Flow Instantly', 'Visual Focus Analytics', 'Adaptive Deep Sessions', 'Private By Design'][idx] || s.headline,
-        imageUrl: idx % 2 === 0 ? STUDIO_ASSETS.editorialAi : STUDIO_ASSETS.darkPro,
+        imageUrl: [SCREWOUT_REAL_ASSETS.slot1Remake, SCREWOUT_REAL_ASSETS.slot2, SCREWOUT_REAL_ASSETS.slot3, SCREWOUT_REAL_ASSETS.slot4][idx] || SCREWOUT_REAL_ASSETS.slot1Remake,
       })),
     },
     harmonyOs: {
@@ -361,11 +362,11 @@ export function createDemoFocusCraftProject(ownerId = 'guest'): ListingProject {
       fullDescription:
         '静心专注钟是一款面向职场人士、学生与自由创作者打造的极简效率与时间管理工具。通过清晰的环形专注计时器与每日专注趋势统计，帮助你隔离外界干扰、持续保持高效心流。\n\n核心功能：\n1. 极简专注计时：支持自定义工作与休息时长，配合轻柔白噪音与阶段提醒；\n2. 清晰效率复盘：以直观图表记录每日专注时长与任务完成分布；\n3. 严格隐私合规：坚持最小必要权限原则，同意隐私政策前不启动任何第三方组件，保障个人日程安全。',
       bundleName: 'studio.launchcraft.focuscraft.hm',
-      iconUrl: STUDIO_ASSETS.editorialAi,
+      iconUrl: SCREWOUT_REAL_ASSETS.icon,
       screenshots: base.harmonyOs.screenshots.map((s, idx) => ({
         ...s,
         headline: ['极简计时 快速专注', '效率复盘 一目了然', '纯净体验 专注当下'][idx] || s.headline,
-        imageUrl: idx % 2 === 0 ? STUDIO_ASSETS.editorialAi : STUDIO_ASSETS.darkPro,
+        imageUrl: [SCREWOUT_REAL_ASSETS.slot1Remake, SCREWOUT_REAL_ASSETS.slot2, SCREWOUT_REAL_ASSETS.slot3][idx] || SCREWOUT_REAL_ASSETS.slot1Remake,
       })),
     },
   };

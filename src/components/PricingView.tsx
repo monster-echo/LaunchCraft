@@ -11,7 +11,7 @@ import {
 } from '../utils/studioHelpers';
 
 interface PricingViewProps {
-  activePlan: PlanId;
+  activePlan: PlanId | null;
   locale: Locale;
   strings: StudioStrings['pricing'];
   onSelectPlan: (planId: PlanId) => void;
@@ -81,7 +81,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
         {PRICING_TIERS.map((tier) => {
           const price = computeTierPrice(tier, cycle);
           const savings = computeAnnualSavings(tier);
-          const isCurrent = activePlan === tier.id;
+          const isCurrent = activePlan !== null && activePlan === tier.id;
           const highlighted = Boolean(tier.highlighted);
 
           return (

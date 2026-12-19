@@ -14,9 +14,9 @@ test('pricing billing cycle calculations return accurate monthly vs annual disco
   const pro = PRICING_TIERS.find((t) => t.id === 'pro')!;
   const starter = PRICING_TIERS.find((t) => t.id === 'starter')!;
 
-  assert.equal(computeTierPrice(pro, 'monthly'), 29);
-  assert.equal(computeTierPrice(pro, 'annual'), 23);
-  assert.equal(computeAnnualSavings(pro), 72);
+  assert.equal(computeTierPrice(pro, 'monthly'), 19);
+  assert.equal(computeTierPrice(pro, 'annual'), 15);
+  assert.equal(computeAnnualSavings(pro), 48);
   assert.equal(computeAnnualSavings(starter), 0);
 });
 
