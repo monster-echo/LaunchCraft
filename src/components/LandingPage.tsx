@@ -778,6 +778,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
 
           <div className="max-w-[1200px] mx-auto px-5 sm:px-8 pb-8 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[var(--lc-dark-text-muted)]">
+            <div className="flex flex-wrap items-center gap-4">
+              <a href="/templates" className="hover:text-[var(--lc-dark-text)] transition-colors">
+                253+ Teardowns
+              </a>
+              <a href="/audit" className="hover:text-[var(--lc-dark-text)] transition-colors">
+                Free 46-Rule Audit
+              </a>
+              <a href="/vs/appscreens" className="hover:text-[var(--lc-dark-text)] transition-colors">
+                vs. AppScreens
+              </a>
+            </div>
             <span>© 2026 LaunchCraft · Independent Maker</span>
             <div className="flex items-center gap-5">
               <a href="#craft" className="hover:text-[var(--lc-dark-text)] transition-colors">

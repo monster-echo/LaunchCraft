@@ -48,6 +48,15 @@ import {
   publishToGooglePlay,
 } from './src/utils/storePublisher';
 import {
+  buildTemplateSlugMap,
+  renderPublicAuditHtml,
+  renderRobotsTxt,
+  renderSitemapXml,
+  renderTemplateTeardownHtml,
+  renderTemplatesIndexHtml,
+  renderVsAppScreensHtml,
+} from './src/utils/seoRenderer';
+import {
   clampTranslationBundle,
   resolveLocaleSpec,
 } from './src/utils/localizationBatch';
@@ -3814,6 +3823,98 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       return;
     }
     await handleMcpJsonRpc(req, res, mcpRegistry.get(pkgId)!, false);
+  });
+
+  // Phase 4: Programmatic SSR SEO Routes (253+ Real App Teardowns, /audit, /vs/appscreens, sitemap.xml, robots.txt)
+  const getRequestBaseUrl = (req: express.Request): string => {
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
+    const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || `localhost:${PORT}`;
+    return `${proto}://${host}`;
+  };
+
+  const getAllSeoSlugMap = () => {
+    const seen = new Set<string>();
+    const combined: StoreTemplate[] = [];
+    for (const tpl of [...CURATED_TEMPLATES, ...LIVE_CATALOG_TEMPLATES]) {
+      if (seen.has(tpl.id)) continue;
+      seen.add(tpl.id);
+      combined.push(tpl);
+    }
+    return buildTemplateSlugMap(combined);
+  };
+
+  app.get('/robots.txt', (req, res) => {
+    res.type('text/plain').send(renderRobotsTxt(getRequestBaseUrl(req)));
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    res.type('application/xml').send(renderSitemapXml(getAllSeoSlugMap(), getRequestBaseUrl(req)));
+  });
+
+  app.get('/templates', (req, res) => {
+    res.type('text/html').send(renderTemplatesIndexHtml(getAllSeoSlugMap(), getRequestBaseUrl(req)));
+  });
+
+  app.get('/templates/:slug', (req, res) => {
+    const slugMap = getAllSeoSlugMap();
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const tpl = slugMap.get(slug);
+    if (!tpl) {
+      res.status(404).type('text/html').send(renderTemplatesIndexHtml(slugMap, getRequestBaseUrl(req)));
+      return;
+    }
+    const related = Array.from(slugMap.entries())
+      .filter(([s, t]) => s !== slug && t.sector === tpl.sector)
+      .slice(0, 6)
+      .map(([s, t]) => ({ slug: s, tpl: t }));
+    res.type('text/html').send(renderTemplateTeardownHtml(slug, tpl, related, getRequestBaseUrl(req)));
+  });
+
+  app.get('/vs/appscreens', (req, res) => {
+    res.type('text/html').send(renderVsAppScreensHtml(getRequestBaseUrl(req)));
+  });
+
+  app.get('/audit', (req, res) => {
+    res.type('text/html').send(renderPublicAuditHtml(getRequestBaseUrl(req)));
+  });
+
+  app.post('/api/public/audit', (req, res) => {
+    const base = createDemoScrewOutProject('public-audit');
+    const body = (req.body || {}) as Record<string, string>;
+    const title = String(body.title || base.apple.title).trim();
+    const subtitle = String(body.subtitle || base.apple.subtitle).trim();
+    const keywords = String(body.keywords || base.apple.keywords).trim();
+    const marketingUrl = String(body.marketingUrl || base.contact.marketingUrl).trim();
+    const shortDescription = String(body.shortDescription || base.googlePlay.shortDescription).trim();
+
+    const synthetic: ListingProject = {
+      ...base,
+      name: title,
+      contact: {
+        ...base.contact,
+        marketingUrl,
+        appAdsTxtVerified: isRootDomainHttpsUrl(marketingUrl).valid,
+      },
+      apple: {
+        ...base.apple,
+        title,
+        subtitle,
+        keywords,
+      },
+      googlePlay: {
+        ...base.googlePlay,
+        title,
+        shortDescription,
+      },
+    };
+    const summary = validateListingProject(synthetic);
+    res.json({
+      verdict: summary.failCount > 0 ? 'NO-GO' : summary.warnCount > 0 ? 'GO_WITH_WARNINGS' : 'GO',
+      passCount: summary.passCount,
+      warnCount: summary.warnCount,
+      failCount: summary.failCount,
+      issues: summary.items.filter((i) => i.severity !== 'PASS'),
+    });
   });
 
   // Mount Vite middleware in dev, or serve dist in production
