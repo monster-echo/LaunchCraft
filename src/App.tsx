@@ -1122,6 +1122,8 @@ function StudioApp() {
           platform={platform}
           locale={locale}
           strings={t.studio}
+          ownerId={user?.uid}
+          onCreditsUpdated={(balanceUsd) => setCreditBalanceUsd(balanceUsd)}
           onUpdateProject={handleUpdateProject}
           onOpenTemplates={() => setOpenSheet('templates')}
         />

@@ -15,6 +15,21 @@ export const CREDIT_COSTS_CENTS = {
   free_tool: 0,
 } as const;
 
+export function getRemakeVisualCostCents(imageSize?: string): number {
+  switch ((imageSize || '').trim().toUpperCase()) {
+    case '1K':
+      return CREDIT_COSTS_CENTS.remake_visual_1k;
+    case '2K':
+      return CREDIT_COSTS_CENTS.remake_visual_2k;
+    case '4K':
+      return CREDIT_COSTS_CENTS.remake_visual_4k;
+    case '8K':
+      return CREDIT_COSTS_CENTS.remake_visual_8k;
+    default:
+      return CREDIT_COSTS_CENTS.remake_visual;
+  }
+}
+
 export interface CreditTransaction {
   action: string;
   costCents: number;

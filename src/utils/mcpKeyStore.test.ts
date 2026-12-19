@@ -9,6 +9,7 @@ import {
   WELCOME_CREDIT_CENTS,
   extractBearerOrHeaderKey,
   formatUsdFromCents,
+  getRemakeVisualCostCents,
   maskMcpKey,
 } from './mcpKeyStore';
 
@@ -66,4 +67,61 @@ test('extractBearerOrHeaderKey parses Bearer, X-LaunchCraft-Key, and masks clean
   assert.equal(extractBearerOrHeaderKey({}, 'lc_live_query'), 'lc_live_query');
   assert.equal(extractBearerOrHeaderKey({}), null);
   assert.equal(maskMcpKey('lc_live_1234567890abcdef1234'), 'lc_live_1234••••1234');
+});
+
+test('getRemakeVisualCostCents and CREDIT_COSTS_CENTS return exact Phase 2 tiered pricing', () => {
+  assert.equal(CREDIT_COSTS_CENTS.compare_diagnose, 2);
+  assert.equal(CREDIT_COSTS_CENTS.remake_visual, 8);
+  assert.equal(CREDIT_COSTS_CENTS.remake_visual_1k, 6);
+  assert.equal(CREDIT_COSTS_CENTS.remake_visual_2k, 9);
+  assert.equal(CREDIT_COSTS_CENTS.remake_visual_4k, 18);
+  assert.equal(CREDIT_COSTS_CENTS.remake_visual_8k, 45);
+  assert.equal(CREDIT_COSTS_CENTS.layer_decompose, 12);
+  assert.equal(CREDIT_COSTS_CENTS.free_tool, 0);
+
+  const cases: Array<[string | undefined, number]> = [
+    ['1K', 6],
+    ['2K', 9],
+    ['4K', 18],
+    ['8K', 45],
+    [undefined, 8],
+    ['', 8],
+    ['2k', 9],
+    ['unknown', 8],
+  ];
+
+  for (const [tier, expectedCents] of cases) {
+    assert.equal(
+      getRemakeVisualCostCents(tier),
+      expectedCents,
+      `Expected ${String(tier)} -> ${expectedCents} cents`
+    );
+  }
+});
+
+test('McpKeyStore enforces tiered 4K/8K and layer_decompose credit deductions accurately', () => {
+  const tmpFile = path.join(os.tmpdir(), `lc-keys-tiered-${Date.now()}.json`);
+  try {
+    const store = new McpKeyStore(tmpFile);
+    const rec = store.issueOrGet('uid_tiered_1', 'tier@example.com', 'Tier');
+    assert.equal(rec.balanceCents, 100);
+
+    // 8K render ($0.45) + 4K render ($0.18) + layer_decompose ($0.12) + 2K ($0.09) + 1K ($0.06) = 90 cents
+    assert.equal(store.chargeCredits(rec, 'remake_8k', getRemakeVisualCostCents('8K')).balanceCents, 55);
+    assert.equal(store.chargeCredits(rec, 'remake_4k', getRemakeVisualCostCents('4K')).balanceCents, 37);
+    assert.equal(store.chargeCredits(rec, 'decompose', CREDIT_COSTS_CENTS.layer_decompose).balanceCents, 25);
+    assert.equal(store.chargeCredits(rec, 'remake_2k', getRemakeVisualCostCents('2K')).balanceCents, 16);
+    assert.equal(store.chargeCredits(rec, 'remake_1k', getRemakeVisualCostCents('1K')).balanceCents, 10);
+
+    // Remaining 10 cents is insufficient for layer_decompose (12 cents) or 4K (18 cents)
+    assert.equal(store.hasSufficientCredits(rec, CREDIT_COSTS_CENTS.layer_decompose), false);
+    assert.equal(store.chargeCredits(rec, 'decompose_fail', CREDIT_COSTS_CENTS.layer_decompose).ok, false);
+    assert.equal(rec.balanceCents, 10);
+
+    // Free tools never deduct credits
+    assert.equal(store.hasSufficientCredits(rec, CREDIT_COSTS_CENTS.free_tool), true);
+    assert.equal(store.chargeCredits(rec, 'translate_batch', CREDIT_COSTS_CENTS.free_tool).balanceCents, 10);
+  } finally {
+    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+  }
 });

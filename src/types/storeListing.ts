@@ -4,6 +4,121 @@ export type VisualTrack = 'game_popout' | 'app_editorial';
 export type ValidationSeverity = 'PASS' | 'WARN' | 'FAIL';
 export type ValidationCategory = 'metadata' | 'assets' | 'compliance';
 
+export type ImageResolutionTier = '1K' | '2K' | '4K' | '8K';
+
+export type DecomposedLayerRole =
+  | 'background'
+  | 'subject'
+  | 'ui'
+  | 'typography'
+  | 'vfx'
+  | 'other';
+
+export interface DecomposedLayer {
+  id: string;
+  index: number; // 0 = opaque background plate, 1..N = transparent RGBA foregrounds
+  role: DecomposedLayerRole;
+  label: string;
+  imageUrl: string; // '/generated/...' PNG URL
+  mimeType: 'image/png';
+  hasAlpha: boolean;
+  visible: boolean;
+  offsetXPercent?: number; // -50..50 deterministic client transform
+  offsetYPercent?: number; // -50..50 deterministic client transform
+  scale?: number; // 0.25..2.5, default 1
+}
+
+export interface DetectedVisualElement {
+  id: string;
+  label: string;
+  layerKind: VisualLayerKind;
+  box: NormalizedRegionBox; // 0..100 percentages { x, y, w, h }
+  confidence?: number;
+}
+
+export interface MoveBoxInstruction {
+  fromBox: NormalizedRegionBox; // 0..100 percentages
+  toBox: NormalizedRegionBox; // 0..100 percentages
+  elementLabel?: string;
+}
+
+export interface BrandIngredientsKit {
+  enabled: boolean;
+  appIconUrl: string;
+  heroStyleRefUrl: string;
+  extraRefUrls: string[]; // up to 3 additional captures/props (total <= 14 refs per NB3 call)
+  brandPalette: string[]; // up to 5 hex colors locked across slots & reframes
+  styleDirective?: string;
+}
+
+export type DeviceBezelKind = 'none' | 'iphone_16_pro' | 'ipad_13' | 'android_modern';
+export type OverlayPosition = 'top' | 'bottom' | 'center';
+export type OverlayFontFamily = 'display' | 'serif_accent' | 'mono';
+
+export interface SlotOverlayConfig {
+  enabled: boolean;
+  position: OverlayPosition;
+  fontFamily: OverlayFontFamily;
+  fontWeight: 600 | 700 | 800 | 900;
+  headlineSizeScale: number; // 0.75..1.5, default 1
+  textAlign: 'left' | 'center';
+  textColor: string; // hex e.g. '#FFFFFF' or '#141413'
+  scrimOpacity: number; // 0..0.95
+  deviceBezel: DeviceBezelKind;
+}
+
+export interface LocalizedSlotCopy {
+  slotIndex: number;
+  headline: string;
+  subline: string;
+}
+
+export interface LocaleTranslationBundle {
+  locale: string; // e.g. 'ja', 'ko', 'de-DE', 'pt-BR', 'zh-Hant'
+  dir: 'ltr' | 'rtl';
+  slots: LocalizedSlotCopy[];
+  appTitle?: string;
+  appSubtitle?: string; // Apple subtitle / Play shortDescription / Harmony briefIntro
+  appDescription?: string;
+  translatedAtIso: string;
+}
+
+export interface StoreLocaleSpec {
+  code: string; // Canonical App Store / Play code e.g. 'en-US', 'ja', 'pt-BR'
+  label: string;
+  nativeLabel: string;
+  dir: 'ltr' | 'rtl';
+  appleCode: string;
+  playCode: string;
+  topOverseas?: boolean;
+}
+
+export type DerivedSizeId = 'iphone_6_9' | 'iphone_6_5' | 'ipad_13' | 'android_phone';
+
+export interface DerivedSizePreset {
+  id: DerivedSizeId;
+  label: string;
+  width: number;
+  height: number;
+  aspectRatio: '9:16' | '3:4';
+  platformHint: PlatformId;
+  defaultBezel: DeviceBezelKind;
+}
+
+export interface StudioCanvasCreditProps {
+  ownerId?: string;
+  onCreditsUpdated?: (balanceUsd: string) => void;
+}
+
+export interface WorkbenchPhase2Props extends StudioCanvasCreditProps {
+  brandIngredients?: BrandIngredientsKit;
+  onUpdateBrandIngredients?: (kit: BrandIngredientsKit) => void;
+  decomposedLayers?: DecomposedLayer[];
+  onUpdateDecomposedLayers?: (layers: DecomposedLayer[]) => void;
+  imageSize?: ImageResolutionTier;
+  onChangeImageSize?: (size: ImageResolutionTier) => void;
+}
+
 export interface ScreenshotSlot {
   id: string;
   slotIndex: number; // 1..5
@@ -17,6 +132,8 @@ export interface ScreenshotSlot {
   hasCompetitorFrame: boolean;
   hasBakedStoreChrome: boolean;
   deviceCoveragePercent: number;
+  overlay?: SlotOverlayConfig;
+  decomposedLayers?: DecomposedLayer[];
 }
 
 export interface ContactInfo {
@@ -128,6 +245,8 @@ export interface ListingProject {
   apple: AppleListingConfig;
   googlePlay: GooglePlayListingConfig;
   harmonyOs: HarmonyOsListingConfig;
+  brandIngredients?: BrandIngredientsKit;
+  translations?: Record<string, LocaleTranslationBundle>;
   updatedAtIso: string;
 }
 

@@ -71,22 +71,28 @@ export const SlotWireframeMini: React.FC<{
   label: string;
 }> = ({ framing, backdropCss, accentHex, slotNum, label }) => {
   const isLightBackdrop = backdropCss.includes('#F8FAFC') || backdropCss.includes('#FFFFFF');
-  const titleBarColor = isLightBackdrop ? 'bg-[var(--lc-light-text)]/80' : 'bg-white/90';
-  const subBarColor = isLightBackdrop ? 'bg-[var(--lc-light-text-muted)]/60' : 'bg-white/40';
+  const titleBarColor = isLightBackdrop
+    ? 'bg-[var(--lc-light-text)]/80'
+    : 'bg-[var(--lc-dark-text)]/90';
+  const subBarColor = isLightBackdrop
+    ? 'bg-[var(--lc-light-text-muted)]/60'
+    : 'bg-[var(--lc-dark-text)]/40';
   const cardBg = isLightBackdrop
     ? 'bg-[var(--lc-light-surface)] border-[var(--lc-light-border-strong)] shadow-sm'
-    : 'bg-white/15 border-white/25 backdrop-blur-xs';
+    : 'bg-[var(--lc-dark-text)]/15 border-[var(--lc-dark-border-strong)] backdrop-blur-xs';
 
   return (
     <div
-      className="relative rounded-xl overflow-hidden aspect-[9/16] p-2 flex flex-col justify-between border border-black/10"
+      className="relative rounded-xl overflow-hidden aspect-[9/16] p-2 flex flex-col justify-between border border-[var(--lc-light-border)]"
       style={{ background: backdropCss }}
     >
       <div className="space-y-1 pt-0.5">
         <div className="flex items-center justify-between">
           <span
             className={`text-[9px] font-mono font-bold ${
-              isLightBackdrop ? 'text-[var(--lc-light-text-muted)]' : 'text-white/75'
+              isLightBackdrop
+                ? 'text-[var(--lc-light-text-muted)]'
+                : 'text-[var(--lc-dark-text)]/75'
             }`}
           >
             0{slotNum}
@@ -101,7 +107,7 @@ export const SlotWireframeMini: React.FC<{
           <>
             <div className={`w-[86%] h-[88%] rounded-lg border ${cardBg} -rotate-3`} />
             <div
-              className="absolute -right-1 top-1/4 w-5 h-5 rounded-full shadow-md border border-white/60"
+              className="absolute -right-1 top-1/4 w-5 h-5 rounded-full shadow-md border border-[var(--lc-dark-text)]/60"
               style={{ backgroundColor: accentHex }}
             />
           </>
@@ -114,7 +120,10 @@ export const SlotWireframeMini: React.FC<{
                   key={i}
                   className="rounded-[3px]"
                   style={{
-                    backgroundColor: i % 2 === 0 ? accentHex : 'rgba(255,255,255,0.28)',
+                    backgroundColor:
+                      i % 2 === 0
+                        ? accentHex
+                        : 'color-mix(in srgb, var(--lc-dark-text) 28%, transparent)',
                     opacity: 0.85,
                   }}
                 />
@@ -158,7 +167,7 @@ export const SlotWireframeMini: React.FC<{
 
       <div
         className={`mt-1.5 text-[9px] font-semibold truncate ${
-          isLightBackdrop ? 'text-[var(--lc-light-text)]' : 'text-white/90'
+          isLightBackdrop ? 'text-[var(--lc-light-text)]' : 'text-[var(--lc-dark-text)]/90'
         }`}
       >
         {label}
@@ -865,7 +874,7 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
                         className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold ${
                           isActiveSlot
                             ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
-                            : 'bg-black/75 text-white'
+                            : 'bg-[var(--lc-dark-bg)]/75 text-[var(--lc-dark-text)]'
                         }`}
                       >
                         0{num}

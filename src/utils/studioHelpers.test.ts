@@ -6,7 +6,9 @@ import {
   applyTemplateBlueprintToProject,
   computeAnnualSavings,
   computeTierPrice,
+  createDefaultBrandIngredients,
   getTargetImageUrl,
+  resolveBrandPaletteForProject,
 } from './studioHelpers';
 import { CURATED_TEMPLATES, createDemoScrewOutProject } from '../data/presets';
 
@@ -99,4 +101,85 @@ test('synced live catalog provides 200+ real published templates with 5-slot gui
   assert.ok(games.length >= 100, `Expected >= 100 game templates, got ${games.length}`);
   assert.equal(built[0].slotBlueprints?.length, 5);
   assert.ok(built[0].realListing?.screenshots.length && built[0].realListing.screenshots.length >= 2);
+});
+
+test('resolveBrandPaletteForProject prioritizes project kit, caps to 5, and falls back to template or default palette', () => {
+  const baseProject = createDemoScrewOutProject('u1');
+  const templatePalette = ['#111111', '#222222', '#333333', '#444444', '#555555', '#666666'];
+
+  // 1. No kit & no template -> default 3-color palette
+  assert.deepEqual(resolveBrandPaletteForProject(baseProject), ['#141413', '#F5F4F1', '#D97757']);
+
+  // 2. Active template palette -> capped at 5
+  assert.deepEqual(
+    resolveBrandPaletteForProject(baseProject, { palette: templatePalette }),
+    ['#111111', '#222222', '#333333', '#444444', '#555555']
+  );
+
+  // 3. Explicit project.brandIngredients.brandPalette overrides template palette and caps at 5
+  const withKit = {
+    ...baseProject,
+    brandIngredients: {
+      enabled: true,
+      appIconUrl: 'https://example.com/icon.png',
+      heroStyleRefUrl: 'https://example.com/hero.png',
+      extraRefUrls: [],
+      brandPalette: ['#AA0000', '#BB0000', '', '#CC0000', '#DD0000', '#EE0000', '#FF0000'],
+    },
+  };
+  assert.deepEqual(
+    resolveBrandPaletteForProject(withKit, { palette: templatePalette }),
+    ['#AA0000', '#BB0000', '#CC0000', '#DD0000', '#EE0000']
+  );
+});
+
+test('createDefaultBrandIngredients derives defaults from project/template and preserves existing overrides', () => {
+  const baseProject = createDemoScrewOutProject('u1');
+  const withRaw = {
+    ...baseProject,
+    uploadedRawScreenshots: ['https://example.com/raw_1.png'],
+  };
+  const derived = createDefaultBrandIngredients(withRaw, {
+    palette: ['#101010', '#D97757'],
+    typographyStyle: 'Bold Geometric Sans',
+    realListing: {
+      source: 'app_store',
+      storeId: '123',
+      country: 'us',
+      storeUrl: 'https://apps.apple.com/app/id123',
+      trackName: 'Demo',
+      developer: 'Dev',
+      primaryGenre: 'Games',
+      description: 'Desc',
+      iconUrl: 'https://example.com/tpl_icon.png',
+      screenshots: ['https://example.com/tpl_shot1.png'],
+      fetchedAtIso: '2026-01-01T00:00:00.000Z',
+    },
+  });
+
+  assert.equal(derived.enabled, false);
+  assert.equal(derived.appIconUrl, withRaw.apple.iconUrl);
+  assert.equal(derived.heroStyleRefUrl, 'https://example.com/raw_1.png');
+  assert.deepEqual(derived.extraRefUrls, []);
+  assert.deepEqual(derived.brandPalette, ['#101010', '#D97757']);
+  assert.equal(derived.styleDirective, 'Bold Geometric Sans');
+
+  // Existing kit values take precedence and extraRefUrls are capped at 3 non-empty URLs
+  const customized = createDefaultBrandIngredients({
+    ...withRaw,
+    brandIngredients: {
+      enabled: true,
+      appIconUrl: 'https://example.com/custom_icon.png',
+      heroStyleRefUrl: 'https://example.com/custom_hero.png',
+      extraRefUrls: ['https://a.png', '', 'https://b.png', 'https://c.png', 'https://d.png'],
+      brandPalette: ['#123456'],
+      styleDirective: 'Custom Matte Editorial',
+    },
+  });
+  assert.equal(customized.enabled, true);
+  assert.equal(customized.appIconUrl, 'https://example.com/custom_icon.png');
+  assert.equal(customized.heroStyleRefUrl, 'https://example.com/custom_hero.png');
+  assert.deepEqual(customized.extraRefUrls, ['https://a.png', 'https://b.png', 'https://c.png']);
+  assert.deepEqual(customized.brandPalette, ['#123456']);
+  assert.equal(customized.styleDirective, 'Custom Matte Editorial');
 });

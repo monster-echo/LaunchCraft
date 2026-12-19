@@ -393,7 +393,11 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
           {/* Subtle monochrome architectural scanline motion */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-white/[0.04] to-transparent animate-scan-sweep"
+            className="pointer-events-none absolute inset-x-0 top-0 h-28 animate-scan-sweep"
+            style={{
+              background:
+                'linear-gradient(to bottom, color-mix(in srgb, var(--lc-dark-text) 4%, transparent), transparent)',
+            }}
           />
 
           {/* Top Bar inside Stage: App Icon + Title + Interactive Arrow */}
@@ -428,13 +432,13 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
             {/* Apple 6.3" Dynamic Island Frame (Floating) */}
             <div className="col-span-5 animate-float-slow">
               <div className="relative rounded-[22px] overflow-hidden border border-[var(--lc-dark-border-strong)] bg-[var(--lc-dark-surface)] aspect-[9/16]">
-                <div className="absolute top-2 left-1/2 -translate-x-1/2 z-10 w-14 h-3.5 rounded-full bg-black/90" />
+                <div className="absolute top-2 left-1/2 -translate-x-1/2 z-10 w-14 h-3.5 rounded-full bg-[var(--lc-dark-bg)]/90" />
                 <SafeImage
                   src={appleHero}
                   alt="Apple 6.3 preview"
                   className="w-full h-full object-cover"
                 />
-                <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/85 via-black/35 to-transparent">
+                <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-[var(--lc-dark-bg)]/85 via-[var(--lc-dark-bg)]/35 to-transparent">
                   <div className="text-xs font-bold text-[var(--lc-dark-text)] leading-tight line-clamp-1">
                     {project.apple.screenshots[0]?.headline}
                   </div>
@@ -455,11 +459,11 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div className="w-9 h-9 rounded-full bg-black/60 border border-white/25 backdrop-blur-sm flex items-center justify-center text-[var(--lc-dark-text)] text-xs pl-0.5">
+                  <div className="w-9 h-9 rounded-full bg-[var(--lc-dark-bg)]/60 border border-[var(--lc-dark-border-strong)] backdrop-blur-sm flex items-center justify-center text-[var(--lc-dark-text)] text-xs pl-0.5">
                     ▶
                   </div>
                 </div>
-                <div className="absolute inset-x-0 bottom-0 px-3 py-1.5 bg-gradient-to-t from-black/80 to-transparent flex items-center justify-between">
+                <div className="absolute inset-x-0 bottom-0 px-3 py-1.5 bg-gradient-to-t from-[var(--lc-dark-bg)]/80 to-transparent flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-[var(--lc-dark-text)]">
                     Google Play
                   </span>
@@ -477,7 +481,7 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
                     alt="HarmonyOS AppGallery preview"
                     className="w-full h-full object-cover"
                   />
-                  <div className="absolute inset-x-0 bottom-0 px-2.5 py-1.5 bg-gradient-to-t from-black/85 to-transparent">
+                  <div className="absolute inset-x-0 bottom-0 px-2.5 py-1.5 bg-gradient-to-t from-[var(--lc-dark-bg)]/85 to-transparent">
                     <div className="text-[11px] font-semibold text-[var(--lc-dark-text)] truncate">
                       {project.harmonyOs.appName}
                     </div>

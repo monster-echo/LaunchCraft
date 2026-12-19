@@ -42,6 +42,34 @@ export interface StudioStrings {
     chatGenerating: string;
     chatUndo: string;
     quickPrompts: { label: string; prompt: string }[];
+    overlayToggle: string;
+    overlayEnabled: string;
+    overlayPosition: string;
+    overlayTop: string;
+    overlayCenter: string;
+    overlayBottom: string;
+    overlayWeight: string;
+    overlayScale: string;
+    overlayAlign: string;
+    overlayAlignLeft: string;
+    overlayAlignCenter: string;
+    overlayColor: string;
+    overlayBezel: string;
+    bezelNone: string;
+    bezelIphone: string;
+    bezelIpad: string;
+    bezelAndroid: string;
+    bezelIphoneComplianceWarn: string;
+    applyOverlayAll: string;
+    localizeMultiSize: string;
+    activeLocaleLabel: string;
+    sourceLocale: string;
+    top10Overseas: string;
+    translateAllSlots: string;
+    translatingSlots: string;
+    derivedSizesLabel: string;
+    exportBatchZip: string;
+    searchLocalesPlaceholder: string;
   };
   templates: {
     title: string;
@@ -146,6 +174,35 @@ export const DICTIONARY: Record<Locale, StudioStrings> = {
             'Rewrite the active slot headline and subline into a punchy 2-4 word high-conversion hook compliant with store guidelines.',
         },
       ],
+      overlayToggle: 'Overlay & Bezel',
+      overlayEnabled: 'Deterministic Type Overlay',
+      overlayPosition: 'Position',
+      overlayTop: 'Top',
+      overlayCenter: 'Center',
+      overlayBottom: 'Bottom',
+      overlayWeight: 'Weight',
+      overlayScale: 'Scale',
+      overlayAlign: 'Align',
+      overlayAlignLeft: 'Left',
+      overlayAlignCenter: 'Center',
+      overlayColor: 'Color',
+      overlayBezel: 'Device Bezel',
+      bezelNone: 'Frameless',
+      bezelIphone: 'iPhone',
+      bezelIpad: 'iPad',
+      bezelAndroid: 'Android',
+      bezelIphoneComplianceWarn:
+        'Compliance notice: iPhone bezel on Google Play or HarmonyOS risks store rejection.',
+      applyOverlayAll: 'Apply to 5 Slots',
+      localizeMultiSize: 'Localize & Multi-Size',
+      activeLocaleLabel: 'Preview Locale',
+      sourceLocale: 'Source',
+      top10Overseas: 'Top 10 Overseas',
+      translateAllSlots: 'Translate All 5 Slots (1 Call)',
+      translatingSlots: 'Translating 5 slots...',
+      derivedSizesLabel: 'Multi-Size Auto-Derivation',
+      exportBatchZip: 'Export Batch ZIP',
+      searchLocalesPlaceholder: 'Search 80+ store locales (e.g. ja, de-DE, ar-SA)...',
     },
     templates: {
       title: 'Top-App Visual Templates',
@@ -248,6 +305,35 @@ export const DICTIONARY: Record<Locale, StudioStrings> = {
             '帮我把当前槽位的大字标题和副标题改写得更有停滑钩子，严格符合三端字符与鸿蒙防违禁词规范。',
         },
       ],
+      overlayToggle: '文字与设备框',
+      overlayEnabled: '确定性文字叠加 ($0)',
+      overlayPosition: '位置',
+      overlayTop: '顶部',
+      overlayCenter: '居中',
+      overlayBottom: '底部',
+      overlayWeight: '字重',
+      overlayScale: '字号',
+      overlayAlign: '对齐',
+      overlayAlignLeft: '居左',
+      overlayAlignCenter: '居中',
+      overlayColor: '字色',
+      overlayBezel: '设备边框',
+      bezelNone: '无边框',
+      bezelIphone: 'iPhone',
+      bezelIpad: 'iPad',
+      bezelAndroid: 'Android',
+      bezelIphoneComplianceWarn:
+        '合规提示：在 Google Play 或鸿蒙商店使用 iPhone 边框可能触发拒审。',
+      applyOverlayAll: '应用到全部 5 槽位',
+      localizeMultiSize: '出海多语言与多尺寸',
+      activeLocaleLabel: '预览语言',
+      sourceLocale: '源语言',
+      top10Overseas: '出海 Top 10',
+      translateAllSlots: '一键翻译全部 5 槽位 (1 次调用)',
+      translatingSlots: '正在翻译全部槽位...',
+      derivedSizesLabel: '多尺寸自动派生',
+      exportBatchZip: '导出全量批次 ZIP',
+      searchLocalesPlaceholder: '搜索 80+ 商店语言（如 ja、de-DE、ar-SA）...',
     },
     templates: {
       title: '大厂标杆视觉模板库',

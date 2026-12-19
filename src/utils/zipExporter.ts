@@ -3,6 +3,36 @@ export interface ZipEntryInput {
   data: Uint8Array | Blob | string;
 }
 
+export function normalizeZipEntryPath(rawPath: string): string {
+  const segments = String(rawPath || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+  return segments.join('/');
+}
+
+/**
+ * Normalizes ZIP entry paths (stripping leading slashes, collapsing redundant
+ * separators, removing traversal segments) and deduplicates entries by path
+ * using last-entry-wins semantics so batch locale + Fastlane + multi-size
+ * archives never contain duplicate paths.
+ */
+export function dedupeAndNormalizeZipEntries(
+  entries: ZipEntryInput[]
+): ZipEntryInput[] {
+  const deduped = new Map<string, ZipEntryInput>();
+  for (const entry of entries) {
+    const normalizedName = normalizeZipEntryPath(entry.name);
+    if (!normalizedName) continue;
+    deduped.set(normalizedName, {
+      name: normalizedName,
+      data: entry.data,
+    });
+  }
+  return Array.from(deduped.values());
+}
+
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -36,12 +66,13 @@ async function toBytes(data: Uint8Array | Blob | string): Promise<Uint8Array> {
  * Supports UTF-8 filenames and binary/text entries.
  */
 export async function buildZipBlob(entries: ZipEntryInput[]): Promise<Blob> {
+  const normalizedEntries = dedupeAndNormalizeZipEntries(entries);
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;
 
-  for (const entry of entries) {
-    const nameBytes = textEncoder.encode(entry.name.replace(/^\/+/, ''));
+  for (const entry of normalizedEntries) {
+    const nameBytes = textEncoder.encode(entry.name);
     const dataBytes = await toBytes(entry.data);
     const checksum = crc32(dataBytes);
     const size = dataBytes.length;
@@ -97,8 +128,8 @@ export async function buildZipBlob(entries: ZipEntryInput[]): Promise<Blob> {
   ev.setUint32(0, 0x06054b50, true);
   ev.setUint16(4, 0, true);
   ev.setUint16(6, 0, true);
-  ev.setUint16(8, entries.length, true);
-  ev.setUint16(10, entries.length, true);
+  ev.setUint16(8, normalizedEntries.length, true);
+  ev.setUint16(10, normalizedEntries.length, true);
   ev.setUint32(12, centralSize, true);
   ev.setUint32(16, offset, true);
   ev.setUint16(20, 0, true);

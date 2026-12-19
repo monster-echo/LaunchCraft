@@ -30,15 +30,29 @@ import {
   WELCOME_CREDIT_CENTS,
   extractBearerOrHeaderKey,
   formatUsdFromCents,
+  getRemakeVisualCostCents,
   maskMcpKey,
   type McpKeyRecord,
 } from './src/utils/mcpKeyStore';
+import {
+  clampTranslationBundle,
+  resolveLocaleSpec,
+} from './src/utils/localizationBatch';
 import type {
+  BrandIngredientsKit,
+  DecomposedLayer,
+  DecomposedLayerRole,
+  DetectedVisualElement,
+  ImageResolutionTier,
   ListingProject,
+  LocaleTranslationBundle,
+  MoveBoxInstruction,
+  NormalizedRegionBox,
   PlatformId,
   RealStoreListingSnapshot,
   StoreRegion,
   StoreTemplate,
+  VisualLayerKind,
 } from './src/types/storeListing';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -58,7 +72,11 @@ function getAiClient(): GoogleGenAI {
   }
   return new GoogleGenAI({
     apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    httpOptions: {
+      apiVersion: 'v1beta',
+      timeout: 300_000,
+      headers: { 'User-Agent': 'aistudio-build' },
+    },
   });
 }
 
@@ -133,7 +151,7 @@ function extractBase64Parts(dataUrl: string): { mimeType: string; data: string }
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl.trim());
   if (!match) return null;
   const data = match[2].replace(/\s+/g, '');
-  if (data.length > 8_000_000) return null;
+  if (data.length > 20_000_000) return null;
   return { mimeType: match[1], data };
 }
 
@@ -492,8 +510,174 @@ async function resolveImageAnySource(url: string): Promise<{ mimeType: string; d
   return loadLocalOrDataImage(url) || (await fetchRemoteTrustedImageAsBase64(url));
 }
 
+type AiInputContent =
+  | { type: 'text'; text: string }
+  | {
+      type: 'image';
+      mime_type: string;
+      data: string;
+      annotations?: Array<{ type: 'image_metadata'; reference_type: 'base_image' | 'mask' }>;
+    };
+
+function parseRequestedImageSize(raw?: string): ImageResolutionTier | undefined {
+  const norm = String(raw || '').trim().toUpperCase();
+  if (norm === '1K' || norm === '2K' || norm === '4K' || norm === '8K') {
+    return norm;
+  }
+  return undefined;
+}
+
+function normalizeImageSizeTier(raw?: string): ImageResolutionTier {
+  return parseRequestedImageSize(raw) || '1K';
+}
+
+async function resolveBrandIngredientsInputs(
+  brandIngredients: BrandIngredientsKit | undefined,
+  existingImageCount: number
+): Promise<{ imageParts: AiInputContent[]; promptBlock: string }> {
+  if (!brandIngredients?.enabled) {
+    return { imageParts: [], promptBlock: '' };
+  }
+
+  const maxExtraImages = Math.max(0, 14 - existingImageCount);
+  const candidateUrls: string[] = [];
+  if (brandIngredients.appIconUrl) candidateUrls.push(brandIngredients.appIconUrl);
+  if (brandIngredients.heroStyleRefUrl) candidateUrls.push(brandIngredients.heroStyleRefUrl);
+  if (Array.isArray(brandIngredients.extraRefUrls)) {
+    for (const u of brandIngredients.extraRefUrls.slice(0, 3)) {
+      if (u) candidateUrls.push(u);
+    }
+  }
+
+  const uniqueUrls = Array.from(new Set(candidateUrls)).slice(0, maxExtraImages);
+  const resolved = await Promise.all(uniqueUrls.map((u) => resolveImageAnySource(u)));
+  const imageParts: AiInputContent[] = [];
+  for (const img of resolved) {
+    if (img) {
+      imageParts.push({
+        type: 'image',
+        mime_type: img.mimeType,
+        data: img.data,
+      });
+    }
+  }
+
+  const paletteList = Array.isArray(brandIngredients.brandPalette)
+    ? brandIngredients.brandPalette.filter(Boolean).slice(0, 5)
+    : [];
+  const lines: string[] = ['BRAND INGREDIENTS KIT (STRICT VISUAL COHESION):'];
+  if (paletteList.length > 0) {
+    lines.push(`- Locked Brand Palette (use consistently across backdrop, accents & lighting): ${paletteList.join(', ')}`);
+  }
+  if (brandIngredients.styleDirective?.trim()) {
+    lines.push(`- Brand Style Directive: ${brandIngredients.styleDirective.trim()}`);
+  }
+  if (imageParts.length > 0) {
+    lines.push(
+      `- Attached ${imageParts.length} brand reference image(s) (App Icon / Hero Style / Brand Props): preserve cohesive color harmony, material finish, lighting, and brand identity across every slot & reframe without pasting raw unedited frames.`
+    );
+  }
+
+  return {
+    imageParts,
+    promptBlock: `\n${lines.join('\n')}`,
+  };
+}
+
+function inferLayerRoleFromText(
+  text: string,
+  index: number,
+  mode: 'layers' | 'cutout'
+): DecomposedLayerRole {
+  if (mode === 'cutout') return 'subject';
+  if (index === 0) return 'background';
+  const lower = text.toLowerCase();
+  if (/text|headline|title|typography|font|caption|subtitle|copy/.test(lower)) {
+    return 'typography';
+  }
+  if (/banner|ribbon|badge|ui|card|button|hud|interface|screen|panel|overlay/.test(lower)) {
+    return 'ui';
+  }
+  if (/vfx|spark|glow|particle|effect|trail|prop|flare|burst/.test(lower)) {
+    return 'vfx';
+  }
+  if (/subject|character|hero|foreground|object|mascot|device/.test(lower)) {
+    return 'subject';
+  }
+  if (index === 1) return 'subject';
+  if (index === 2) return 'vfx';
+  if (index === 3) return 'ui';
+  if (index === 4) return 'typography';
+  return 'other';
+}
+
 const MCP_KEYS_FILE = path.resolve(DATA_DIR, 'mcp_keys.json');
 const mcpKeyStore = new McpKeyStore(MCP_KEYS_FILE);
+
+function resolveRestBillingRecord(req: express.Request, ownerId?: string): McpKeyRecord | null {
+  const rawKey = extractBearerOrHeaderKey(
+    {
+      authorization: req.get('authorization'),
+      'x-launchcraft-key': req.get('x-launchcraft-key'),
+      'x-api-key': req.get('x-api-key'),
+    },
+    typeof req.query.apiKey === 'string' ? req.query.apiKey : undefined
+  );
+  if (rawKey) {
+    const found = mcpKeyStore.verifyAndTouch(rawKey);
+    if (found) return found;
+  }
+  const safeOwner = safePackageId(String(ownerId || ''));
+  if (safeOwner) {
+    return mcpKeyStore.getActiveByOwner(safeOwner);
+  }
+  return null;
+}
+
+function checkRestCreditsOr402(
+  res: express.Response,
+  billingRecord: McpKeyRecord | null,
+  costCents: number,
+  action: string
+): boolean {
+  if (billingRecord && costCents > 0 && !mcpKeyStore.hasSufficientCredits(billingRecord, costCents)) {
+    res.status(402).json({
+      error: `Insufficient credits for ${action}: requires ${formatUsdFromCents(costCents)}, remaining balance ${formatUsdFromCents(billingRecord.balanceCents)}.`,
+      requiredCents: costCents,
+      balanceCents: billingRecord.balanceCents,
+    });
+    return false;
+  }
+  return true;
+}
+
+function buildMeteringResponseFields(
+  billingRecord: McpKeyRecord | null,
+  action: string,
+  costCents: number,
+  resolution?: ImageResolutionTier
+) {
+  const metering = {
+    action,
+    costCents,
+    costUsd: formatUsdFromCents(costCents),
+    ...(resolution ? { resolution } : {}),
+  };
+  if (!billingRecord) {
+    return { metering };
+  }
+  const charged = mcpKeyStore.chargeCredits(billingRecord, action, costCents);
+  return {
+    metering,
+    credits: {
+      costCents,
+      costUsd: formatUsdFromCents(costCents),
+      balanceCents: charged.balanceCents,
+      balanceUsd: formatUsdFromCents(charged.balanceCents),
+      ...(resolution ? { resolution } : {}),
+    },
+  };
+}
 
 // Load pre-synced 240+ real published top-chart app templates on boot (zero client bundle bloat)
 const CATALOG_SNAPSHOT_FILE = path.resolve(__dirname, 'src', 'data', 'liveCatalogSnapshots.json');
@@ -514,7 +698,7 @@ try {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '50mb' }));
 
   // 0. Health check
   app.get('/api/health', (_req, res) => {
@@ -1160,6 +1344,8 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
         palette = [],
         visualTrack = 'game_popout',
         sourceScreenshot = '',
+        imageSize,
+        ownerId,
       } = req.body as {
         targetSlot?: 'apple_screenshot' | 'google_feature_graphic' | 'app_icon' | 'harmony_screenshot' | 'apple_header';
         appName?: string;
@@ -1169,7 +1355,17 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
         palette?: string[];
         visualTrack?: string;
         sourceScreenshot?: string;
+        imageSize?: ImageResolutionTier;
+        ownerId?: string;
       };
+
+      const requestedImageSize = parseRequestedImageSize(imageSize);
+      const resolvedImageSize = normalizeImageSizeTier(imageSize);
+      const costCents = getRemakeVisualCostCents(requestedImageSize);
+      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      if (!checkRestCreditsOr402(res, billingRecord, costCents, 'generate_visual')) {
+        return;
+      }
 
       const aspectRatioMap: Record<string, '1:1' | '9:16' | '16:9' | '3:4'> = {
         app_icon: '1:1',
@@ -1218,8 +1414,9 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         input: inputPayload,
         response_format: {
           type: 'image',
+          mime_type: 'image/png',
           aspect_ratio: aspectRatio,
-          image_size: '1K',
+          image_size: resolvedImageSize,
         },
         store: false,
       });
@@ -1242,7 +1439,9 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         imageUrl: `/generated/${filename}`,
         mimeType,
         aspectRatio,
-        model: 'gemini-nano-banana-3',
+        imageSize: resolvedImageSize,
+        model: GEMINI_IMAGE_MODEL,
+        ...buildMeteringResponseFields(billingRecord, 'generate_visual', costCents, resolvedImageSize),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Nano Banana 3 生图失败';
@@ -1268,6 +1467,8 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         referenceTemplateImageUrl = '',
         palette = [],
         locale = 'en',
+        imageSize,
+        ownerId,
       } = req.body as {
         message?: string;
         history?: { role: 'user' | 'assistant'; text: string }[];
@@ -1283,6 +1484,8 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         referenceTemplateImageUrl?: string;
         palette?: string[];
         locale?: 'en' | 'zh';
+        imageSize?: ImageResolutionTier;
+        ownerId?: string;
       };
 
       const trimmedMsg = String(message || '').trim().slice(0, 1200);
@@ -1290,6 +1493,10 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         res.status(400).json({ error: locale === 'zh' ? '请输入修改指令' : 'Please enter an edit instruction.' });
         return;
       }
+
+      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const requestedImageSize = parseRequestedImageSize(imageSize);
+      const resolvedImageSize = normalizeImageSizeTier(imageSize);
 
       const sourceImg = await resolveImageAnySource(currentImageUrl);
       const templateRefImg = referenceTemplateImageUrl
@@ -1391,8 +1598,17 @@ Return strict JSON.`;
         copyPatch?: Record<string, string>;
       };
 
+      const needsImageModel = plan.action === 'edit_image' || plan.action === 'both';
+      const costCents = needsImageModel
+        ? getRemakeVisualCostCents(requestedImageSize)
+        : CREDIT_COSTS_CENTS.free_tool;
+
+      if (needsImageModel && !checkRestCreditsOr402(res, billingRecord, costCents, 'studio_chat_image')) {
+        return;
+      }
+
       let newImageUrl = '';
-      if (plan.action === 'edit_image' || plan.action === 'both') {
+      if (needsImageModel) {
         const aspectRatio: '1:1' | '16:9' | '9:16' =
           targetKind === 'icon'
             ? '1:1'
@@ -1434,8 +1650,9 @@ Return strict JSON.`;
           input: imgInputParts.length === 1 ? finalEditPrompt : imgInputParts,
           response_format: {
             type: 'image',
+            mime_type: 'image/png',
             aspect_ratio: aspectRatio,
-            image_size: '1K',
+            image_size: resolvedImageSize,
           },
           store: false,
         });
@@ -1471,6 +1688,12 @@ Return strict JSON.`;
         reply: plan.assistantReply,
         newImageUrl: newImageUrl || undefined,
         copyPatch: Object.keys(cleanedPatch).length > 0 ? cleanedPatch : undefined,
+        ...buildMeteringResponseFields(
+          billingRecord,
+          needsImageModel ? 'studio_chat_image' : 'studio_chat_copy',
+          costCents,
+          needsImageModel ? resolvedImageSize : undefined
+        ),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gemini visual chat failed';
@@ -1490,6 +1713,7 @@ Return strict JSON.`;
         slotIndex = 1,
         slotGuide = {},
         locale = 'zh',
+        ownerId,
       } = req.body as {
         userImageUrl?: string;
         referenceImageUrl?: string;
@@ -1504,6 +1728,7 @@ Return strict JSON.`;
           replicationSteps?: string;
         };
         locale?: 'en' | 'zh';
+        ownerId?: string;
       };
 
       const userImg = await resolveImageAnySource(userImageUrl);
@@ -1513,6 +1738,12 @@ Return strict JSON.`;
         res.status(400).json({
           error: locale === 'zh' ? '未能读取当前画布图片，请先上传或选择一张截图。' : 'Could not load current canvas image.',
         });
+        return;
+      }
+
+      const costCents = CREDIT_COSTS_CENTS.compare_diagnose;
+      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      if (!checkRestCreditsOr402(res, billingRecord, costCents, 'compare_diagnose')) {
         return;
       }
 
@@ -1612,20 +1843,22 @@ ${langInstruction}
         throw new Error('Gemini compare-diagnose returned empty output.');
       }
       const diagnosis = JSON.parse(rawJson);
-      res.json({ diagnosis });
+      res.json({
+        diagnosis,
+        ...buildMeteringResponseFields(billingRecord, 'compare_diagnose', costCents),
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '对比诊断失败';
       res.status(500).json({ error: msg });
     }
   });
 
-  // 3d. Nano Banana 3 Remake & Layered / Local-Region Precision Editing (一键重做 + 分层局部精修)
+  // 3d. Nano Banana 3 Remake & Layered / Local-Region Precision Editing (一键重做 + 分层局部精修 + Hard-Mask & Move + Brand Kit)
   app.post('/api/ai/remake-visual', async (req, res) => {
     try {
       const {
         mode = 'full_remake',
         userImageUrl = '',
-        referenceImageUrl = '',
         appName = 'App',
         platform = 'apple',
         targetKind = 'screenshot',
@@ -1637,6 +1870,11 @@ ${langInstruction}
         regionBox,
         headline = '',
         locale = 'zh',
+        imageSize,
+        maskDataUrl = '',
+        moveInstruction,
+        brandIngredients,
+        ownerId,
       } = req.body as {
         mode?: 'full_remake' | 'layer_edit';
         userImageUrl?: string;
@@ -1647,11 +1885,16 @@ ${langInstruction}
         aspectRatio?: '1:1' | '9:16' | '16:9' | '3:4';
         slotIndex?: number;
         remakePrompt?: string;
-        layerKind?: 'background' | 'gameplay' | 'vfx' | 'banner' | 'headline';
+        layerKind?: VisualLayerKind;
         layerInstruction?: string;
-        regionBox?: { x: number; y: number; w: number; h: number };
+        regionBox?: NormalizedRegionBox;
         headline?: string;
         locale?: 'en' | 'zh';
+        imageSize?: ImageResolutionTier;
+        maskDataUrl?: string;
+        moveInstruction?: MoveBoxInstruction;
+        brandIngredients?: BrandIngredientsKit;
+        ownerId?: string;
       };
 
       const userImg = await resolveImageAnySource(userImageUrl);
@@ -1660,6 +1903,14 @@ ${langInstruction}
         res.status(400).json({
           error: locale === 'zh' ? '未能读取当前槽位图片' : 'Could not load current slot image.',
         });
+        return;
+      }
+
+      const requestedImageSize = parseRequestedImageSize(imageSize);
+      const resolvedImageSize = normalizeImageSizeTier(imageSize);
+      const costCents = getRemakeVisualCostCents(requestedImageSize);
+      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      if (!checkRestCreditsOr402(res, billingRecord, costCents, 'remake_visual')) {
         return;
       }
 
@@ -1679,6 +1930,17 @@ ${langInstruction}
           : platform === 'harmonyos'
             ? 'Strictly NO Apple hardware frame, NO iPhone notch, NO cross-store logos, static opaque artwork.'
             : 'Commercial Apple App Store 6.3-inch aesthetic, full-bleed frameless layout, opaque artwork, zero fake 5-star badges.';
+
+      const rawMask = maskDataUrl ? extractBase64Parts(maskDataUrl) : null;
+      const validMask = rawMask && rawMask.mimeType === 'image/png' ? rawMask : null;
+
+      const movePromptBlock =
+        moveInstruction?.fromBox && moveInstruction?.toBox
+          ? `\nSPATIAL ELEMENT RELOCATION (fromBox -> toBox): Move "${moveInstruction.elementLabel || 'selected element'}" cleanly from [x=${Math.round(moveInstruction.fromBox.x)}%,y=${Math.round(moveInstruction.fromBox.y)}%,w=${Math.round(moveInstruction.fromBox.w)}%,h=${Math.round(moveInstruction.fromBox.h)}%] to [x=${Math.round(moveInstruction.toBox.x)}%,y=${Math.round(moveInstruction.toBox.y)}%,w=${Math.round(moveInstruction.toBox.w)}%,h=${Math.round(moveInstruction.toBox.h)}%]; seamlessly inpaint the vacated source region and preserve everything outside the masked regions.`
+          : '';
+
+      const baseImageCount = 1 + (validMask ? 1 : 0);
+      const brandResolution = await resolveBrandIngredientsInputs(brandIngredients, baseImageCount);
 
       let finalPrompt = '';
       if (mode === 'layer_edit') {
@@ -1702,26 +1964,49 @@ ${langInstruction}
 
         finalPrompt = `Surgical layered image edit for "${appName}" (${platform} store asset, Slot ${slotIndex}).
 Target Layer: ${layerKind}.
-${layerRules[layerKind] || layerRules.gameplay}${regionConstraint}
-User Edit Instruction: ${layerInstruction || remakePrompt || 'Enhance visual craft and clarity.'}
+${layerRules[layerKind] || layerRules.gameplay}${regionConstraint}${movePromptBlock}
+User Edit Instruction: ${layerInstruction || remakePrompt || 'Enhance visual craft and clarity.'}${brandResolution.promptBlock}
 ${platformGuard}`;
       } else {
         finalPrompt = `Transform the provided real screenshot of "${appName}" into a top-grossing commercial store poster with its OWN cohesive brand identity.
 ${remakePrompt || 'Remove outer phone frame, enlarge the core gameplay/UI subject to fill 80% of the canvas, add active mid-game motion and high-contrast commercial polish.'}
-${headline ? `Visual headline text: "${headline}".` : ''}
+${headline ? `Visual headline text: "${headline}".` : ''}${movePromptBlock}${brandResolution.promptBlock}
 CRITICAL ORIGINALITY RULE:
 - 100% preserve the authentic art style, materials, colors, UI chrome, and core gameplay assets of "${appName}" from the provided screenshot.
 - Adapt banner colors, ribbon styling, lighting, and decorative accents to harmonize naturally with "${appName}"'s OWN brand palette (do NOT copy any competitor's literal shapes, boards, characters, or mismatched colors).
 ${platformGuard}`;
       }
 
-      // Only pass the user's own screenshot to Banana 3 so it NEVER copies competitor pixels
-      const inputParts: Array<
-        { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
-      > = [
-        { type: 'image', mime_type: userImg.mimeType, data: userImg.data },
-        { type: 'text', text: finalPrompt },
+      // Pass user's base image (annotated when mask is active), optional lossless PNG mask, and optional Brand Kit references (<= 14 total)
+      const inputParts: AiInputContent[] = [
+        validMask
+          ? {
+              type: 'image',
+              mime_type: userImg.mimeType,
+              data: userImg.data,
+              annotations: [{ type: 'image_metadata', reference_type: 'base_image' }],
+            }
+          : {
+              type: 'image',
+              mime_type: userImg.mimeType,
+              data: userImg.data,
+            },
       ];
+
+      if (validMask) {
+        inputParts.push({
+          type: 'image',
+          mime_type: 'image/png',
+          data: validMask.data,
+          annotations: [{ type: 'image_metadata', reference_type: 'mask' }],
+        });
+      }
+
+      for (const brandImg of brandResolution.imageParts) {
+        inputParts.push(brandImg);
+      }
+
+      inputParts.push({ type: 'text', text: finalPrompt });
 
       const ai = getAiClient();
       const interaction = await ai.interactions.create({
@@ -1729,8 +2014,9 @@ ${platformGuard}`;
         input: inputParts,
         response_format: {
           type: 'image',
+          mime_type: 'image/png',
           aspect_ratio: aspectRatio,
-          image_size: '1K',
+          image_size: resolvedImageSize,
         },
         store: false,
       });
@@ -1753,10 +2039,551 @@ ${platformGuard}`;
         imageUrl: `/generated/${fname}`,
         mode,
         layerKind,
+        imageSize: resolvedImageSize,
         model: GEMINI_IMAGE_MODEL,
+        ...buildMeteringResponseFields(billingRecord, 'remake_visual', costCents, resolvedImageSize),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Nano Banana 3 重做失败';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // 3e. Nano Banana 3 Multi-Aspect AI Reframe / Outpaint (9:16 | 3:4 | 16:9 | 1:1)
+  app.post('/api/ai/reframe', async (req, res) => {
+    try {
+      const {
+        userImageUrl = '',
+        targetAspectRatio = '9:16',
+        imageSize,
+        appName = 'App',
+        platform = 'apple',
+        visualTrack = 'game_popout',
+        brandIngredients,
+        ownerId,
+        locale = 'en',
+      } = req.body as {
+        userImageUrl?: string;
+        targetAspectRatio?: '9:16' | '3:4' | '16:9' | '1:1';
+        imageSize?: ImageResolutionTier;
+        appName?: string;
+        platform?: PlatformId;
+        visualTrack?: string;
+        brandIngredients?: BrandIngredientsKit;
+        ownerId?: string;
+        locale?: 'en' | 'zh';
+      };
+
+      const validRatios = ['9:16', '3:4', '16:9', '1:1'] as const;
+      const aspectRatio = validRatios.includes(targetAspectRatio) ? targetAspectRatio : '9:16';
+
+      const userImg = await resolveImageAnySource(userImageUrl);
+      if (!userImg) {
+        res.status(400).json({
+          error: locale === 'zh' ? '未能读取当前图片，请先上传或生成画面。' : 'Could not load source image for reframing.',
+        });
+        return;
+      }
+
+      const requestedImageSize = parseRequestedImageSize(imageSize);
+      const resolvedImageSize = normalizeImageSizeTier(imageSize);
+      const costCents = getRemakeVisualCostCents(requestedImageSize);
+      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      if (!checkRestCreditsOr402(res, billingRecord, costCents, 'reframe')) {
+        return;
+      }
+
+      const brandResolution = await resolveBrandIngredientsInputs(brandIngredients, 1);
+
+      const platformGuard =
+        platform === 'google_play'
+          ? 'Strictly NO iPhone Dynamic Island, NO iOS Home Indicator, opaque commercial artwork.'
+          : platform === 'harmonyos'
+            ? 'Strictly NO Apple hardware frame, NO iPhone notch, NO cross-store logos, opaque artwork.'
+            : 'Apple App Store commercial aesthetic, frameless high-craft presentation, opaque artwork.';
+
+      const prompt = `Seamlessly reframe and outpaint this commercial store listing visual for "${appName}" (${visualTrack}, ${platform}) to target aspect ratio ${aspectRatio}.
+Rules:
+- Keep the core app UI / hero subject crisp, centered, and uncropped within the new ${aspectRatio} frame.
+- Intelligently extend the background environment, studio lighting, gradients, and depth to fill the ${aspectRatio} canvas cleanly without stretching or distorting UI controls.
+- Maintain clean upper headroom and high thumbnail legibility.${brandResolution.promptBlock}
+${platformGuard}`;
+
+      const inputParts: AiInputContent[] = [
+        { type: 'image', mime_type: userImg.mimeType, data: userImg.data },
+        ...brandResolution.imageParts,
+        { type: 'text', text: prompt },
+      ];
+
+      const ai = getAiClient();
+      const interaction = await ai.interactions.create({
+        model: GEMINI_IMAGE_MODEL,
+        input: inputParts,
+        response_format: {
+          type: 'image',
+          mime_type: 'image/png',
+          aspect_ratio: aspectRatio,
+          image_size: resolvedImageSize,
+        },
+        store: false,
+      });
+
+      const outImg = interaction.output_image;
+      if (!outImg?.data) {
+        throw new Error(`Nano Banana 3 reframe did not return an image (${interaction.status ?? 'unknown'}).`);
+      }
+
+      const fname = `nb3_reframe_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.png`;
+      const outPath = path.resolve(GENERATED_DIR, fname);
+      if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
+        throw new Error('Invalid output path');
+      }
+      fs.writeFileSync(outPath, Buffer.from(outImg.data, 'base64'));
+
+      res.json({
+        imageUrl: `/generated/${fname}`,
+        aspectRatio,
+        imageSize: resolvedImageSize,
+        model: GEMINI_IMAGE_MODEL,
+        ...buildMeteringResponseFields(billingRecord, 'reframe', costCents, resolvedImageSize),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI Reframe failed';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // 3f. Nano Banana 3 RGBA Layer Decomposition (3-6 full-canvas registered PNG layers or transparent cutout)
+  app.post('/api/ai/decompose-layers', async (req, res) => {
+    try {
+      const {
+        userImageUrl = '',
+        platform = 'apple',
+        aspectRatio: requestedAspectRatio = '9:16',
+        imageSize = '1K',
+        mode = 'layers',
+        ownerId,
+      } = req.body as {
+        userImageUrl?: string;
+        platform?: PlatformId;
+        aspectRatio?: '1:1' | '9:16' | '16:9' | '3:4';
+        imageSize?: '1K' | '2K' | '4K';
+        mode?: 'layers' | 'cutout';
+        ownerId?: string;
+      };
+
+      const userImg = await resolveImageAnySource(userImageUrl);
+      if (!userImg) {
+        res.status(400).json({ error: 'Could not load source image for RGBA layer decomposition.' });
+        return;
+      }
+
+      const costCents = CREDIT_COSTS_CENTS.layer_decompose;
+      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      if (!checkRestCreditsOr402(res, billingRecord, costCents, 'layer_decompose')) {
+        return;
+      }
+
+      const validAspectRatios = ['1:1', '9:16', '16:9', '3:4'] as const;
+      const aspectRatio = validAspectRatios.includes(requestedAspectRatio)
+        ? requestedAspectRatio
+        : '9:16';
+      const validSizes = ['1K', '2K', '4K'] as const;
+      const resolvedImageSize: ImageResolutionTier = validSizes.includes(imageSize as '1K' | '2K' | '4K')
+        ? (imageSize as '1K' | '2K' | '4K')
+        : '1K';
+      const validMode: 'layers' | 'cutout' = mode === 'cutout' ? 'cutout' : 'layers';
+
+      const prompt =
+        validMode === 'cutout'
+          ? `Extract the primary foreground subject / UI composition from this ${platform} store asset onto a clean transparent RGBA PNG cutout. Keep exact full-canvas registration and coordinates without re-centering or cropping, with crisp alpha edges.`
+          : `Decompose this ${platform} store listing asset into 4 distinct, full-canvas pixel-registered PNG layers (do NOT re-center, crop, or scale any layer):
+- Layer 0 (background): Clean opaque amodal inpainted background plate with all foreground subjects, UI frames, VFX, and text seamlessly removed and background filled.
+- Layer 1 (subject): Primary foreground hero / gameplay / app UI layer on a transparent RGBA background.
+- Layer 2 (vfx): Floating props, glowing VFX, particles, or device accents on a transparent RGBA background.
+- Layer 3 (typography): Any headline text, callout banner, or ribbon overlay on a transparent RGBA background.
+Output each layer as a separate image in exact z-order (Layer 0 first, followed by transparent RGBA foreground layers) and briefly label each layer in text.`;
+
+      const ai = getAiClient();
+      const interaction = await ai.interactions.create({
+        model: GEMINI_IMAGE_MODEL,
+        input: [
+          { type: 'image', mime_type: userImg.mimeType, data: userImg.data },
+          { type: 'text', text: prompt },
+        ],
+        response_modalities: ['text', 'image'],
+        generation_config: { thinking_level: 'high' },
+        response_format: {
+          type: 'image',
+          mime_type: 'image/png',
+          aspect_ratio: aspectRatio,
+          image_size: resolvedImageSize,
+          background: validMode === 'cutout' ? 'transparent' : 'auto',
+        },
+        store: false,
+      });
+
+      const collected: Array<{ data: string; hintText: string }> = [];
+      for (const step of interaction.steps ?? []) {
+        if (step.type !== 'model_output') continue;
+        let runningText = '';
+        for (const block of step.content ?? []) {
+          if (block.type === 'text' && block.text) {
+            runningText = `${runningText} ${block.text}`.trim();
+          } else if (block.type === 'image' && block.data) {
+            collected.push({ data: block.data, hintText: runningText });
+            runningText = '';
+          }
+        }
+      }
+
+      if (collected.length === 0 && interaction.output_image?.data) {
+        collected.push({
+          data: interaction.output_image.data,
+          hintText: interaction.output_text || '',
+        });
+      }
+
+      if (collected.length === 0) {
+        throw new Error(
+          `Nano Banana 3 layer decomposition did not return any layer images (${interaction.status ?? 'unknown'}).`
+        );
+      }
+
+      const ts = Date.now();
+      const layers: DecomposedLayer[] = collected.map((item, i) => {
+        const fname = `nb3_layer_${i}_${ts}_${crypto.randomBytes(3).toString('hex')}.png`;
+        const outPath = path.resolve(GENERATED_DIR, fname);
+        if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
+          throw new Error('Invalid layer output path');
+        }
+        fs.writeFileSync(outPath, Buffer.from(item.data, 'base64'));
+
+        const role = inferLayerRoleFromText(item.hintText, i, validMode);
+        const hasAlpha = validMode === 'cutout' ? true : i > 0;
+        const defaultLabels: Record<DecomposedLayerRole, string> = {
+          background: 'Background Plate',
+          subject: 'Foreground Subject / UI',
+          vfx: 'VFX & Props',
+          ui: 'UI / Callout Banner',
+          typography: 'Typography Overlay',
+          other: `Layer ${i + 1}`,
+        };
+
+        return {
+          id: `layer_${i}_${ts}`,
+          index: i,
+          role,
+          label: defaultLabels[role],
+          imageUrl: `/generated/${fname}`,
+          mimeType: 'image/png',
+          hasAlpha,
+          visible: true,
+        };
+      });
+
+      res.json({
+        layers,
+        model: GEMINI_IMAGE_MODEL,
+        ...buildMeteringResponseFields(billingRecord, 'layer_decompose', costCents, resolvedImageSize),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'RGBA layer decomposition failed';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // 3g. Auto-Detect Editable Store Poster Elements (Bounding Boxes 0..1000 -> 0..100%)
+  app.post('/api/ai/detect-elements', async (req, res) => {
+    try {
+      const {
+        imageUrl = '',
+        platform = 'apple',
+        slotIndex = 1,
+        locale = 'en',
+        ownerId,
+      } = req.body as {
+        imageUrl?: string;
+        platform?: PlatformId;
+        slotIndex?: number;
+        locale?: 'en' | 'zh';
+        ownerId?: string;
+      };
+
+      const img = await resolveImageAnySource(imageUrl);
+      if (!img) {
+        res.status(400).json({
+          error: locale === 'zh' ? '未能读取图片，无法识别可编辑元素。' : 'Could not load image for element detection.',
+        });
+        return;
+      }
+
+      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const ai = getAiClient();
+
+      const prompt = `Detect all key editable visual elements in this ${platform} store listing image (Slot ${slotIndex}).
+Classify each element's layerKind as one of: "headline", "banner", "gameplay", "vfx", "background".
+For each element, output a tight bounding box box_2d as [ymin, xmin, ymax, xmax] normalized from 0 to 1000 (where 0 is top/left edge and 1000 is bottom/right edge), plus a short human-readable label (${locale === 'zh' ? 'Chinese' : 'English'}) and confidence (0..1).
+Return up to 8 distinct elements in JSON.`;
+
+      const interaction = await ai.interactions.create({
+        model: GEMINI_TEXT_MODEL,
+        input: [
+          { type: 'image', mime_type: img.mimeType, data: img.data },
+          { type: 'text', text: prompt },
+        ],
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              elements: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    label: { type: 'string' },
+                    layerKind: {
+                      type: 'string',
+                      enum: ['background', 'gameplay', 'vfx', 'banner', 'headline'],
+                    },
+                    box_2d: {
+                      type: 'array',
+                      items: { type: 'number' },
+                    },
+                    confidence: { type: 'number' },
+                  },
+                  required: ['label', 'layerKind', 'box_2d'],
+                },
+              },
+            },
+            required: ['elements'],
+          },
+        },
+      });
+
+      const rawJson = interaction.output_text?.trim();
+      if (!rawJson) {
+        throw new Error('Element detection returned empty JSON.');
+      }
+      const parsed = JSON.parse(rawJson) as {
+        elements?: Array<{
+          label?: string;
+          layerKind?: VisualLayerKind;
+          box_2d?: number[];
+          confidence?: number;
+        }>;
+      };
+
+      const clamp0100 = (n: number) => Math.max(0, Math.min(100, Number.isFinite(n) ? n : 0));
+      const validKinds: VisualLayerKind[] = ['background', 'gameplay', 'vfx', 'banner', 'headline'];
+
+      const elements: DetectedVisualElement[] = (parsed.elements || [])
+        .filter((el) => Array.isArray(el.box_2d) && el.box_2d.length >= 4)
+        .slice(0, 10)
+        .map((el, idx) => {
+          const [ymin, xmin, ymax, xmax] = el.box_2d!;
+          const y1 = clamp0100(ymin / 10);
+          const x1 = clamp0100(xmin / 10);
+          const y2 = clamp0100(ymax / 10);
+          const x2 = clamp0100(xmax / 10);
+          const x = Math.round(Math.min(x1, x2) * 10) / 10;
+          const y = Math.round(Math.min(y1, y2) * 10) / 10;
+          const w = Math.max(2, Math.min(100 - x, Math.round(Math.abs(x2 - x1) * 10) / 10));
+          const h = Math.max(2, Math.min(100 - y, Math.round(Math.abs(y2 - y1) * 10) / 10));
+
+          const layerKind: VisualLayerKind =
+            el.layerKind && validKinds.includes(el.layerKind) ? el.layerKind : 'gameplay';
+
+          return {
+            id: `el_${idx}_${Date.now()}`,
+            label: String(el.label || layerKind).trim().slice(0, 60),
+            layerKind,
+            box: { x, y, w, h },
+            confidence:
+              typeof el.confidence === 'number'
+                ? Math.max(0, Math.min(1, el.confidence))
+                : undefined,
+          };
+        });
+
+      res.json({
+        elements,
+        ...buildMeteringResponseFields(billingRecord, 'detect_elements', CREDIT_COSTS_CENTS.free_tool),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Element detection failed';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // 3h. 1-Call Multi-Locale Batch Translation (1..85 App Store / Google Play Locales)
+  app.post('/api/ai/translate-batch', async (req, res) => {
+    try {
+      const {
+        platform = 'apple',
+        appName = 'App',
+        sourceLocale = 'en-US',
+        targetLocales = [],
+        slots = [],
+        metadata,
+        ownerId,
+      } = req.body as {
+        platform?: PlatformId;
+        appName?: string;
+        sourceLocale?: string;
+        targetLocales?: string[];
+        slots?: Array<{ slotIndex: number; headline: string; subline: string }>;
+        metadata?: { title?: string; subtitle?: string; description?: string };
+        ownerId?: string;
+      };
+
+      const cleanedLocales = Array.from(
+        new Set(
+          (Array.isArray(targetLocales) ? targetLocales : [])
+            .map((c) => String(c || '').trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 85);
+
+      if (cleanedLocales.length === 0) {
+        res.status(400).json({ error: 'Please provide at least 1 target locale in targetLocales.' });
+        return;
+      }
+
+      const normalizedSlots = (Array.isArray(slots) ? slots : [])
+        .slice(0, 5)
+        .map((s, idx) => ({
+          slotIndex: typeof s.slotIndex === 'number' && s.slotIndex > 0 ? s.slotIndex : idx + 1,
+          headline: String(s.headline || '').trim(),
+          subline: String(s.subline || '').trim(),
+        }));
+
+      const includeFullDescription =
+        cleanedLocales.length <= 10 && Boolean(metadata?.description?.trim());
+
+      const capGuide =
+        platform === 'apple'
+          ? 'Apple App Store caps: appTitle <= 30 chars, appSubtitle <= 30 chars.'
+          : platform === 'google_play'
+            ? 'Google Play caps: appTitle <= 30 chars, appSubtitle (shortDescription) <= 80 chars.'
+            : 'HarmonyOS caps: appTitle <= 30 chars, appSubtitle (briefIntro) <= 17 chars.';
+
+      const prompt = `You are a senior App Store & Google Play ASO localization director.
+Translate and culturally adapt the store listing copy for "${appName}" from source locale "${sourceLocale}" into ALL ${cleanedLocales.length} target locales in ONE response:
+Target locales: ${cleanedLocales.join(', ')}
+
+Rules:
+1. ${capGuide}
+2. Keep screenshot slot headlines punchy (2-5 words, high-contrast scannable marketing hooks) and sublines concise.
+3. Return an entry for EVERY requested locale using its exact locale code from the target locales list.
+4. ${includeFullDescription ? 'Translate appTitle, appSubtitle, and appDescription (up to 4000 chars) cleanly.' : 'Translate appTitle and appSubtitle cleanly; omit appDescription to keep payload compact.'}
+
+Source Metadata:
+- Title: ${metadata?.title || appName}
+- Subtitle: ${metadata?.subtitle || ''}
+${includeFullDescription ? `- Description:\n${String(metadata?.description || '').slice(0, 4000)}` : ''}
+
+Source Screenshot Slots:
+${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | subline="${s.subline}"`).join('\n')}`;
+
+      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const ai = getAiClient();
+      const interaction = await ai.interactions.create({
+        model: GEMINI_TEXT_MODEL,
+        input: prompt,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              translations: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    locale: { type: 'string' },
+                    appTitle: { type: 'string' },
+                    appSubtitle: { type: 'string' },
+                    appDescription: { type: 'string' },
+                    slots: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          slotIndex: { type: 'number' },
+                          headline: { type: 'string' },
+                          subline: { type: 'string' },
+                        },
+                        required: ['slotIndex', 'headline', 'subline'],
+                      },
+                    },
+                  },
+                  required: ['locale', 'slots'],
+                },
+              },
+            },
+            required: ['translations'],
+          },
+        },
+      });
+
+      const rawJson = interaction.output_text?.trim();
+      if (!rawJson) {
+        throw new Error('Batch translation returned empty JSON.');
+      }
+
+      const parsed = JSON.parse(rawJson) as {
+        translations?: Array<{
+          locale?: string;
+          appTitle?: string;
+          appSubtitle?: string;
+          appDescription?: string;
+          slots?: Array<{ slotIndex?: number; headline?: string; subline?: string }>;
+        }>;
+      };
+
+      const nowIso = new Date().toISOString();
+      const translations: Record<string, LocaleTranslationBundle> = {};
+
+      for (const entry of parsed.translations || []) {
+        const rawLocale = String(entry.locale || '').trim();
+        if (!rawLocale) continue;
+        const spec = resolveLocaleSpec(rawLocale);
+        const canonicalLocale = spec?.code || rawLocale;
+        const bundle: LocaleTranslationBundle = {
+          locale: canonicalLocale,
+          dir: spec?.dir || 'ltr',
+          slots: (Array.isArray(entry.slots) ? entry.slots : []).map((s, idx) => ({
+            slotIndex:
+              typeof s.slotIndex === 'number' && s.slotIndex > 0 ? s.slotIndex : idx + 1,
+            headline: String(s.headline || '').trim(),
+            subline: String(s.subline || '').trim(),
+          })),
+          appTitle: entry.appTitle,
+          appSubtitle: entry.appSubtitle,
+          appDescription:
+            entry.appDescription ||
+            (!includeFullDescription && metadata?.description ? metadata.description : undefined),
+          translatedAtIso: nowIso,
+        };
+        const clamped = clampTranslationBundle(bundle, platform);
+        translations[clamped.locale] = clamped;
+      }
+
+      res.json({
+        translations,
+        count: Object.keys(translations).length,
+        ...buildMeteringResponseFields(billingRecord, 'translate_batch', CREDIT_COSTS_CENTS.free_tool),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Batch translation failed';
       res.status(500).json({ error: msg });
     }
   });
@@ -1838,6 +2665,11 @@ ${platformGuard}`;
         pricing: {
           compareDiagnoseUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.compare_diagnose),
           remakeVisualUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual),
+          remakeVisual1kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_1k),
+          remakeVisual2kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_2k),
+          remakeVisual4kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_4k),
+          remakeVisual8kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_8k),
+          layerDecomposeUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.layer_decompose),
           templatesAndAuditUsd: '$0.00',
         },
         recentTransactions: rec.recentTransactions,
@@ -1964,7 +2796,7 @@ ${platformGuard}`;
     {
       name: 'remake_store_visual',
       description:
-        'Use Nano Banana 3 to generate an upgraded commercial store visual (full_remake or layered/local-region layer_edit) strictly preserving the user app art style. Supports phone 9:16, iPad/tablet 3:4, header/search 16:9, and icon 1:1.',
+        'Use Nano Banana 3 to generate an upgraded commercial store visual (full_remake or layered/local-region layer_edit) strictly preserving the user app art style. Supports 1K/2K/4K/8K, lossless PNG masks, fromBox->toBox moves, and Brand Ingredients Kit.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1974,13 +2806,69 @@ ${platformGuard}`;
           platform: { type: 'string', enum: ['apple', 'google_play', 'harmonyos'] },
           targetKind: { type: 'string', enum: ['screenshot', 'ipad_screenshot', 'icon', 'feature_graphic', 'header'] },
           aspectRatio: { type: 'string', enum: ['1:1', '9:16', '16:9', '3:4'] },
+          imageSize: { type: 'string', enum: ['1K', '2K', '4K', '8K'] },
           slotIndex: { type: 'number' },
           remakePrompt: { type: 'string' },
           layerKind: { type: 'string', enum: ['background', 'gameplay', 'vfx', 'banner', 'headline'] },
           layerInstruction: { type: 'string' },
+          regionBox: { type: 'object' },
+          maskDataUrl: { type: 'string' },
+          moveInstruction: { type: 'object' },
+          brandIngredients: { type: 'object' },
           headline: { type: 'string' },
         },
         required: ['userImageUrl'],
+      },
+    },
+    {
+      name: 'decompose_visual_layers',
+      description:
+        'Split a store screenshot or remake into separate full-canvas registered PNG layers (opaque background plate + transparent RGBA foreground subject/UI/VFX/typography layers) using Nano Banana 3.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          userImageUrl: { type: 'string' },
+          platform: { type: 'string', enum: ['apple', 'google_play', 'harmonyos'] },
+          aspectRatio: { type: 'string', enum: ['1:1', '9:16', '16:9', '3:4'] },
+          imageSize: { type: 'string', enum: ['1K', '2K', '4K'] },
+          mode: { type: 'string', enum: ['layers', 'cutout'] },
+        },
+        required: ['userImageUrl'],
+      },
+    },
+    {
+      name: 'reframe_store_visual',
+      description:
+        'Outpaint and reframe an existing store visual cleanly to another target aspect ratio (9:16, 3:4, 16:9, 1:1) using Nano Banana 3 with optional Brand Ingredients Kit cohesion.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          userImageUrl: { type: 'string' },
+          targetAspectRatio: { type: 'string', enum: ['9:16', '3:4', '16:9', '1:1'] },
+          imageSize: { type: 'string', enum: ['1K', '2K', '4K', '8K'] },
+          appName: { type: 'string' },
+          platform: { type: 'string', enum: ['apple', 'google_play', 'harmonyos'] },
+          visualTrack: { type: 'string', enum: ['game_popout', 'app_editorial'] },
+          brandIngredients: { type: 'object' },
+        },
+        required: ['userImageUrl', 'targetAspectRatio'],
+      },
+    },
+    {
+      name: 'localize_listing_batch',
+      description:
+        'Translate and culturally adapt all 5 store screenshot headlines/sublines and store metadata across up to 85 App Store & Google Play locales in 1 fast Gemini call, enforcing platform character caps.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          platform: { type: 'string', enum: ['apple', 'google_play', 'harmonyos'] },
+          appName: { type: 'string' },
+          sourceLocale: { type: 'string' },
+          targetLocales: { type: 'array', items: { type: 'string' } },
+          slots: { type: 'array', items: { type: 'object' } },
+          metadata: { type: 'object' },
+        },
+        required: ['targetLocales', 'slots'],
       },
     },
     {
@@ -2123,9 +3011,11 @@ ${platformGuard}`;
       const toolCostCents =
         toolName === 'compare_and_diagnose_screenshot'
           ? CREDIT_COSTS_CENTS.compare_diagnose
-          : toolName === 'remake_store_visual'
-            ? CREDIT_COSTS_CENTS.remake_visual
-            : CREDIT_COSTS_CENTS.free_tool;
+          : toolName === 'remake_store_visual' || toolName === 'reframe_store_visual'
+            ? getRemakeVisualCostCents(typeof args.imageSize === 'string' ? args.imageSize : undefined)
+            : toolName === 'decompose_visual_layers'
+              ? CREDIT_COSTS_CENTS.layer_decompose
+              : CREDIT_COSTS_CENTS.free_tool;
 
       if (verifiedRecord && toolCostCents > 0 && !mcpKeyStore.hasSufficientCredits(verifiedRecord, toolCostCents)) {
         res.status(402).json({
@@ -2247,7 +3137,11 @@ ${platformGuard}`;
               locale: String(args.locale || 'zh'),
             }),
           });
-          payload = await diagResp.json();
+          const diagJson = (await diagResp.json()) as { error?: string };
+          if (!diagResp.ok) {
+            throw new Error(diagJson.error || `compare-diagnose failed with HTTP ${diagResp.status}`);
+          }
+          payload = diagJson;
         } else if (toolName === 'remake_store_visual') {
           const localPort = PORT;
           const remakeResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/remake-visual`, {
@@ -2260,18 +3154,95 @@ ${platformGuard}`;
               platform: String(args.platform || 'apple'),
               targetKind: String(args.targetKind || 'screenshot'),
               aspectRatio: args.aspectRatio,
+              imageSize: args.imageSize,
               slotIndex: Number(args.slotIndex || 1),
               remakePrompt: String(args.remakePrompt || ''),
               layerKind: String(args.layerKind || 'gameplay'),
               layerInstruction: String(args.layerInstruction || ''),
               regionBox: args.regionBox,
+              maskDataUrl: args.maskDataUrl,
+              moveInstruction: args.moveInstruction,
+              brandIngredients: args.brandIngredients,
               headline: String(args.headline || ''),
             }),
           });
           const remakeJson = (await remakeResp.json()) as { imageUrl?: string; error?: string };
+          if (!remakeResp.ok) {
+            throw new Error(remakeJson.error || `remake-visual failed with HTTP ${remakeResp.status}`);
+          }
           payload = remakeJson.imageUrl
             ? { ...remakeJson, fullImageUrl: `${origin}${remakeJson.imageUrl}` }
             : remakeJson;
+        } else if (toolName === 'decompose_visual_layers') {
+          const localPort = PORT;
+          const decompResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/decompose-layers`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userImageUrl: String(args.userImageUrl || ''),
+              platform: String(args.platform || 'apple'),
+              aspectRatio: args.aspectRatio || '9:16',
+              imageSize: args.imageSize || '1K',
+              mode: args.mode || 'layers',
+            }),
+          });
+          const decompJson = (await decompResp.json()) as {
+            layers?: DecomposedLayer[];
+            error?: string;
+          };
+          if (!decompResp.ok) {
+            throw new Error(decompJson.error || `decompose-layers failed with HTTP ${decompResp.status}`);
+          }
+          payload = decompJson.layers
+            ? {
+                ...decompJson,
+                layers: decompJson.layers.map((layer) => ({
+                  ...layer,
+                  fullImageUrl: `${origin}${layer.imageUrl}`,
+                })),
+              }
+            : decompJson;
+        } else if (toolName === 'reframe_store_visual') {
+          const localPort = PORT;
+          const reframeResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/reframe`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userImageUrl: String(args.userImageUrl || ''),
+              targetAspectRatio: args.targetAspectRatio || '9:16',
+              imageSize: args.imageSize,
+              appName: String(args.appName || project.name),
+              platform: String(args.platform || 'apple'),
+              visualTrack: String(args.visualTrack || project.visualTrack || 'game_popout'),
+              brandIngredients: args.brandIngredients,
+            }),
+          });
+          const reframeJson = (await reframeResp.json()) as { imageUrl?: string; error?: string };
+          if (!reframeResp.ok) {
+            throw new Error(reframeJson.error || `reframe failed with HTTP ${reframeResp.status}`);
+          }
+          payload = reframeJson.imageUrl
+            ? { ...reframeJson, fullImageUrl: `${origin}${reframeJson.imageUrl}` }
+            : reframeJson;
+        } else if (toolName === 'localize_listing_batch') {
+          const localPort = PORT;
+          const transResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/translate-batch`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              platform: String(args.platform || 'apple'),
+              appName: String(args.appName || project.name),
+              sourceLocale: String(args.sourceLocale || 'en-US'),
+              targetLocales: args.targetLocales,
+              slots: args.slots,
+              metadata: args.metadata,
+            }),
+          });
+          const transJson = (await transResp.json()) as { error?: string };
+          if (!transResp.ok) {
+            throw new Error(transJson.error || `translate-batch failed with HTTP ${transResp.status}`);
+          }
+          payload = transJson;
         } else if (toolName === 'get_listing_package') {
           payload = buildListingPackageJson(project, origin);
         } else if (toolName === 'get_audit_manifest') {
@@ -2304,6 +3275,11 @@ ${platformGuard}`;
                 pricing: {
                   compare_and_diagnose_screenshot: formatUsdFromCents(CREDIT_COSTS_CENTS.compare_diagnose),
                   remake_store_visual: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual),
+                  layerDecomposeUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.layer_decompose),
+                  remakeVisual1kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_1k),
+                  remakeVisual2kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_2k),
+                  remakeVisual4kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_4k),
+                  remakeVisual8kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_8k),
                   templates_and_audit_tools: '$0.00',
                 },
                 recentTransactions: verifiedRecord.recentTransactions.slice(0, 10),

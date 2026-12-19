@@ -1,30 +1,47 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Crop,
   ExternalLink,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
   Layers,
   Loader2,
+  Lock,
   MessageSquare,
+  Move,
+  Palette,
+  Plus,
   RotateCcw,
   ScanSearch,
   Sparkles,
+  Type,
+  Unlock,
   Wand2,
   X,
 } from 'lucide-react';
 import type {
+  BrandIngredientsKit,
   CompareDiagnosisResult,
+  DecomposedLayer,
+  DetectedVisualElement,
+  ImageResolutionTier,
+  MoveBoxInstruction,
   NormalizedRegionBox,
   PlatformId,
   StoreTemplate,
   TemplateSlotSpec,
   VisualLayerKind,
   VisualLayerSpec,
+  WorkbenchPhase2Props,
 } from '../types/storeListing';
 import type { Locale } from '../i18n/dictionary';
+import { buildLosslessPngMaskDataUrl } from '../utils/canvasOverlayRenderer';
 import type { EditableAssetTarget, StudioCopyPatch } from '../utils/studioHelpers';
 import { SafeImage } from './SafeImage';
 
@@ -35,7 +52,7 @@ export interface BatchRemakeProgress {
   slotIndex?: number;
 }
 
-export interface WorkbenchTabProps {
+export interface WorkbenchTabProps extends WorkbenchPhase2Props {
   activeTab: 'compare' | 'layers' | 'chat';
   onChangeTab: (tab: 'compare' | 'layers' | 'chat') => void;
   locale: Locale;
@@ -61,7 +78,28 @@ interface AssetAspectMeta {
   cssAspectRatio: string;
   ratio: number;
   layout: 'portrait' | 'square' | 'landscape';
+  apiAspectRatio: '1:1' | '9:16' | '16:9' | '3:4';
 }
+
+const RESOLUTION_OPTIONS: Array<{
+  tier: '1K' | '2K' | '4K';
+  label: string;
+  cost: string;
+}> = [
+  { tier: '1K', label: '1K', cost: '$0.06' },
+  { tier: '2K', label: '2K', cost: '$0.09' },
+  { tier: '4K', label: '4K', cost: '$0.18' },
+];
+
+const REFRAME_RATIOS: Array<{
+  ratio: '9:16' | '3:4' | '16:9' | '1:1';
+  label: string;
+}> = [
+  { ratio: '9:16', label: '9:16' },
+  { ratio: '3:4', label: '3:4' },
+  { ratio: '16:9', label: '16:9' },
+  { ratio: '1:1', label: '1:1' },
+];
 
 function getAssetAspectMeta(
   target: EditableAssetTarget,
@@ -69,27 +107,48 @@ function getAssetAspectMeta(
   targetHeight?: number
 ): AssetAspectMeta {
   if (target.kind === 'icon') {
-    return { cssAspectRatio: '1 / 1', ratio: 1, layout: 'square' };
+    return {
+      cssAspectRatio: '1 / 1',
+      ratio: 1,
+      layout: 'square',
+      apiAspectRatio: '1:1',
+    };
   }
   if (target.kind === 'feature_graphic') {
     return {
       cssAspectRatio: '1024 / 500',
       ratio: 1024 / 500,
       layout: 'landscape',
+      apiAspectRatio: '16:9',
     };
   }
   if (target.kind === 'header') {
-    return { cssAspectRatio: '16 / 9', ratio: 16 / 9, layout: 'landscape' };
+    return {
+      cssAspectRatio: '16 / 9',
+      ratio: 16 / 9,
+      layout: 'landscape',
+      apiAspectRatio: '16:9',
+    };
   }
   const w = targetWidth && targetWidth > 0 ? targetWidth : 9;
   const h = targetHeight && targetHeight > 0 ? targetHeight : 16;
   const ratio = w / h;
   const layout: AssetAspectMeta['layout'] =
     ratio > 1.15 ? 'landscape' : ratio >= 0.85 ? 'square' : 'portrait';
+  const apiAspectRatio: AssetAspectMeta['apiAspectRatio'] =
+    ratio > 1.25
+      ? '16:9'
+      : ratio >= 0.85
+        ? '1:1'
+        : Math.abs(ratio - 0.75) < 0.12
+          ? '3:4'
+          : '9:16';
+
   return {
     cssAspectRatio: `${w} / ${h}`,
     ratio,
     layout,
+    apiAspectRatio,
   };
 }
 
@@ -163,6 +222,24 @@ const DEFAULT_LAYERS_EN: VisualLayerSpec[] = [
   },
 ];
 
+function clampPercent(n: number, min = 0, max = 100): number {
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, Math.round(n * 10) / 10));
+}
+
+function normalizeHexColor(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) return `#${cleaned.toUpperCase()}`;
+  if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+    return `#${cleaned
+      .split('')
+      .map((c) => c + c)
+      .join('')
+      .toUpperCase()}`;
+  }
+  return null;
+}
+
 export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
   activeTab,
   onChangeTab,
@@ -183,8 +260,17 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
   batchProgress,
   onBatchRemakeAll,
   chatContent,
+  brandIngredients,
+  onUpdateBrandIngredients,
+  decomposedLayers,
+  onUpdateDecomposedLayers,
+  imageSize,
+  onChangeImageSize,
+  ownerId,
+  onCreditsUpdated,
 }) => {
   const slotKey = `${platform}_${target.kind}_${target.kind === 'screenshot' ? target.slotIndex : 0}`;
+  const arrowMarkerId = useId();
   const [diagnosesBySlot, setDiagnosesBySlot] = useState<
     Record<string, CompareDiagnosisResult>
   >({});
@@ -192,17 +278,71 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     Record<string, { label: string; imageUrl: string }[]>
   >({});
 
+  // Fallback local state for optional Phase 2 props so standalone callers stay safe
+  const [localImageSize, setLocalImageSize] = useState<ImageResolutionTier>('1K');
+  const [localDecomposedBySlot, setLocalDecomposedBySlot] = useState<
+    Record<string, DecomposedLayer[]>
+  >({});
+  const [localBrandKit, setLocalBrandKit] = useState<BrandIngredientsKit>(() => ({
+    enabled: false,
+    appIconUrl: '',
+    heroStyleRefUrl: referenceImageUrl || activeTemplate?.previewUrl || '',
+    extraRefUrls: [],
+    brandPalette: (activeTemplate?.palette || []).slice(0, 5),
+    styleDirective: '',
+  }));
+
+  const effectiveImageSize: ImageResolutionTier = imageSize ?? localImageSize;
+  const effectiveDecomposedLayers: DecomposedLayer[] =
+    decomposedLayers ?? localDecomposedBySlot[slotKey] ?? [];
+  const effectiveBrandKit: BrandIngredientsKit = brandIngredients ?? localBrandKit;
+
+  const handleSelectImageSize = (nextSize: ImageResolutionTier) => {
+    setLocalImageSize(nextSize);
+    onChangeImageSize?.(nextSize);
+  };
+
+  const updateDecomposedLayers = (nextLayers: DecomposedLayer[]) => {
+    setLocalDecomposedBySlot((prev) => ({ ...prev, [slotKey]: nextLayers }));
+    onUpdateDecomposedLayers?.(nextLayers);
+  };
+
+  const updateBrandKit = (nextKit: BrandIngredientsKit) => {
+    setLocalBrandKit(nextKit);
+    onUpdateBrandIngredients?.(nextKit);
+  };
+
   const [selectedLayerKind, setSelectedLayerKind] = useState<VisualLayerKind>('gameplay');
   const [layerInstruction, setLayerInstruction] = useState('');
+  const [inPlaceText, setInPlaceText] = useState('');
   const [regionBox, setRegionBox] = useState<NormalizedRegionBox | null>(null);
-  const [draggingStart, setDraggingStart] = useState<{ x: number; y: number } | null>(null);
+  const [detectedElements, setDetectedElements] = useState<DetectedVisualElement[]>([]);
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [selectedElementLabel, setSelectedElementLabel] = useState<string>('');
+  const [moveMode, setMoveMode] = useState(false);
+  const [toBox, setToBox] = useState<NormalizedRegionBox | null>(null);
+  const [dragState, setDragState] = useState<
+    | null
+    | { kind: 'draw'; startX: number; startY: number }
+    | {
+        kind: 'move_to';
+        startX: number;
+        startY: number;
+        initialBox: NormalizedRegionBox;
+      }
+  >(null);
+
   const [panelError, setPanelError] = useState('');
   const [panelStatus, setPanelStatus] = useState('');
   const [activeOperation, setActiveOperation] = useState<
-    null | 'diagnose' | 'remake' | 'layer'
+    null | 'diagnose' | 'remake' | 'layer' | 'detect' | 'decompose' | 'reframe'
   >(null);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [blueprintExpanded, setBlueprintExpanded] = useState(false);
+  const [brandKitExpanded, setBrandKitExpanded] = useState(false);
+  const [newPaletteHex, setNewPaletteHex] = useState('#141413');
+  const [newExtraRefUrl, setNewExtraRefUrl] = useState('');
+  const [decomposeMode, setDecomposeMode] = useState<'layers' | 'cutout'>('layers');
 
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
 
@@ -225,13 +365,36 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     [layers, selectedLayerKind]
   );
 
+  const activeMoveInstruction: MoveBoxInstruction | undefined = useMemo(() => {
+    if (!moveMode || !regionBox || !toBox) return undefined;
+    return {
+      fromBox: regionBox,
+      toBox,
+      elementLabel: selectedElementLabel || activeLayer?.name || selectedLayerKind,
+    };
+  }, [moveMode, regionBox, toBox, selectedElementLabel, activeLayer, selectedLayerKind]);
+
   useEffect(() => {
     setPanelError('');
     setPanelStatus('');
     setRegionBox(null);
+    setDetectedElements([]);
+    setSelectedElementId(null);
+    setSelectedElementLabel('');
+    setMoveMode(false);
+    setToBox(null);
+    setInPlaceText('');
     setDetailsExpanded(false);
     setBlueprintExpanded(false);
   }, [slotKey]);
+
+  const notifyCredits = (data: unknown) => {
+    const balanceUsd = (data as { credits?: { balanceUsd?: string } } | null)?.credits
+      ?.balanceUsd;
+    if (typeof balanceUsd === 'string' && balanceUsd) {
+      onCreditsUpdated?.(balanceUsd);
+    }
+  };
 
   const pushHistory = (label: string, prevUrl: string) => {
     if (!prevUrl) return;
@@ -239,6 +402,15 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       ...prev,
       [slotKey]: [{ label, imageUrl: prevUrl }, ...(prev[slotKey] || [])].slice(0, 8),
     }));
+  };
+
+  const clearSelectionAndMove = () => {
+    setRegionBox(null);
+    setSelectedElementId(null);
+    setSelectedElementLabel('');
+    setMoveMode(false);
+    setToBox(null);
+    setInPlaceText('');
   };
 
   const handleRunCompareDiagnosis = async () => {
@@ -268,12 +440,14 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
               }
             : {},
           locale,
+          ownerId,
         }),
       });
       const data = await resp.json();
       if (!resp.ok) {
         throw new Error(data.error || 'Diagnosis failed');
       }
+      notifyCredits(data);
       setDiagnosesBySlot((prev) => ({ ...prev, [slotKey]: data.diagnosis }));
       setPanelStatus(
         locale === 'zh'
@@ -302,6 +476,19 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
         activeTemplate?.promptRecipe ||
         'Upgrade into a high-conversion full-bleed commercial store poster with crisp subject scale and vivid polish.';
 
+      let maskDataUrl: string | undefined;
+      if (activeMoveInstruction || (regionBox && regionBox.w >= 2 && regionBox.h >= 2)) {
+        const maskResult = await buildLosslessPngMaskDataUrl({
+          imageUrl: currentImageUrl,
+          boxes: activeMoveInstruction
+            ? [activeMoveInstruction.fromBox, activeMoveInstruction.toBox]
+            : [regionBox!],
+          fallbackWidth: targetWidth,
+          fallbackHeight: targetHeight,
+        });
+        maskDataUrl = maskResult.maskDataUrl;
+      }
+
       const resp = await fetch('/api/ai/remake-visual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -319,11 +506,17 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
             activeSlotBlueprint?.headlineFormula[locale] ||
             '',
           locale,
+          imageSize: effectiveImageSize,
+          maskDataUrl,
+          moveInstruction: activeMoveInstruction,
+          brandIngredients: effectiveBrandKit,
+          ownerId,
         }),
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Remake failed');
 
+      notifyCredits(data);
       pushHistory(locale === 'zh' ? '重做前原图' : 'Before Remake', prevUrl);
       onApplyImageAndCopy(
         data.imageUrl,
@@ -336,8 +529,8 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       );
       setPanelStatus(
         locale === 'zh'
-          ? 'Nano Banana 3 已生成新版海报，可进入分层精修或撤回。'
-          : 'Nano Banana 3 generated the upgraded poster.'
+          ? `Nano Banana 3 (${effectiveImageSize}) 已生成新版海报。`
+          : `Nano Banana 3 (${effectiveImageSize}) generated the upgraded poster.`
       );
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'Remake failed');
@@ -355,7 +548,29 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     setActiveOperation('layer');
     onBusyChange(true);
     try {
-      const instruction = layerInstruction.trim() || activeLayer?.editPrompt || '';
+      const trimmedReplace = inPlaceText.trim();
+      const trimmedInstr = layerInstruction.trim();
+      const replacePrefix = trimmedReplace
+        ? `Replace the text inside the selected ${selectedLayerKind} element in-place with exact copy: "${trimmedReplace}". Preserve existing art style, contrast, and surrounding pixels.`
+        : '';
+      const instruction =
+        [replacePrefix, trimmedInstr].filter(Boolean).join(' ') ||
+        activeLayer?.editPrompt ||
+        '';
+
+      let maskDataUrl: string | undefined;
+      if (activeMoveInstruction || (regionBox && regionBox.w >= 2 && regionBox.h >= 2)) {
+        const maskResult = await buildLosslessPngMaskDataUrl({
+          imageUrl: currentImageUrl,
+          boxes: activeMoveInstruction
+            ? [activeMoveInstruction.fromBox, activeMoveInstruction.toBox]
+            : [regionBox!],
+          fallbackWidth: targetWidth,
+          fallbackHeight: targetHeight,
+        });
+        maskDataUrl = maskResult.maskDataUrl;
+      }
+
       const resp = await fetch('/api/ai/remake-visual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -369,22 +584,35 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
           layerKind: selectedLayerKind,
           layerInstruction: instruction,
           regionBox: regionBox || undefined,
+          moveInstruction: activeMoveInstruction,
+          maskDataUrl,
+          brandIngredients: effectiveBrandKit,
+          imageSize: effectiveImageSize,
           locale,
+          ownerId,
         }),
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Layer edit failed');
 
+      notifyCredits(data);
       pushHistory(
-        `${activeLayer?.name || selectedLayerKind}${regionBox ? ' (局部)' : ''}`,
+        activeMoveInstruction
+          ? `${selectedElementLabel || selectedLayerKind} (Move)`
+          : `${activeLayer?.name || selectedLayerKind}${regionBox ? ' (Mask)' : ''}`,
         prevUrl
       );
       onApplyImageAndCopy(data.imageUrl);
       setLayerInstruction('');
+      setInPlaceText('');
+      if (activeMoveInstruction) {
+        setMoveMode(false);
+        setToBox(null);
+      }
       setPanelStatus(
         locale === 'zh'
-          ? `已完成「${activeLayer?.name}」${regionBox ? '局部框选' : ''}精修。`
-          : `Updated "${activeLayer?.name}" layer.`
+          ? `已完成「${selectedElementLabel || activeLayer?.name}」${activeMoveInstruction ? '空间位移' : regionBox ? '硬遮罩精修' : '图层精修'}。`
+          : `Updated "${selectedElementLabel || activeLayer?.name}" (${effectiveImageSize}).`
       );
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'Layer edit failed');
@@ -394,7 +622,162 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     }
   };
 
-  // Interactive pointer drag for local region mask box
+  const handleDetectElements = async () => {
+    if (busy) return;
+    setPanelError('');
+    setPanelStatus('');
+    setActiveOperation('detect');
+    onBusyChange(true);
+    try {
+      const resp = await fetch('/api/ai/detect-elements', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageUrl: currentImageUrl,
+          platform,
+          slotIndex: target.kind === 'screenshot' ? target.slotIndex : 1,
+          locale,
+          ownerId,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Element detection failed');
+
+      notifyCredits(data);
+      const list = Array.isArray(data.elements)
+        ? (data.elements as DetectedVisualElement[])
+        : [];
+      setDetectedElements(list);
+      setPanelStatus(
+        locale === 'zh'
+          ? `已识别 ${list.length} 个可编辑元素，点击框选即可精准编辑或移动。`
+          : `Detected ${list.length} editable elements. Click a box to select or move.`
+      );
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Element detection failed');
+    } finally {
+      setActiveOperation(null);
+      onBusyChange(false);
+    }
+  };
+
+  const handleDecomposeLayers = async () => {
+    if (busy) return;
+    setPanelError('');
+    setPanelStatus('');
+    setActiveOperation('decompose');
+    onBusyChange(true);
+    try {
+      const decomposeSize: '1K' | '2K' | '4K' =
+        effectiveImageSize === '4K' || effectiveImageSize === '8K'
+          ? '4K'
+          : effectiveImageSize === '2K'
+            ? '2K'
+            : '1K';
+
+      const resp = await fetch('/api/ai/decompose-layers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userImageUrl: currentImageUrl,
+          platform,
+          aspectRatio: aspectMeta.apiAspectRatio,
+          imageSize: decomposeSize,
+          mode: decomposeMode,
+          ownerId,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Layer decomposition failed');
+
+      notifyCredits(data);
+      const returnedLayers = Array.isArray(data.layers)
+        ? (data.layers as DecomposedLayer[])
+        : [];
+      updateDecomposedLayers(returnedLayers);
+      setPanelStatus(
+        locale === 'zh'
+          ? `已拆解为 ${returnedLayers.length} 个透明 RGBA PNG 图层。`
+          : `Decomposed into ${returnedLayers.length} transparent RGBA PNG layers.`
+      );
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Layer decomposition failed');
+    } finally {
+      setActiveOperation(null);
+      onBusyChange(false);
+    }
+  };
+
+  const handleReframe = async (targetAspectRatio: '9:16' | '3:4' | '16:9' | '1:1') => {
+    if (busy) return;
+    setPanelError('');
+    setPanelStatus('');
+    const prevUrl = currentImageUrl;
+    setActiveOperation('reframe');
+    onBusyChange(true);
+    try {
+      const resp = await fetch('/api/ai/reframe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userImageUrl: currentImageUrl,
+          targetAspectRatio,
+          platform,
+          imageSize: effectiveImageSize,
+          appName,
+          brandIngredients: effectiveBrandKit,
+          ownerId,
+          locale,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Reframe failed');
+
+      notifyCredits(data);
+      pushHistory(`Reframe ${targetAspectRatio}`, prevUrl);
+      onApplyImageAndCopy(data.imageUrl);
+      setPanelStatus(
+        locale === 'zh'
+          ? `已智能扩画重构为 ${targetAspectRatio} 比例。`
+          : `Reframed image to ${targetAspectRatio} (${effectiveImageSize}).`
+      );
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Reframe failed');
+    } finally {
+      setActiveOperation(null);
+      onBusyChange(false);
+    }
+  };
+
+  const handleSelectDetectedElement = (el: DetectedVisualElement) => {
+    setSelectedElementId(el.id);
+    setSelectedElementLabel(el.label);
+    setRegionBox({ ...el.box });
+    setSelectedLayerKind(el.layerKind);
+    if (moveMode) {
+      setToBox({ ...el.box });
+    } else {
+      setToBox(null);
+    }
+  };
+
+  const toggleMoveMode = () => {
+    if (!regionBox) return;
+    if (moveMode) {
+      setMoveMode(false);
+      setToBox(null);
+    } else {
+      setMoveMode(true);
+      setToBox({
+        x: clampPercent(regionBox.x + 4, 0, 100 - regionBox.w),
+        y: clampPercent(regionBox.y + 4, 0, 100 - regionBox.h),
+        w: regionBox.w,
+        h: regionBox.h,
+      });
+    }
+  };
+
+  // Interactive pointer drag for local region mask box or Move Mode toBox repositioning
   const getRelativePercent = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = canvasBoxRef.current?.getBoundingClientRect();
     if (!rect || rect.width === 0 || rect.height === 0) return { x: 0, y: 0 };
@@ -406,24 +789,52 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = getRelativePercent(e);
-    setDraggingStart(pt);
+    if (moveMode && regionBox) {
+      const initial = toBox || regionBox;
+      setToBox(initial);
+      setDragState({
+        kind: 'move_to',
+        startX: pt.x,
+        startY: pt.y,
+        initialBox: initial,
+      });
+      return;
+    }
+    setSelectedElementId(null);
+    setSelectedElementLabel('');
+    setToBox(null);
+    setDragState({ kind: 'draw', startX: pt.x, startY: pt.y });
     setRegionBox({ x: pt.x, y: pt.y, w: 0, h: 0 });
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingStart) return;
+    if (!dragState) return;
     const pt = getRelativePercent(e);
+    if (dragState.kind === 'move_to') {
+      const dx = pt.x - dragState.startX;
+      const dy = pt.y - dragState.startY;
+      const nextX = clampPercent(dragState.initialBox.x + dx, 0, 100 - dragState.initialBox.w);
+      const nextY = clampPercent(dragState.initialBox.y + dy, 0, 100 - dragState.initialBox.h);
+      setToBox({
+        ...dragState.initialBox,
+        x: nextX,
+        y: nextY,
+      });
+      return;
+    }
     setRegionBox({
-      x: Math.min(draggingStart.x, pt.x),
-      y: Math.min(draggingStart.y, pt.y),
-      w: Math.abs(pt.x - draggingStart.x),
-      h: Math.abs(pt.y - draggingStart.y),
+      x: Math.min(dragState.startX, pt.x),
+      y: Math.min(dragState.startY, pt.y),
+      w: Math.abs(pt.x - dragState.startX),
+      h: Math.abs(pt.y - dragState.startY),
     });
   };
 
   const onPointerUp = () => {
-    setDraggingStart(null);
-    setRegionBox((prev) => (prev && prev.w >= 4 && prev.h >= 4 ? prev : null));
+    if (dragState?.kind === 'draw') {
+      setRegionBox((prev) => (prev && prev.w >= 4 && prev.h >= 4 ? prev : null));
+    }
+    setDragState(null);
   };
 
   const isWorking = busy || Boolean(batchProgress?.active);
@@ -435,13 +846,25 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       ? locale === 'zh'
         ? 'Gemini 双图视觉扫描分析中...'
         : 'Gemini scanning frames...'
-      : activeOperation === 'layer'
+      : activeOperation === 'detect'
         ? locale === 'zh'
-          ? 'Nano Banana 3 局部图层重绘中...'
-          : 'Banana 3 refining layer...'
-        : locale === 'zh'
-          ? 'Nano Banana 3 商业海报渲染中...'
-          : 'Banana 3 rendering poster...';
+          ? 'Gemini 正在识别可编辑区域...'
+          : 'Detecting editable elements...'
+        : activeOperation === 'decompose'
+          ? locale === 'zh'
+            ? 'Nano Banana 3 正在拆解 RGBA 透明图层...'
+            : 'Decomposing RGBA PNG layers...'
+          : activeOperation === 'reframe'
+            ? locale === 'zh'
+              ? 'Nano Banana 3 正在智能扩画重排版...'
+              : 'Reframing aspect ratio...'
+            : activeOperation === 'layer'
+              ? locale === 'zh'
+                ? 'Nano Banana 3 局部硬遮罩重绘中...'
+                : 'Banana 3 refining masked layer...'
+              : locale === 'zh'
+                ? 'Nano Banana 3 商业海报渲染中...'
+                : 'Banana 3 rendering poster...';
 
   const regionCanvasWidthClass =
     aspectMeta.layout === 'landscape'
@@ -449,6 +872,359 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       : aspectMeta.layout === 'square'
         ? 'w-[216px]'
         : 'w-[190px]';
+
+  const handleToggleLayerVisibility = (layerId: string) => {
+    updateDecomposedLayers(
+      effectiveDecomposedLayers.map((l) =>
+        l.id === layerId ? { ...l, visible: !l.visible } : l
+      )
+    );
+  };
+
+  const handlePromoteLayerPlate = (layer: DecomposedLayer) => {
+    pushHistory(
+      locale === 'zh' ? `切换前 (${layer.role})` : `Before ${layer.role}`,
+      currentImageUrl
+    );
+    onApplyImageAndCopy(layer.imageUrl);
+    setPanelStatus(
+      locale === 'zh'
+        ? `已将「${layer.label}」应用为当前底图。`
+        : `Promoted "${layer.label}" as active plate.`
+    );
+  };
+
+  const handleAddPaletteColor = () => {
+    const normalized = normalizeHexColor(newPaletteHex);
+    if (!normalized) return;
+    if (effectiveBrandKit.brandPalette.includes(normalized)) return;
+    updateBrandKit({
+      ...effectiveBrandKit,
+      brandPalette: [...effectiveBrandKit.brandPalette, normalized].slice(0, 5),
+    });
+  };
+
+  const handleRemovePaletteColor = (idx: number) => {
+    updateBrandKit({
+      ...effectiveBrandKit,
+      brandPalette: effectiveBrandKit.brandPalette.filter((_, i) => i !== idx),
+    });
+  };
+
+  const handleAddExtraRefUrl = () => {
+    const cleaned = newExtraRefUrl.trim();
+    if (!cleaned || effectiveBrandKit.extraRefUrls.length >= 3) return;
+    updateBrandKit({
+      ...effectiveBrandKit,
+      extraRefUrls: [...effectiveBrandKit.extraRefUrls, cleaned].slice(0, 3),
+    });
+    setNewExtraRefUrl('');
+  };
+
+  const renderBrandIngredientsTray = () => (
+    <div className="rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-bg)] overflow-hidden">
+      <div className="px-3 py-2 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setBrandKitExpanded((v) => !v)}
+          className="flex items-center gap-1.5 min-w-0 text-left"
+        >
+          <Palette className="w-3.5 h-3.5 text-[var(--lc-light-text)] shrink-0" />
+          <span className="text-[11px] font-semibold text-[var(--lc-light-text)] truncate">
+            {locale === 'zh' ? '品牌视觉套件' : 'Brand Ingredients Kit'}
+          </span>
+          <span className="px-1.5 py-0.5 rounded bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] text-[9px] font-mono text-[var(--lc-light-text-muted)] shrink-0">
+            {effectiveBrandKit.enabled
+              ? locale === 'zh'
+                ? '已锁定'
+                : 'Locked'
+              : locale === 'zh'
+                ? '未锁定'
+                : 'Off'}
+          </span>
+          {brandKitExpanded ? (
+            <ChevronUp className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)] shrink-0" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)] shrink-0" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={effectiveBrandKit.enabled}
+          onClick={() =>
+            updateBrandKit({
+              ...effectiveBrandKit,
+              enabled: !effectiveBrandKit.enabled,
+            })
+          }
+          className={`px-2 py-1 rounded-lg text-[10px] font-semibold inline-flex items-center gap-1 border transition-colors shrink-0 ${
+            effectiveBrandKit.enabled
+              ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] border-[var(--lc-accent)]'
+              : 'bg-[var(--lc-light-surface)] text-[var(--lc-light-text-muted)] border-[var(--lc-light-border-strong)] hover:text-[var(--lc-light-text)]'
+          }`}
+          title={
+            locale === 'zh'
+              ? '跨全部 5 槽位与扩画锁定一致风格'
+              : 'Lock across all 5 slots & reframes'
+          }
+        >
+          {effectiveBrandKit.enabled ? (
+            <Lock className="w-3 h-3" />
+          ) : (
+            <Unlock className="w-3 h-3" />
+          )}
+          <span>{locale === 'zh' ? '全套锁定' : 'Lock All 5'}</span>
+        </button>
+      </div>
+
+      {brandKitExpanded && (
+        <div className="p-3 border-t border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] space-y-2.5 text-[11px]">
+          <div className="text-[10px] text-[var(--lc-light-text-muted)] leading-snug">
+            {locale === 'zh'
+              ? '启用「锁定跨全部 5 槽位与扩画」后，每次重做与 Reframe 都会注入应用图标、主视觉参考图与品牌色板。'
+              : 'Lock across all 5 slots & reframes to inject App Icon, Hero Style, and Palette into every render.'}
+          </div>
+
+          {/* App Icon & Hero Reference Style */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold text-[var(--lc-light-text)]">
+                {locale === 'zh' ? 'App 图标' : 'App Icon'}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="w-8 h-8 rounded-lg overflow-hidden border border-[var(--lc-light-border)] bg-[var(--lc-dark-bg)] shrink-0 flex items-center justify-center">
+                  {effectiveBrandKit.appIconUrl ? (
+                    <SafeImage
+                      src={effectiveBrandKit.appIconUrl}
+                      alt="App icon ingredient"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5 text-[var(--lc-dark-text-muted)]" />
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={effectiveBrandKit.appIconUrl}
+                  onChange={(e) =>
+                    updateBrandKit({
+                      ...effectiveBrandKit,
+                      appIconUrl: e.target.value,
+                    })
+                  }
+                  placeholder="Icon URL..."
+                  className="min-w-0 flex-1 h-8 px-2 text-[10px] bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded-lg text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:outline-none focus:border-[var(--lc-accent)]"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold text-[var(--lc-light-text)]">
+                {locale === 'zh' ? '主视觉参考' : 'Hero Style Ref'}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="w-8 h-8 rounded-lg overflow-hidden border border-[var(--lc-light-border)] bg-[var(--lc-dark-bg)] shrink-0 flex items-center justify-center">
+                  {effectiveBrandKit.heroStyleRefUrl ? (
+                    <SafeImage
+                      src={effectiveBrandKit.heroStyleRefUrl}
+                      alt="Hero style reference"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5 text-[var(--lc-dark-text-muted)]" />
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={effectiveBrandKit.heroStyleRefUrl}
+                  onChange={(e) =>
+                    updateBrandKit({
+                      ...effectiveBrandKit,
+                      heroStyleRefUrl: e.target.value,
+                    })
+                  }
+                  placeholder="Hero Ref URL..."
+                  className="min-w-0 flex-1 h-8 px-2 text-[10px] bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded-lg text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:outline-none focus:border-[var(--lc-accent)]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Brand Palette Swatches (up to 5 hex colors) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold text-[var(--lc-light-text)]">
+                {locale === 'zh' ? '品牌色板 (最多 5 色)' : 'Brand Palette (up to 5)'}
+              </span>
+              {activeTemplate?.palette && activeTemplate.palette.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateBrandKit({
+                      ...effectiveBrandKit,
+                      brandPalette: activeTemplate.palette.slice(0, 5),
+                    })
+                  }
+                  className="text-[10px] font-medium text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]"
+                >
+                  {locale === 'zh' ? '同步模板色' : 'Sync template'}
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {effectiveBrandKit.brandPalette.map((hex, idx) => (
+                <span
+                  key={`${hex}_${idx}`}
+                  className="inline-flex items-center gap-1 pl-1 pr-1.5 py-0.5 rounded-md border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-bg)] text-[10px] font-mono text-[var(--lc-light-text)]"
+                >
+                  <span
+                    className="w-3 h-3 rounded-sm border border-[var(--lc-light-border)] shrink-0"
+                    style={{ backgroundColor: hex }}
+                  />
+                  <span>{hex}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemovePaletteColor(idx)}
+                    className="text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]"
+                    aria-label="Remove color"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </span>
+              ))}
+
+              {effectiveBrandKit.brandPalette.length < 5 && (
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={newPaletteHex}
+                    onChange={(e) => setNewPaletteHex(e.target.value)}
+                    placeholder="#141413"
+                    className="w-16 h-6 px-1.5 text-[10px] font-mono bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded text-[var(--lc-light-text)] focus:outline-none focus:border-[var(--lc-accent)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddPaletteColor}
+                    className="h-6 px-1.5 rounded border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface-subtle)] text-[var(--lc-light-text)] text-[10px] inline-flex items-center"
+                    aria-label="Add palette swatch"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Extra Reference URLs (up to 3) */}
+          <div className="space-y-1">
+            <div className="text-[10px] font-semibold text-[var(--lc-light-text)]">
+              {locale === 'zh'
+                ? `补充参考图 (${effectiveBrandKit.extraRefUrls.length}/3)`
+                : `Extra References (${effectiveBrandKit.extraRefUrls.length}/3)`}
+            </div>
+            {effectiveBrandKit.extraRefUrls.length > 0 && (
+              <div className="space-y-1">
+                {effectiveBrandKit.extraRefUrls.map((url, idx) => (
+                  <div
+                    key={`${url}_${idx}`}
+                    className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)]"
+                  >
+                    <span className="text-[10px] font-mono text-[var(--lc-light-text-muted)] truncate">
+                      {url}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateBrandKit({
+                          ...effectiveBrandKit,
+                          extraRefUrls: effectiveBrandKit.extraRefUrls.filter(
+                            (_, i) => i !== idx
+                          ),
+                        })
+                      }
+                      className="text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)] shrink-0"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {effectiveBrandKit.extraRefUrls.length < 3 && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newExtraRefUrl}
+                  onChange={(e) => setNewExtraRefUrl(e.target.value)}
+                  placeholder={
+                    locale === 'zh' ? '添加额外参考图 URL...' : 'Add extra ref URL...'
+                  }
+                  className="min-w-0 flex-1 h-7 px-2 text-[10px] bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded-lg text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:outline-none focus:border-[var(--lc-accent)]"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddExtraRefUrl}
+                  className="h-7 px-2 rounded-lg border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface-subtle)] text-[10px] font-semibold text-[var(--lc-light-text)] shrink-0"
+                >
+                  {locale === 'zh' ? '添加' : 'Add'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Style Directive */}
+          <input
+            type="text"
+            value={effectiveBrandKit.styleDirective || ''}
+            onChange={(e) =>
+              updateBrandKit({
+                ...effectiveBrandKit,
+                styleDirective: e.target.value,
+              })
+            }
+            placeholder={
+              locale === 'zh'
+                ? '可选：统一质感指令（如：哑光玻璃拟态、暖铜描边）'
+                : 'Optional style directive (e.g. matte editorial, warm bronze rim)'
+            }
+            className="w-full h-7 px-2 text-[10px] bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded-lg text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:outline-none focus:border-[var(--lc-accent)]"
+          />
+        </div>
+      )}
+    </div>
+  );
+
+  const renderResolutionSelector = () => (
+    <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-bg)] px-2.5 py-1.5">
+      <span className="text-[10px] font-semibold text-[var(--lc-light-text-muted)] uppercase tracking-wide shrink-0">
+        {locale === 'zh' ? '输出分辨率' : 'Resolution'}
+      </span>
+      <div className="inline-flex items-center gap-1">
+        {RESOLUTION_OPTIONS.map((opt) => {
+          const active = effectiveImageSize === opt.tier;
+          return (
+            <button
+              key={opt.tier}
+              type="button"
+              disabled={isWorking}
+              onClick={() => handleSelectImageSize(opt.tier)}
+              className={`h-6 px-2 rounded-md text-[10px] font-mono tabular-nums transition-colors inline-flex items-center gap-1 ${
+                active
+                  ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] font-semibold'
+                  : 'bg-[var(--lc-light-surface)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
+              }`}
+            >
+              <span>{opt.label}</span>
+              <span className="opacity-75">{opt.cost}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 
   return (
     <aside className="w-full lg:w-[410px] xl:w-[440px] shrink-0 bg-[var(--lc-light-surface)] border-t lg:border-t-0 lg:border-l border-[var(--lc-light-border)] flex flex-col lg:h-[calc(100vh-56px)] lg:sticky lg:top-14">
@@ -586,6 +1362,8 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
               </button>
             </div>
 
+            {renderResolutionSelector()}
+
             {onBatchRemakeAll && (
               <button
                 type="button"
@@ -615,6 +1393,9 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
               </button>
             )}
           </div>
+
+          {/* Brand Ingredients Kit Tray (Compare Tab) */}
+          {renderBrandIngredientsTray()}
 
           {/* Dynamic-Aspect Visual Comparison */}
           <div
@@ -851,25 +1632,56 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       {/* TAB 2: LAYERED & LOCAL REGION PRECISION EDITING */}
       {activeTab === 'layers' && (
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
-          {/* Interactive Local Region Mask Canvas with Dynamic Aspect Ratio */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-[var(--lc-light-text)] inline-flex items-center gap-1">
-                <Crop className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)]" />
-                {locale === 'zh'
-                  ? '拖拽框选局部区域（不框选则改整层）'
-                  : 'Drag to mask local region (optional)'}
+          {/* Resolution + Brand Kit Controls */}
+          <div className="space-y-2">
+            {renderResolutionSelector()}
+            {renderBrandIngredientsTray()}
+          </div>
+
+          {/* Interactive Local Region Mask & Element Detect Canvas */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-semibold text-[var(--lc-light-text)] inline-flex items-center gap-1 min-w-0 truncate">
+                <Crop className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)] shrink-0" />
+                <span className="truncate">
+                  {moveMode
+                    ? locale === 'zh'
+                      ? '拖拽移动目标位置 (from → to)'
+                      : 'Drag to position target (from → to)'
+                    : locale === 'zh'
+                      ? '点击识别元素或拖拽硬遮罩'
+                      : 'Click element or drag hard mask'}
+                </span>
               </span>
-              {regionBox && (
+
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setRegionBox(null)}
-                  className="text-[10px] text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)] inline-flex items-center gap-0.5"
+                  disabled={isWorking}
+                  onClick={() => void handleDetectElements()}
+                  className="h-6 px-2 rounded-md border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] disabled:opacity-50 text-[10px] font-semibold text-[var(--lc-light-text)] inline-flex items-center gap-1 transition-colors"
                 >
-                  <X className="w-3 h-3" />
-                  {locale === 'zh' ? '清除' : 'Clear'}
+                  {activeOperation === 'detect' ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <ScanSearch className="w-3 h-3" />
+                  )}
+                  <span>
+                    {locale === 'zh' ? '识别元素' : 'Auto-Detect'}
+                  </span>
                 </button>
-              )}
+
+                {regionBox && (
+                  <button
+                    type="button"
+                    onClick={clearSelectionAndMove}
+                    className="h-6 px-1.5 rounded-md text-[10px] text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)] inline-flex items-center gap-0.5"
+                  >
+                    <X className="w-3 h-3" />
+                    {locale === 'zh' ? '清除' : 'Clear'}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div
@@ -878,7 +1690,9 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
               style={{ aspectRatio: aspectMeta.cssAspectRatio }}
-              className={`relative mx-auto ${regionCanvasWidthClass} rounded-xl overflow-hidden border border-[var(--lc-light-border-strong)] bg-[var(--lc-dark-bg)] select-none cursor-crosshair touch-none`}
+              className={`relative mx-auto ${regionCanvasWidthClass} rounded-xl overflow-hidden border border-[var(--lc-light-border-strong)] bg-[var(--lc-dark-bg)] select-none ${
+                moveMode ? 'cursor-move' : 'cursor-crosshair'
+              } touch-none`}
             >
               <SafeImage
                 src={currentImageUrl}
@@ -890,6 +1704,47 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                   <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent-on-dark)]/30 to-transparent animate-scan-sweep" />
                 </div>
               )}
+
+              {/* Clickable Auto-Detected Bounding Boxes (skip full-canvas background boxes; disable pointer capture during Move Mode) */}
+              {detectedElements
+                .filter(
+                  (el) =>
+                    el.layerKind !== 'background' &&
+                    !(el.box.w >= 95 && el.box.h >= 95)
+                )
+                .map((el) => {
+                  const isSelected = selectedElementId === el.id;
+                  return (
+                    <button
+                      key={el.id}
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSelectDetectedElement(el);
+                      }}
+                      style={{
+                        left: `${el.box.x}%`,
+                        top: `${el.box.y}%`,
+                        width: `${el.box.w}%`,
+                        height: `${el.box.h}%`,
+                      }}
+                      className={`absolute border border-dashed border-[var(--lc-accent-on-dark)] rounded-sm transition-colors text-left ${
+                        moveMode ? 'pointer-events-none ' : ''
+                      }${
+                        isSelected
+                          ? 'bg-[var(--lc-dark-bg)]/20 ring-1 ring-[var(--lc-accent-on-dark)]'
+                          : 'bg-transparent hover:bg-[var(--lc-dark-bg)]/25'
+                      }`}
+                    >
+                      <span className="absolute -top-4 left-0 px-1 py-0.5 rounded bg-[var(--lc-dark-bg)]/90 border border-[var(--lc-dark-border-strong)] text-[var(--lc-dark-text)] text-[8px] font-mono leading-none whitespace-nowrap">
+                        {el.label}
+                      </span>
+                    </button>
+                  );
+                })}
+
+              {/* Selected Region / fromBox */}
               {regionBox && (
                 <div
                   style={{
@@ -898,14 +1753,178 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                     width: `${regionBox.w}%`,
                     height: `${regionBox.h}%`,
                   }}
-                  className="absolute border-2 border-dashed border-[var(--lc-accent-on-dark)] bg-[var(--lc-dark-bg)]/35 rounded-sm pointer-events-none"
+                  className="absolute border-2 border-dashed border-[var(--lc-accent-on-dark)] bg-[var(--lc-dark-bg)]/30 rounded-sm pointer-events-none"
                 >
                   <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-[var(--lc-dark-bg)] border border-[var(--lc-dark-border-strong)] text-[var(--lc-dark-text)] text-[9px] font-mono tabular-nums whitespace-nowrap">
+                    {moveMode ? 'FROM ' : ''}
                     {Math.round(regionBox.w)}%×{Math.round(regionBox.h)}%
                   </span>
                 </div>
               )}
+
+              {/* Move Mode Target Box (toBox) + Architectural SVG Vector Arrow */}
+              {moveMode && regionBox && toBox && (
+                <>
+                  <svg
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    className="absolute inset-0 w-full h-full pointer-events-none"
+                  >
+                    <defs>
+                      <marker
+                        id={arrowMarkerId}
+                        markerWidth="6"
+                        markerHeight="6"
+                        refX="5"
+                        refY="3"
+                        orient="auto"
+                      >
+                        <path
+                          d="M0,0 L6,3 L0,6 Z"
+                          fill="var(--lc-accent-on-dark)"
+                        />
+                      </marker>
+                    </defs>
+                    <circle
+                      cx={regionBox.x + regionBox.w / 2}
+                      cy={regionBox.y + regionBox.h / 2}
+                      r="1.6"
+                      fill="var(--lc-accent-on-dark)"
+                    />
+                    <line
+                      x1={regionBox.x + regionBox.w / 2}
+                      y1={regionBox.y + regionBox.h / 2}
+                      x2={toBox.x + toBox.w / 2}
+                      y2={toBox.y + toBox.h / 2}
+                      stroke="var(--lc-accent-on-dark)"
+                      strokeWidth="1.2"
+                      strokeDasharray="2 1.5"
+                      markerEnd={`url(#${arrowMarkerId})`}
+                    />
+                  </svg>
+
+                  <div
+                    style={{
+                      left: `${toBox.x}%`,
+                      top: `${toBox.y}%`,
+                      width: `${toBox.w}%`,
+                      height: `${toBox.h}%`,
+                    }}
+                    className="absolute border-2 border-[var(--lc-accent-on-dark)] bg-[var(--lc-dark-surface)]/25 rounded-sm pointer-events-none"
+                  >
+                    <span className="absolute -bottom-5 right-0 px-1.5 py-0.5 rounded bg-[var(--lc-dark-bg)] border border-[var(--lc-dark-border-strong)] text-[var(--lc-dark-text)] text-[9px] font-mono tabular-nums whitespace-nowrap">
+                      TO {Math.round(toBox.x)}%,{Math.round(toBox.y)}%
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
+
+            {/* Detected Elements Quick-Select Pills */}
+            {detectedElements.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                {detectedElements.map((el) => {
+                  const active = selectedElementId === el.id;
+                  return (
+                    <button
+                      key={el.id}
+                      type="button"
+                      onClick={() => handleSelectDetectedElement(el)}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-mono border transition-colors ${
+                        active
+                          ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] border-[var(--lc-accent)]'
+                          : 'bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
+                      }`}
+                    >
+                      {el.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Move Mode Toggle + Coordinate Fine-Tuner */}
+            {regionBox && (
+              <div className="rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-bg)] p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Move className="w-3.5 h-3.5 text-[var(--lc-light-text)] shrink-0" />
+                    <span className="text-[11px] font-semibold text-[var(--lc-light-text)] truncate">
+                      {selectedElementLabel
+                        ? selectedElementLabel
+                        : locale === 'zh'
+                          ? '已选硬遮罩区'
+                          : 'Selected Mask Region'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleMoveMode}
+                    className={`h-6 px-2 rounded-md text-[10px] font-semibold inline-flex items-center gap-1 border transition-colors shrink-0 ${
+                      moveMode
+                        ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] border-[var(--lc-accent)]'
+                        : 'bg-[var(--lc-light-surface)] text-[var(--lc-light-text)] border-[var(--lc-light-border-strong)] hover:bg-[var(--lc-light-surface-subtle)]'
+                    }`}
+                  >
+                    <ArrowRight className="w-3 h-3" />
+                    <span>
+                      {moveMode
+                        ? locale === 'zh'
+                          ? '移动模式已开 (from → to)'
+                          : 'Move Mode ON'
+                        : locale === 'zh'
+                          ? '移动位置 (from → to)'
+                          : 'Move Mode (from → to)'}
+                    </span>
+                  </button>
+                </div>
+
+                {moveMode && toBox && (
+                  <div className="grid grid-cols-4 gap-1.5 pt-1">
+                    {(
+                      [
+                        { key: 'x', label: 'To X%' },
+                        { key: 'y', label: 'To Y%' },
+                        { key: 'w', label: 'To W%' },
+                        { key: 'h', label: 'To H%' },
+                      ] as const
+                    ).map((field) => (
+                      <label key={field.key} className="space-y-0.5">
+                        <span className="block text-[9px] font-mono text-[var(--lc-light-text-muted)]">
+                          {field.label}
+                        </span>
+                        <input
+                          type="number"
+                          min={field.key === 'w' || field.key === 'h' ? 2 : 0}
+                          max={100}
+                          step={1}
+                          value={Math.round(toBox[field.key])}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setToBox((prev) => {
+                              if (!prev) return prev;
+                              if (field.key === 'w') {
+                                const w = clampPercent(val, 2, 100 - prev.x);
+                                return { ...prev, w };
+                              }
+                              if (field.key === 'h') {
+                                const h = clampPercent(val, 2, 100 - prev.y);
+                                return { ...prev, h };
+                              }
+                              if (field.key === 'x') {
+                                return { ...prev, x: clampPercent(val, 0, 100 - prev.w) };
+                              }
+                              return { ...prev, y: clampPercent(val, 0, 100 - prev.h) };
+                            });
+                          }}
+                          className="w-full h-6 px-1.5 text-[10px] font-mono tabular-nums bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] rounded text-[var(--lc-light-text)] focus:outline-none focus:border-[var(--lc-accent)]"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 4 Visual Layers Stack */}
@@ -942,15 +1961,39 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
             </div>
           </div>
 
-          {/* Custom Local Edit Prompt */}
+          {/* In-Place Text Edit for Headline / Banner + Custom Local Edit Prompt */}
           <div className="space-y-1.5">
+            {(selectedLayerKind === 'headline' || selectedLayerKind === 'banner') && (
+              <div className="space-y-1">
+                <label className="text-[10px] font-semibold text-[var(--lc-light-text)] inline-flex items-center gap-1">
+                  <Type className="w-3 h-3 text-[var(--lc-light-text-muted)]" />
+                  <span>
+                    {locale === 'zh'
+                      ? '原位替换标题/横幅文案'
+                      : 'In-Place Headline / Banner Copy'}
+                  </span>
+                </label>
+                <input
+                  type="text"
+                  value={inPlaceText}
+                  onChange={(e) => setInPlaceText(e.target.value)}
+                  placeholder={
+                    locale === 'zh'
+                      ? '输入要替换的新标题文案...'
+                      : 'Enter replacement headline / banner text...'
+                  }
+                  className="w-full h-8 px-2.5 text-xs bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded-xl text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:bg-[var(--lc-light-surface)] focus:outline-none focus:border-[var(--lc-accent)]"
+                />
+              </div>
+            )}
+
             <textarea
               rows={2}
               value={layerInstruction}
               onChange={(e) => setLayerInstruction(e.target.value)}
               placeholder={
                 locale === 'zh'
-                  ? `描述对「${activeLayer?.name}」${regionBox ? '框选区域' : ''}的局部修改...`
+                  ? `描述对「${activeLayer?.name}」${regionBox ? '硬遮罩区域' : ''}的局部修改...`
                   : `Describe your edit for "${activeLayer?.name}"...`
               }
               className="w-full p-2.5 text-xs bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded-xl text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:bg-[var(--lc-light-surface)] focus:outline-none focus:border-[var(--lc-accent)] resize-none"
@@ -970,11 +2013,162 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
               {activeOperation === 'layer'
                 ? locale === 'zh'
                   ? 'Nano Banana 3 正在局部重绘...'
-                  : 'Editing layer...'
-                : locale === 'zh'
-                  ? `Banana 3 精修「${activeLayer?.name}」${regionBox ? '（框选区）' : ''}`
-                  : `Edit "${activeLayer?.name}" Layer`}
+                  : 'Editing masked layer...'
+                : activeMoveInstruction
+                  ? locale === 'zh'
+                    ? `执行空间移动 (${effectiveImageSize})`
+                    : `Apply Move (${effectiveImageSize})`
+                  : locale === 'zh'
+                    ? `Banana 3 精修「${activeLayer?.name}」${regionBox ? '（硬遮罩）' : ''}`
+                    : `Edit "${activeLayer?.name}" (${effectiveImageSize})`}
             </button>
+          </div>
+
+          {/* RGBA Layer Decomposition Section ($0.12) */}
+          <div className="pt-2.5 border-t border-[var(--lc-light-border)] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-[var(--lc-light-text)]">
+                  {locale === 'zh' ? 'RGBA 透明图层拆解' : 'RGBA Layer Decomposition'}
+                </div>
+                <div className="text-[10px] font-mono text-[var(--lc-light-text-muted)]">
+                  $0.12 · Gemini Nano Banana 3
+                </div>
+              </div>
+              <div className="inline-flex items-center gap-1 rounded-lg bg-[var(--lc-light-bg)] p-0.5 border border-[var(--lc-light-border)] shrink-0">
+                {(
+                  [
+                    { id: 'layers', label: locale === 'zh' ? '全分层' : 'Layers' },
+                    { id: 'cutout', label: locale === 'zh' ? '抠主体' : 'Cutout' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setDecomposeMode(m.id)}
+                    className={`h-6 px-2 rounded text-[10px] font-semibold transition-colors ${
+                      decomposeMode === m.id
+                        ? 'bg-[var(--lc-light-surface)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)]'
+                        : 'text-[var(--lc-light-text-muted)]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isWorking}
+              onClick={() => void handleDecomposeLayers()}
+              className="w-full h-9 px-3 rounded-xl border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] disabled:opacity-50 text-[var(--lc-light-text)] text-xs font-semibold inline-flex items-center justify-between transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                {activeOperation === 'decompose' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Layers className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {locale === 'zh' ? '拆解 RGBA 透明图层' : 'Decompose RGBA Layers'}
+                </span>
+              </span>
+              <span className="font-mono text-[10px] text-[var(--lc-light-text-muted)] tabular-nums">
+                $0.12
+              </span>
+            </button>
+
+            {effectiveDecomposedLayers.length > 0 && (
+              <div className="space-y-1.5">
+                {effectiveDecomposedLayers.map((layer) => (
+                  <div
+                    key={layer.id}
+                    className={`flex items-center gap-2 p-2 rounded-xl border transition-opacity ${
+                      layer.visible
+                        ? 'border-[var(--lc-light-border)] bg-[var(--lc-light-bg)]'
+                        : 'border-[var(--lc-light-border)] bg-[var(--lc-light-surface-subtle)] opacity-60'
+                    }`}
+                  >
+                    <div
+                      style={{ aspectRatio: aspectMeta.cssAspectRatio }}
+                      className="w-8 rounded-md overflow-hidden border border-[var(--lc-light-border-strong)] bg-[var(--lc-dark-bg)] shrink-0"
+                    >
+                      <SafeImage
+                        src={layer.imageUrl}
+                        alt={layer.label}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-[var(--lc-light-text)] truncate">
+                          {layer.label}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] text-[9px] font-mono uppercase text-[var(--lc-light-text-muted)] shrink-0">
+                          {layer.role}
+                        </span>
+                      </div>
+                      <div className="text-[9px] font-mono text-[var(--lc-light-text-muted)]">
+                        #{layer.index} · {layer.hasAlpha ? 'RGBA' : 'RGB'}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleLayerVisibility(layer.id)}
+                        className="w-7 h-7 rounded-lg border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] text-[var(--lc-light-text)] inline-flex items-center justify-center"
+                        title={layer.visible ? 'Hide layer' : 'Show layer'}
+                      >
+                        {layer.visible ? (
+                          <Eye className="w-3.5 h-3.5" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)]" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handlePromoteLayerPlate(layer)}
+                        className="h-7 px-2 rounded-lg border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] text-[10px] font-semibold text-[var(--lc-light-text)]"
+                      >
+                        {locale === 'zh' ? '应用' : 'Use Plate'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* AI Reframe Selector (9:16 | 3:4 | 16:9 | 1:1) */}
+          <div className="pt-2.5 border-t border-[var(--lc-light-border)] space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-[var(--lc-light-text)]">
+                {locale === 'zh' ? 'AI 智能扩画重构比例' : 'AI Reframe Aspect Ratio'}
+              </span>
+              <span className="text-[10px] font-mono text-[var(--lc-light-text-muted)]">
+                {effectiveImageSize}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {REFRAME_RATIOS.map((item) => (
+                <button
+                  key={item.ratio}
+                  type="button"
+                  disabled={isWorking}
+                  onClick={() => void handleReframe(item.ratio)}
+                  className="h-8 rounded-lg border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface)] hover:bg-[var(--lc-light-surface-subtle)] disabled:opacity-50 text-[11px] font-mono font-semibold text-[var(--lc-light-text)] inline-flex items-center justify-center transition-colors"
+                >
+                  {activeOperation === 'reframe' ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    item.label
+                  )}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Version History / Revert Strip */}

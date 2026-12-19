@@ -1,4 +1,9 @@
-import type { ListingProject, PlatformId } from '../types/storeListing';
+import type {
+  BrandIngredientsKit,
+  ListingProject,
+  PlatformId,
+  StoreTemplate,
+} from '../types/storeListing';
 
 export type BillingCycle = 'monthly' | 'annual';
 export type PlanId = 'starter' | 'pro' | 'enterprise';
@@ -346,6 +351,47 @@ export function applyTemplateBlueprintToProject(
       screenshots: patchSlots(project.harmonyOs.screenshots, true),
     },
     updatedAtIso: new Date().toISOString(),
+  };
+}
+
+export function resolveBrandPaletteForProject(
+  project: ListingProject,
+  activeTemplate?: Pick<StoreTemplate, 'palette'>
+): string[] {
+  const kitPalette = project.brandIngredients?.brandPalette?.filter(Boolean) || [];
+  if (kitPalette.length > 0) return kitPalette.slice(0, 5);
+  const tplPalette = activeTemplate?.palette?.filter(Boolean) || [];
+  if (tplPalette.length > 0) return tplPalette.slice(0, 5);
+  return ['#141413', '#F5F4F1', '#D97757'];
+}
+
+export function createDefaultBrandIngredients(
+  project: ListingProject,
+  activeTemplate?: Pick<StoreTemplate, 'palette' | 'typographyStyle' | 'realListing'>
+): BrandIngredientsKit {
+  const existing = project.brandIngredients;
+  const appIconUrl =
+    existing?.appIconUrl ||
+    project.apple.iconUrl ||
+    project.googlePlay.iconUrl ||
+    project.harmonyOs.iconUrl ||
+    '';
+  const heroStyleRefUrl =
+    existing?.heroStyleRefUrl ||
+    project.uploadedRawScreenshots[0] ||
+    project.apple.screenshots[0]?.imageUrl ||
+    activeTemplate?.realListing?.screenshots?.[0] ||
+    '';
+  const extraRefUrls = (existing?.extraRefUrls || []).filter(Boolean).slice(0, 3);
+  const brandPalette = resolveBrandPaletteForProject(project, activeTemplate);
+
+  return {
+    enabled: existing?.enabled ?? false,
+    appIconUrl,
+    heroStyleRefUrl,
+    extraRefUrls,
+    brandPalette,
+    styleDirective: existing?.styleDirective ?? activeTemplate?.typographyStyle ?? '',
   };
 }
 

@@ -109,6 +109,12 @@
         "harmonyOs": {
           "type": "object"
         },
+        "brandIngredients": {
+          "type": "object"
+        },
+        "translations": {
+          "type": "object"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

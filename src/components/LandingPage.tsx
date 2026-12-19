@@ -538,7 +538,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       alt={appTitle}
                       className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
                     />
-                    <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/85 via-black/35 to-transparent">
+                    <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-[var(--lc-dark-bg)]/85 via-[var(--lc-dark-bg)]/35 to-transparent">
                       <div className="flex items-center gap-2">
                         {tpl.realListing?.iconUrl && (
                           <div className="w-7 h-7 rounded-lg overflow-hidden border border-[var(--lc-dark-border-strong)] shrink-0">
@@ -617,7 +617,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             className="w-full h-full object-cover"
                           />
                         </div>
-                        <div className="absolute inset-0 bg-gradient-to-b from-transparent via-white/10 to-transparent animate-scan-sweep pointer-events-none" />
+                        <div className="absolute inset-0 bg-gradient-to-b from-transparent via-[var(--lc-dark-text)]/10 to-transparent animate-scan-sweep pointer-events-none" />
                       </div>
                     )}
 

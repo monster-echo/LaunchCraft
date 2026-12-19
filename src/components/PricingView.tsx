@@ -277,7 +277,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[var(--lc-dark-bg)]/55 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div className="bg-[var(--lc-light-surface)] rounded-3xl border border-[var(--lc-light-border)] max-w-sm w-full p-6 space-y-5 animate-fade-up shadow-2xl">
             <div className="flex items-center justify-between">

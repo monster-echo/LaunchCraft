@@ -119,6 +119,27 @@ function sanitizeSlug(raw: string): string {
   return cleaned || 'my-app';
 }
 
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (v !== undefined) {
+          out[k] = stripUndefined(v);
+        }
+      }
+      return out as T;
+    }
+  }
+  return value;
+}
+
 export async function ensureUserProfile(user: User) {
   const userId = sanitizeId(user.uid);
   const path = `users/${userId}`;
@@ -174,6 +195,16 @@ export async function fetchUserProjects(uid: string): Promise<ListingProject[]> 
         apple: data.apple,
         googlePlay: data.googlePlay,
         harmonyOs: data.harmonyOs,
+        ...(data.brandIngredients &&
+        typeof data.brandIngredients === 'object' &&
+        !Array.isArray(data.brandIngredients)
+          ? { brandIngredients: data.brandIngredients }
+          : {}),
+        ...(data.translations &&
+        typeof data.translations === 'object' &&
+        !Array.isArray(data.translations)
+          ? { translations: data.translations }
+          : {}),
         updatedAtIso:
           typeof data.updatedAt?.toDate === 'function'
             ? data.updatedAt.toDate().toISOString()
@@ -188,41 +219,81 @@ export async function fetchUserProjects(uid: string): Promise<ListingProject[]> 
 export async function saveProjectToCloud(project: ListingProject, uid: string): Promise<string> {
   const docId = sanitizeId(project.id);
   const path = `projects/${docId}`;
-  // Strip any oversized data URLs from screenshots before writing to Firestore (1MB doc cap)
-  const compactUrl = (url: string) =>
+  // Strip any oversized data URLs from screenshots/layers/brand refs before writing to Firestore (1MB doc cap)
+  const compactUrl = (url?: string) =>
     url && url.startsWith('data:') ? '' : (url || '').slice(0, 500);
+
+  const compactSlot = (s: ListingProject['apple']['screenshots'][number]) => ({
+    ...s,
+    imageUrl: compactUrl(s.imageUrl),
+    ...(Array.isArray(s.decomposedLayers)
+      ? {
+          decomposedLayers: s.decomposedLayers.slice(0, 12).map((layer) => ({
+            ...layer,
+            imageUrl: compactUrl(layer.imageUrl),
+          })),
+        }
+      : {}),
+  });
 
   const compactApple = {
     ...project.apple,
     iconUrl: compactUrl(project.apple.iconUrl),
     headerUrl: compactUrl(project.apple.headerUrl),
     searchBannerUrl: compactUrl(project.apple.searchBannerUrl),
-    screenshots: project.apple.screenshots.slice(0, 10).map((s) => ({
-      ...s,
-      imageUrl: compactUrl(s.imageUrl),
-    })),
+    screenshots: project.apple.screenshots.slice(0, 10).map(compactSlot),
   };
 
   const compactPlay = {
     ...project.googlePlay,
     iconUrl: compactUrl(project.googlePlay.iconUrl),
     featureGraphicUrl: compactUrl(project.googlePlay.featureGraphicUrl),
-    screenshots: project.googlePlay.screenshots.slice(0, 8).map((s) => ({
-      ...s,
-      imageUrl: compactUrl(s.imageUrl),
-    })),
+    screenshots: project.googlePlay.screenshots.slice(0, 8).map(compactSlot),
   };
 
   const compactHarmony = {
     ...project.harmonyOs,
     iconUrl: compactUrl(project.harmonyOs.iconUrl),
-    screenshots: project.harmonyOs.screenshots.slice(0, 10).map((s) => ({
-      ...s,
-      imageUrl: compactUrl(s.imageUrl),
-    })),
+    screenshots: project.harmonyOs.screenshots.slice(0, 10).map(compactSlot),
   };
 
-  const payload = {
+  const compactBrandIngredients = project.brandIngredients
+    ? {
+        enabled: Boolean(project.brandIngredients.enabled),
+        appIconUrl: compactUrl(project.brandIngredients.appIconUrl),
+        heroStyleRefUrl: compactUrl(project.brandIngredients.heroStyleRefUrl),
+        extraRefUrls: Array.isArray(project.brandIngredients.extraRefUrls)
+          ? project.brandIngredients.extraRefUrls
+              .slice(0, 3)
+              .map((u) => compactUrl(u))
+              .filter(Boolean)
+          : [],
+        brandPalette: Array.isArray(project.brandIngredients.brandPalette)
+          ? project.brandIngredients.brandPalette.slice(0, 5).map((c) => String(c).slice(0, 32))
+          : [],
+        ...(project.brandIngredients.styleDirective !== undefined
+          ? { styleDirective: String(project.brandIngredients.styleDirective).slice(0, 500) }
+          : {}),
+      }
+    : undefined;
+
+  const compactTranslations = project.translations
+    ? Object.fromEntries(
+        Object.entries(project.translations)
+          .filter(([, bundle]) => bundle && typeof bundle === 'object')
+          .map(([localeKey, bundle]) => [
+            localeKey,
+            {
+              ...bundle,
+              locale: String(bundle.locale || localeKey).slice(0, 24),
+              dir: bundle.dir === 'rtl' ? 'rtl' : 'ltr',
+              slots: Array.isArray(bundle.slots) ? bundle.slots.slice(0, 10) : [],
+            },
+          ])
+      )
+    : undefined;
+
+  const cleanPayload = stripUndefined({
     name: project.name.trim().slice(0, 80) || 'Untitled App',
     slug: sanitizeSlug(project.slug || project.name),
     productType: project.productType,
@@ -235,6 +306,12 @@ export async function saveProjectToCloud(project: ListingProject, uid: string): 
     apple: compactApple,
     googlePlay: compactPlay,
     harmonyOs: compactHarmony,
+    ...(compactBrandIngredients ? { brandIngredients: compactBrandIngredients } : {}),
+    ...(compactTranslations ? { translations: compactTranslations } : {}),
+  });
+
+  const payload = {
+    ...cleanPayload,
     updatedAt: serverTimestamp(),
   };
 
