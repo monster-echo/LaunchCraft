@@ -1,0 +1,6 @@
+{
+  "name": "LaunchCraft Studio",
+  "description": "Pre-launch App Store, Google Play, and HarmonyOS AppGallery asset studio with GitHub repository analysis, Nano Banana 3 visual generation, storefront mirror preview, compliance validation, and live Web MCP export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
