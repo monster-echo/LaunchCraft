@@ -56,6 +56,7 @@ import {
   renderTemplatesIndexHtml,
   renderVsAppScreensHtml,
 } from './src/utils/seoRenderer';
+import { StoreImageCache } from './src/utils/imageCacheStore';
 import {
   clampTranslationBundle,
   resolveLocaleSpec,
@@ -82,6 +83,8 @@ const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : __dirname;
 const GENERATED_DIR = path.resolve(DATA_DIR, 'generated_assets');
 const MCP_DIR = path.resolve(DATA_DIR, 'mcp_packages');
+const IMAGE_CACHE_DIR = path.resolve(DATA_DIR, 'image_cache');
+const storeImageCache = new StoreImageCache(IMAGE_CACHE_DIR);
 const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-helium';
 const GEMINI_IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-3';
 const GEMINI_VIDEO_MODEL = process.env.GEMINI_VIDEO_MODEL || 'gemini-omni-1.2-flash';
@@ -743,6 +746,32 @@ async function startServer() {
         video: GEMINI_VIDEO_MODEL,
       },
     });
+  });
+
+  // 0a. Trusted App Store / Google Play Image Disk Cache Proxy (WebP resize + 30d immutable CDN headers)
+  app.get('/api/media/cache', async (req, res) => {
+    const rawUrl = String(req.query.url || '').trim();
+    const width = req.query.w ? Number(req.query.w) : undefined;
+    if (!rawUrl || !isTrustedStoreImageUrl(rawUrl)) {
+      res.status(400).json({ error: 'Only trusted Apple App Store and Google Play CDN URLs are allowed.' });
+      return;
+    }
+    try {
+      const cached = await storeImageCache.getOrFetch(rawUrl, width);
+      if (req.get('if-none-match') === cached.etag) {
+        res.status(304).end();
+        return;
+      }
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
+      res.setHeader('ETag', cached.etag);
+      res.setHeader('X-LaunchCraft-Cache', cached.cacheStatus);
+      res.send(cached.buffer);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to fetch cached store image.',
+      });
+    }
   });
 
   // 0b. Universal Billing (Creem / Lemon Squeezy — Non-Expiring Credit Packs & Subscriptions)

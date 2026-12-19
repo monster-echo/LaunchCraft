@@ -6,6 +6,24 @@ interface SafeImageProps {
   alt: string;
   className?: string;
   fallbackLabel?: string;
+  /** Target thumbnail width for cached App Store / Play CDN proxy (0 = original full-res) */
+  cacheWidth?: number;
+}
+
+function toCachedStoreProxyUrl(rawUrl: string, cacheWidth: number): string {
+  if (!rawUrl || !/^https:\/\//i.test(rawUrl)) return rawUrl;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    const isTrustedStoreCdn =
+      host.endsWith('.mzstatic.com') ||
+      host === 'mzstatic.com' ||
+      host === 'play-lh.googleusercontent.com';
+    if (!isTrustedStoreCdn) return rawUrl;
+    const widthParam = cacheWidth >= 64 ? `&w=${Math.round(cacheWidth)}` : '';
+    return `/api/media/cache?url=${encodeURIComponent(rawUrl)}${widthParam}`;
+  } catch {
+    return rawUrl;
+  }
 }
 
 export function SafeImage({
@@ -13,12 +31,16 @@ export function SafeImage({
   alt,
   className = '',
   fallbackLabel,
+  cacheWidth = 540,
 }: SafeImageProps) {
+  const proxied = toCachedStoreProxyUrl(src, cacheWidth);
+  const [activeSrc, setActiveSrc] = useState(proxied);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    setActiveSrc(toCachedStoreProxyUrl(src, cacheWidth));
     setFailed(false);
-  }, [src]);
+  }, [src, cacheWidth]);
 
   if (!src || failed) {
     return (
@@ -40,10 +62,19 @@ export function SafeImage({
 
   return (
     <img
-      src={src}
+      src={activeSrc}
       alt={alt}
+      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => {
+        // Fallback once to direct CDN URL if proxy fails
+        if (activeSrc !== src) {
+          setActiveSrc(src);
+        } else {
+          setFailed(true);
+        }
+      }}
       className={className}
     />
   );
