@@ -40,15 +40,6 @@ const INDIE_GITHUB_URL = 'https://github.com/monster-echo/LaunchCraft';
 const HERO_BEFORE_IMG = SCREWOUT_REAL_ASSETS.slot1;
 const HERO_AFTER_IMG = SCREWOUT_REAL_ASSETS.slot1Remake;
 
-const MARQUEE_FALLBACK_IMGS = [
-  SCREWOUT_REAL_ASSETS.slot1Remake,
-  SCREWOUT_REAL_ASSETS.slot1,
-  SCREWOUT_REAL_ASSETS.slot2,
-  SCREWOUT_REAL_ASSETS.slot3,
-  SCREWOUT_REAL_ASSETS.slot4,
-  SCREWOUT_REAL_ASSETS.slot5,
-];
-
 const CATEGORY_EN_MAP: Record<string, string> = {
   '休闲益智游戏': 'Puzzle Games',
   '社交棋盘游戏': 'Board Games',
@@ -240,7 +231,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     }
   };
 
-  const marqueeItems = [...templates.slice(0, 12), ...templates.slice(0, 12)];
+  const liveTemplates = templates
+    .filter((t) => Boolean(t.realListing?.screenshots?.[0]))
+    .slice(0, 12);
+  const marqueeItems = liveTemplates.length > 0 ? [...liveTemplates, ...liveTemplates] : [];
 
   const copy =
     locale === 'zh'
@@ -513,58 +507,66 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
 
         <div className="marquee-mask overflow-hidden">
-          <div className="animate-marquee gap-4 px-4">
-            {marqueeItems.map((tpl, idx) => {
-              const realShots = tpl.realListing?.screenshots || [];
-              const safePreview =
-                tpl.previewUrl && !tpl.previewUrl.startsWith('/src/assets/images/')
-                  ? tpl.previewUrl
-                  : MARQUEE_FALLBACK_IMGS[idx % MARQUEE_FALLBACK_IMGS.length];
-              const previewImg = realShots[0] || safePreview;
-              const appTitle =
-                tpl.realListing?.trackName ||
-                (locale === 'en' && tpl.nameEn ? tpl.nameEn : tpl.name);
-              const categoryLabel = formatTemplateCategory(tpl, locale);
-              return (
-                <button
-                  key={`${tpl.id}_${idx}`}
-                  type="button"
-                  onClick={() => onEnterStudio(tpl.id)}
-                  className="group w-[196px] sm:w-[214px] shrink-0 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] hover:border-[var(--lc-dark-border-strong)] p-2 text-left transition-all duration-300 hover:-translate-y-1"
+          {marqueeItems.length === 0 ? (
+            <div className="flex gap-4 px-4 overflow-hidden">
+              {Array.from({ length: 8 }).map((_, idx) => (
+                <div
+                  key={`skeleton_${idx}`}
+                  className="w-[196px] sm:w-[214px] shrink-0 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] p-2"
                 >
-                  <div className="relative aspect-[9/16] rounded-xl overflow-hidden bg-[var(--lc-dark-bg)]">
-                    <SafeImage
-                      src={previewImg}
-                      alt={appTitle}
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
-                    />
-                    <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-[var(--lc-dark-bg)]/85 via-[var(--lc-dark-bg)]/35 to-transparent">
-                      <div className="flex items-center gap-2">
-                        {tpl.realListing?.iconUrl && (
-                          <div className="w-7 h-7 rounded-lg overflow-hidden border border-[var(--lc-dark-border-strong)] shrink-0">
-                            <SafeImage
-                              src={tpl.realListing.iconUrl}
-                              alt={appTitle}
-                              className="w-full h-full object-cover"
-                            />
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-[var(--lc-dark-text)] truncate">
-                            {appTitle}
-                          </div>
-                          <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)] truncate">
-                            {tpl.realListing?.rating ? `★ ${tpl.realListing.rating} · ` : ''}
-                            {categoryLabel}
+                  <div className="aspect-[9/16] rounded-xl bg-[var(--lc-dark-bg)] animate-pulse" />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="animate-marquee gap-4 px-4">
+              {marqueeItems.map((tpl, idx) => {
+                const previewImg = tpl.realListing?.screenshots?.[0] || '';
+                const appTitle =
+                  tpl.realListing?.trackName ||
+                  (locale === 'en' && tpl.nameEn ? tpl.nameEn : tpl.name);
+                const categoryLabel = formatTemplateCategory(tpl, locale);
+                return (
+                  <button
+                    key={`${tpl.id}_${idx}`}
+                    type="button"
+                    onClick={() => onEnterStudio(tpl.id)}
+                    className="group w-[196px] sm:w-[214px] shrink-0 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] hover:border-[var(--lc-dark-border-strong)] p-2 text-left transition-all duration-300 hover:-translate-y-1"
+                  >
+                    <div className="relative aspect-[9/16] rounded-xl overflow-hidden bg-[var(--lc-dark-bg)]">
+                      <SafeImage
+                        src={previewImg}
+                        alt={appTitle}
+                        className="w-full h-full object-cover object-top transition-transform duration-500 group-hover:scale-[1.03]"
+                      />
+                      <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-[var(--lc-dark-bg)]/90 via-[var(--lc-dark-bg)]/45 to-transparent">
+                        <div className="flex items-center gap-2">
+                          {tpl.realListing?.iconUrl && (
+                            <div className="w-7 h-7 rounded-lg overflow-hidden border border-[var(--lc-dark-border-strong)] shrink-0">
+                              <SafeImage
+                                src={tpl.realListing.iconUrl}
+                                alt={appTitle}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[var(--lc-dark-text)] truncate">
+                              {appTitle}
+                            </div>
+                            <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)] truncate">
+                              {tpl.realListing?.rating ? `★ ${tpl.realListing.rating} · ` : ''}
+                              {categoryLabel}
+                            </div>
                           </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
 

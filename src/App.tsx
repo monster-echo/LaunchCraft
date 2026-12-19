@@ -754,7 +754,7 @@ function StudioApp() {
           authError={authError}
           locale={locale}
           activePlan={activePlan}
-          templates={hydratedCuratedTemplates}
+          templates={allTemplates}
           pricingStrings={t.pricing}
           onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'zh' : 'en'))}
           onGoogleSignIn={() => void handleGoogleSignIn(true)}
