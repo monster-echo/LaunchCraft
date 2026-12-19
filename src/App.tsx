@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -10,6 +9,7 @@ import {
   KeyRound,
   LayoutTemplate,
   LogOut,
+  Mail,
   Plus,
   Search,
   ShieldCheck,
@@ -42,21 +42,26 @@ import {
   saveStoredTemplates,
 } from './utils/assetStorage';
 import {
-  auth,
-  deleteProjectFromCloud,
-  fetchUserProjects,
-  fetchUserTemplates,
-  saveCustomTemplateToCloud,
-  saveProjectToCloud,
-  signInWithGoogle,
-  signOutUser,
-} from './lib/firebase';
+  fetchCurrentSession,
+  logoutSession,
+  type AuthUser,
+} from './lib/authClient';
+import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingPage } from './components/LandingPage';
-import { SourceIntakeView } from './components/SourceIntakeView';
-import { StudioCanvasView } from './components/StudioCanvasView';
-import { TemplateStudioView } from './components/TemplateStudioView';
-import { McpAuditHubView } from './components/McpAuditHubView';
+
+const SourceIntakeView = lazy(() =>
+  import('./components/SourceIntakeView').then((m) => ({ default: m.SourceIntakeView }))
+);
+const StudioCanvasView = lazy(() =>
+  import('./components/StudioCanvasView').then((m) => ({ default: m.StudioCanvasView }))
+);
+const TemplateStudioView = lazy(() =>
+  import('./components/TemplateStudioView').then((m) => ({ default: m.TemplateStudioView }))
+);
+const McpAuditHubView = lazy(() =>
+  import('./components/McpAuditHubView').then((m) => ({ default: m.McpAuditHubView }))
+);
 
 type AppSurface = 'landing' | 'studio';
 type StudioSheet = null | 'templates' | 'import' | 'mcp';
@@ -70,15 +75,6 @@ interface CommandAction {
   icon: 'store' | 'templates' | 'import' | 'mcp' | 'pricing' | 'lang';
   run: () => void;
 }
-
-const GoogleMiniIcon = () => (
-  <svg viewBox="0 0 24 24" aria-hidden="true" className="w-3.5 h-3.5 shrink-0">
-    <path
-      fill="currentColor"
-      d="M21.35 11.1H12v2.92h5.35c-.24 1.48-1.67 4.34-5.35 4.34-3.22 0-5.85-2.67-5.85-5.96S8.78 6.44 12 6.44c1.84 0 3.07.78 3.77 1.45l2.57-2.48C16.69 3.88 14.55 3 12 3 6.98 3 2.9 7.03 2.9 12s4.08 9 9.1 9c5.25 0 8.73-3.69 8.73-8.89 0-.6-.06-1.01-.15-1.01z"
-    />
-  </svg>
-);
 
 const LOCAL_REGION_KEY = 'launchcraft_store_region_v1';
 
@@ -110,10 +106,13 @@ function StudioApp() {
   const [catalogTemplates, setCatalogTemplates] = useState<StoreTemplate[]>([]);
   const [hydratingStore, setHydratingStore] = useState(false);
 
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [authLoading, setAuthLoading] = useState(false);
+  const [authLoading] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authEnterStudioAfter, setAuthEnterStudioAfter] = useState(false);
+  const [githubAuthEnabled, setGithubAuthEnabled] = useState(false);
 
   // Live MCP credit balance + account popover state
   const [creditBalanceUsd, setCreditBalanceUsd] = useState<string>('$1.00');
@@ -220,16 +219,32 @@ function StudioApp() {
   }, [storeRegion]);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      if (!nextUser) {
-        setActivePlan(null);
-        setCreditBalanceUsd('$1.00');
-        setAccountMenuOpen(false);
+    let cancelled = false;
+    (async () => {
+      try {
+        const session = await fetchCurrentSession();
+        if (cancelled) return;
+        setUser(session.user);
+        setGithubAuthEnabled(Boolean(session.providers?.github));
+        if (!session.user) {
+          setActivePlan(null);
+          setCreditBalanceUsd('$1.00');
+          setAccountMenuOpen(false);
+        }
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('studio') === '1') {
+          setSurface('studio');
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      } catch {
+        // Offline / server unavailable keeps guest mode
+      } finally {
+        if (!cancelled) setAuthReady(true);
       }
-      setAuthReady(true);
-    });
-    return unsubscribe;
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const uid = user?.uid;
@@ -260,36 +275,6 @@ function StudioApp() {
     };
   }, [authReady, uid, openSheet]);
 
-  useEffect(() => {
-    if (!authReady || !uid) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const [cloudProjects, cloudTemplates] = await Promise.all([
-          fetchUserProjects(uid),
-          fetchUserTemplates(uid),
-        ]);
-        if (cancelled) return;
-        if (cloudProjects.length > 0) {
-          setProjects((prev) => {
-            const existingIds = new Set(cloudProjects.map((p) => p.id));
-            const demos = prev.filter((p) => !existingIds.has(p.id));
-            return [...cloudProjects, ...demos];
-          });
-          setActiveProjectId(cloudProjects[0].id);
-        }
-        if (cloudTemplates.length > 0) {
-          setCustomTemplates(cloudTemplates);
-        }
-      } catch (err) {
-        console.error('Failed loading cloud workspace:', err);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, uid]);
-
   // Dismiss account popover on outside click
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -309,17 +294,6 @@ function StudioApp() {
     () => projects.find((p) => p.id === activeProjectId) || projects[0],
     [projects, activeProjectId]
   );
-
-  // Silently auto-sync active project changes to Firestore when signed in
-  useEffect(() => {
-    if (!authReady || !uid || !activeProject) return;
-    const timer = window.setTimeout(() => {
-      void saveProjectToCloud(activeProject, uid).catch((err) => {
-        console.error('Auto-sync failed:', err);
-      });
-    }, 1200);
-    return () => window.clearTimeout(timer);
-  }, [authReady, uid, activeProject]);
 
   const hydratedCuratedTemplates = useMemo(
     () =>
@@ -387,18 +361,10 @@ function StudioApp() {
     const remaining = projects.filter((p) => p.id !== toDelete.id);
     setProjects(remaining);
     setActiveProjectId(remaining[0].id);
-    if (user?.uid) {
-      await deleteProjectFromCloud(toDelete.id).catch((err) => {
-        console.error('Cloud delete failed:', err);
-      });
-    }
   };
 
   const handleAddCustomTemplate = async (tpl: StoreTemplate) => {
     setCustomTemplates((prev) => [tpl, ...prev.filter((item) => item.id !== tpl.id)]);
-    if (user?.uid) {
-      await saveCustomTemplateToCloud(tpl, user.uid);
-    }
   };
 
   const handleEnterStudio = (templateId?: string) => {
@@ -426,30 +392,16 @@ function StudioApp() {
     }, 60);
   }, []);
 
-  const handleGoogleSignIn = async (enterStudioOnSuccess = true) => {
+  const handleOpenSignIn = (enterStudioOnSuccess = true) => {
     setAuthError('');
-    setAuthLoading(true);
-    try {
-      await signInWithGoogle();
-      if (enterStudioOnSuccess) {
-        setSurface('studio');
-      }
-    } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : locale === 'zh'
-            ? 'Google 登录已取消或暂不可用'
-            : 'Google Sign-In was cancelled or unavailable.'
-      );
-    } finally {
-      setAuthLoading(false);
-    }
+    setAuthEnterStudioAfter(enterStudioOnSuccess);
+    setAuthModalOpen(true);
   };
 
   const handleSignOut = async () => {
     setAccountMenuOpen(false);
-    await signOutUser();
+    await logoutSession();
+    setUser(null);
     setOpenSheet(null);
     setActivePlan(null);
     setSurface('landing');
@@ -748,11 +700,23 @@ function StudioApp() {
           templates={hydratedCuratedTemplates}
           pricingStrings={t.pricing}
           onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'zh' : 'en'))}
-          onGoogleSignIn={() => void handleGoogleSignIn(true)}
+          onGoogleSignIn={() => handleOpenSignIn(true)}
           onEnterStudio={handleEnterStudio}
           onBrowseTemplates={handleBrowseTemplates}
           onSelectPlan={setActivePlan}
           onDismissError={() => setAuthError('')}
+        />
+        <AuthModal
+          open={authModalOpen}
+          locale={locale}
+          githubEnabled={githubAuthEnabled}
+          onClose={() => setAuthModalOpen(false)}
+          onAuthenticated={(authedUser) => {
+            setUser(authedUser);
+            if (authEnterStudioAfter) {
+              setSurface('studio');
+            }
+          }}
         />
         {commandPaletteModal}
       </>
@@ -1040,10 +1004,10 @@ function StudioApp() {
             <button
               type="button"
               disabled={authLoading}
-              onClick={() => void handleGoogleSignIn(false)}
+              onClick={() => handleOpenSignIn(false)}
               className="h-8 px-3 text-xs font-semibold text-[var(--lc-studio-ink)] bg-[var(--lc-studio-surface)] hover:bg-[var(--lc-studio-surface-2)] border border-[var(--lc-studio-border)] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <GoogleMiniIcon />
+              <Mail className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden sm:inline">
                 {authLoading ? '...' : t.nav.signIn}
               </span>
@@ -1100,15 +1064,23 @@ function StudioApp() {
       )}
 
       {/* PURE CENTER-RIGHT STUDIO (Center Preview + Right Gemini Copilot) */}
-      <StudioCanvasView
-        project={activeProject}
-        templates={allTemplates}
-        platform={platform}
-        locale={locale}
-        strings={t.studio}
-        onUpdateProject={handleUpdateProject}
-        onOpenTemplates={() => setOpenSheet('templates')}
-      />
+      <Suspense
+        fallback={
+          <div className="flex-1 flex items-center justify-center p-12 text-xs font-mono text-[var(--lc-studio-muted)]">
+            {locale === 'zh' ? '正在加载 Studio 工作台...' : 'Loading Studio workspace...'}
+          </div>
+        }
+      >
+        <StudioCanvasView
+          project={activeProject}
+          templates={allTemplates}
+          platform={platform}
+          locale={locale}
+          strings={t.studio}
+          onUpdateProject={handleUpdateProject}
+          onOpenTemplates={() => setOpenSheet('templates')}
+        />
+      </Suspense>
 
       {/* CLEAN MODAL DRAWER FOR TEMPLATES / IMPORT / MCP */}
       {openSheet && (
@@ -1141,52 +1113,73 @@ function StudioApp() {
             </div>
 
             <div className="p-5 sm:p-6 flex-1">
-              {openSheet === 'templates' && (
-                <TemplateStudioView
-                  project={activeProject}
-                  templates={allTemplates}
-                  locale={locale}
-                  storeRegion={storeRegion}
-                  hydratingStore={hydratingStore}
-                  strings={t.templates}
-                  onChangeStoreRegion={setStoreRegion}
-                  onRefreshStoreListings={() =>
-                    void hydrateCuratedStoreListings(storeRegion, true)
-                  }
-                  onUpdateProject={handleUpdateProject}
-                  onAddCustomTemplate={handleAddCustomTemplate}
-                  onApplied={() => setOpenSheet(null)}
-                />
-              )}
+              <Suspense
+                fallback={
+                  <div className="py-16 text-center text-xs font-mono text-[var(--lc-studio-muted)]">
+                    {locale === 'zh' ? '加载模块中...' : 'Loading module...'}
+                  </div>
+                }
+              >
+                {openSheet === 'templates' && (
+                  <TemplateStudioView
+                    project={activeProject}
+                    templates={allTemplates}
+                    locale={locale}
+                    storeRegion={storeRegion}
+                    hydratingStore={hydratingStore}
+                    strings={t.templates}
+                    onChangeStoreRegion={setStoreRegion}
+                    onRefreshStoreListings={() =>
+                      void hydrateCuratedStoreListings(storeRegion, true)
+                    }
+                    onUpdateProject={handleUpdateProject}
+                    onAddCustomTemplate={handleAddCustomTemplate}
+                    onApplied={() => setOpenSheet(null)}
+                  />
+                )}
 
-              {openSheet === 'import' && (
-                <SourceIntakeView
-                  project={activeProject}
-                  projects={projects}
-                  locale={locale}
-                  strings={t.intake}
-                  onSelectProject={setActiveProjectId}
-                  onCreateBlankProject={handleCreateBlankProject}
-                  onUpdateProject={handleUpdateProject}
-                  onGoToStudio={() => setOpenSheet(null)}
-                />
-              )}
+                {openSheet === 'import' && (
+                  <SourceIntakeView
+                    project={activeProject}
+                    projects={projects}
+                    locale={locale}
+                    strings={t.intake}
+                    onSelectProject={setActiveProjectId}
+                    onCreateBlankProject={handleCreateBlankProject}
+                    onUpdateProject={handleUpdateProject}
+                    onGoToStudio={() => setOpenSheet(null)}
+                  />
+                )}
 
-              {openSheet === 'mcp' && (
-                <McpAuditHubView
-                  project={activeProject}
-                  validation={validationSummary}
-                  user={user}
-                  locale={locale}
-                  strings={t.mcp}
-                  onGoogleSignIn={() => void handleGoogleSignIn(false)}
-                  onUpdateProject={handleUpdateProject}
-                />
-              )}
+                {openSheet === 'mcp' && (
+                  <McpAuditHubView
+                    project={activeProject}
+                    validation={validationSummary}
+                    user={user}
+                    locale={locale}
+                    strings={t.mcp}
+                    onGoogleSignIn={() => handleOpenSignIn(false)}
+                    onUpdateProject={handleUpdateProject}
+                  />
+                )}
+              </Suspense>
             </div>
           </div>
         </div>
       )}
+
+      <AuthModal
+        open={authModalOpen}
+        locale={locale}
+        githubEnabled={githubAuthEnabled}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={(authedUser) => {
+          setUser(authedUser);
+          if (authEnterStudioAfter) {
+            setSurface('studio');
+          }
+        }}
+      />
 
       {commandPaletteModal}
     </div>

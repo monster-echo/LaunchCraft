@@ -1,0 +1,15 @@
+services:
+  launchcraft:
+    build: .
+    container_name: launchcraft-studio
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATA_DIR: /app/data
+    volumes:
+      - ./data:/app/data

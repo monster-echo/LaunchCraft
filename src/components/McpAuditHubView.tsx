@@ -13,7 +13,7 @@ import {
   Rocket,
   ShieldCheck,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import type { AuthUser as User } from '../lib/authClient';
 import type {
   ListingProject,
   PlatformId,

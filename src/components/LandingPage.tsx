@@ -11,7 +11,7 @@ import {
   ScanSearch,
   Terminal,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import type { AuthUser as User } from '../lib/authClient';
 import type { Locale, StudioStrings } from '../i18n/dictionary';
 import type { StoreTemplate } from '../types/storeListing';
 import { CURATED_TEMPLATES, SCREWOUT_REAL_ASSETS } from '../data/presets';

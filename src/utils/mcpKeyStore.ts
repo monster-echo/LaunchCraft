@@ -6,7 +6,12 @@ export const WELCOME_CREDIT_CENTS = 100; // $1.00 USD gifted to every new user
 
 export const CREDIT_COSTS_CENTS = {
   compare_diagnose: 2, // $0.02 per Gemini multimodal comparison
-  remake_visual: 8, // $0.08 per Nano Banana 3 image render / layer edit
+  remake_visual: 8, // $0.08 default Nano Banana 3 image render / layer edit (1K-2K)
+  remake_visual_1k: 6, // $0.06 per 1K Nano Banana 3 render
+  remake_visual_2k: 9, // $0.09 per 2K Nano Banana 3 render
+  remake_visual_4k: 18, // $0.18 per 4K Nano Banana 3 render / upscale
+  remake_visual_8k: 45, // $0.45 per 8K Nano Banana 3 render / upscale
+  layer_decompose: 12, // $0.12 per Nano Banana 3 multi-layer RGBA decomposition
   free_tool: 0,
 } as const;
 
