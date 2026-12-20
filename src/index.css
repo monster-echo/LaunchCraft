@@ -36,18 +36,34 @@
     --lc-accent-contrast: #FFFFFF;
     --lc-accent-subtle-bg: #EAE7DF;
 
-    /* Studio Shell & Workspace Surface Tokens */
-    --lc-studio-bg: #F4F3EE;
-    --lc-studio-surface: #FFFFFF;
-    --lc-studio-surface-2: #ECEAE3;
-    --lc-studio-border: rgba(20, 20, 19, 0.10);
-    --lc-studio-ink: #141413;
-    --lc-studio-muted: #666560;
+    /* Studio Shell & Workspace Surface Tokens (Obsidian Dark — Suno / Jimeng Craft) */
+    --lc-studio-bg: #0A0A0C;
+    --lc-studio-surface: #121215;
+    --lc-studio-surface-2: #1A1A1F;
+    --lc-studio-border: rgba(255, 255, 255, 0.08);
+    --lc-studio-border-strong: rgba(255, 255, 255, 0.18);
+    --lc-studio-ink: #F5F5F7;
+    --lc-studio-muted: #8E8E93;
 
     /* Restrained Semantic Status Dots */
-    --lc-status-ok: #15803D;
-    --lc-status-warn: #B45309;
-    --lc-status-err: #B91C1C;
+    --lc-status-ok: #22C55E;
+    --lc-status-warn: #F59E0B;
+    --lc-status-err: #EF4444;
+  }
+
+  /* Scoped Obsidian Dark surface remap inside Studio so every child view stays 100% cohesive */
+  .lc-studio-theme {
+    --lc-light-bg: #0A0A0C;
+    --lc-light-surface: #121215;
+    --lc-light-surface-subtle: #1A1A1F;
+    --lc-light-border: rgba(255, 255, 255, 0.08);
+    --lc-light-border-strong: rgba(255, 255, 255, 0.18);
+    --lc-light-text: #F5F5F7;
+    --lc-light-text-muted: #8E8E93;
+    --lc-accent: #F5F5F7;
+    --lc-accent-contrast: #0A0A0C;
+    --lc-accent-subtle-bg: #1E1E24;
+    color-scheme: dark;
   }
 
   html {

@@ -44,7 +44,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   onGoogleSignIn,
   onUpdateProject,
 }) => {
-  const [subTab, setSubTab] = useState<'audit' | 'mcp'>('mcp');
+  const [subTab, setSubTab] = useState<'audit' | 'mcp'>('audit');
   const [platformFilter, setPlatformFilter] = useState<'all' | PlatformId>('all');
   const [onlyIssues, setOnlyIssues] = useState(false);
 
@@ -866,8 +866,8 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                 <Wallet className="w-4 h-4 text-[var(--lc-light-text)]" />
                 <h4 className="text-sm font-bold text-[var(--lc-light-text)]">
                   {locale === 'zh'
-                    ? '永不过期算力点数包（Creem / Lemon Squeezy）'
-                    : 'Non-Expiring Credit Packs (Creem / Lemon Squeezy)'}
+                    ? '永不过期算力点数包（Creem 安全结算）'
+                    : 'Non-Expiring Credit Packs (Powered by Creem)'}
                 </h4>
               </div>
               <span className="text-[11px] font-mono text-[var(--lc-light-text-muted)]">

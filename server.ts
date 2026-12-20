@@ -39,8 +39,11 @@ import {
   createHostedCheckout,
   getActiveBillingProvider,
   parseCreemWebhook,
+  parseDodoWebhook,
   parseLemonSqueezyWebhook,
+  screenPromptWithCreemModeration,
   verifyHmacHexSignature,
+  verifyStandardWebhookSignature,
   type BillingSkuId,
 } from './src/utils/billingProvider';
 import {
@@ -831,6 +834,39 @@ async function startServer() {
     });
   });
 
+  app.post('/api/billing/webhook/dodo', (req, res) => {
+    const secret = process.env.DODO_PAYMENTS_WEBHOOK_SECRET?.trim() || '';
+    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
+    const webhookId = req.get('webhook-id');
+    if (
+      secret &&
+      !verifyStandardWebhookSignature({
+        rawBody,
+        webhookId,
+        webhookTimestamp: req.get('webhook-timestamp'),
+        webhookSignature: req.get('webhook-signature'),
+        secret,
+      })
+    ) {
+      return res.status(401).json({ error: 'Invalid Dodo Payments webhook signature.' });
+    }
+    const parsed = parseDodoWebhook((req.body || {}) as Record<string, unknown>, webhookId);
+    if (!parsed) return res.status(200).json({ received: true, ignored: 'missing_owner_id' });
+    if (!parsed.paid) return res.status(200).json({ received: true, ignored: parsed.eventType });
+    const credited = mcpKeyStore.topUpCredits({
+      ownerId: parsed.ownerId,
+      ownerEmail: parsed.ownerEmail,
+      addCents: parsed.creditGrantCents,
+      reason: `dodo:${parsed.skuId}`,
+      idempotencyKey: parsed.eventId,
+    });
+    return res.json({
+      received: true,
+      duplicate: credited.duplicate,
+      balanceUsd: formatUsdFromCents(credited.balanceCents),
+    });
+  });
+
   app.post('/api/billing/webhook/lemonsqueezy', (req, res) => {
     const secret = process.env.LEMONSQUEEZY_WEBHOOK_SECRET?.trim() || '';
     const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
@@ -1006,6 +1042,16 @@ async function startServer() {
       if (ownerRecord && !mcpKeyStore.hasSufficientCredits(ownerRecord, costCents)) {
         return res.status(402).json({
           error: `Insufficient credits (${formatUsdFromCents(ownerRecord.balanceCents)} remaining; ${resolution} App Preview video costs ${formatUsdFromCents(costCents)}).`,
+        });
+      }
+      const videoModeration = await screenPromptWithCreemModeration({
+        prompt: `App Preview video generation (${resolution}): ${String(req.body?.prompt || req.body?.appName || 'App Store preview video')}`,
+        externalId: `video_${ownerId || 'anon'}_${Date.now()}`,
+      });
+      if (!videoModeration.allowed) {
+        return res.status(403).json({
+          error: videoModeration.reason || 'Content blocked by Creem Moderation API.',
+          moderationId: videoModeration.moderationId,
         });
       }
 
@@ -1692,6 +1738,18 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
         return;
       }
 
+      const visualModeration = await screenPromptWithCreemModeration({
+        prompt: `Store visual generation (${targetSlot}) for ${appName}: ${headline} ${subline} ${templatePromptRecipe}`.trim(),
+        externalId: `visual_${ownerId || 'anon'}_${Date.now()}`,
+      });
+      if (!visualModeration.allowed) {
+        res.status(403).json({
+          error: visualModeration.reason || 'Content blocked by Creem Moderation API.',
+          moderationId: visualModeration.moderationId,
+        });
+        return;
+      }
+
       const aspectRatioMap: Record<string, '1:1' | '9:16' | '16:9' | '3:4'> = {
         app_icon: '1:1',
         google_feature_graphic: '16:9',
@@ -2222,6 +2280,18 @@ ${langInstruction}
         ownerId?: string;
       };
 
+      const remakeModeration = await screenPromptWithCreemModeration({
+        prompt: `Store visual ${mode} (${platform} ${targetKind}) for ${appName}: ${headline} ${remakePrompt} ${layerInstruction}`.trim(),
+        externalId: `remake_${ownerId || 'anon'}_${Date.now()}`,
+      });
+      if (!remakeModeration.allowed) {
+        res.status(403).json({
+          error: remakeModeration.reason || 'Content blocked by Creem Moderation API.',
+          moderationId: remakeModeration.moderationId,
+        });
+        return;
+      }
+
       const userImg = await resolveImageAnySource(userImageUrl);
 
       if (!userImg) {
@@ -2418,6 +2488,18 @@ ${platformGuard}`;
         return;
       }
 
+      const reframeModeration = await screenPromptWithCreemModeration({
+        prompt: `Store visual reframe (${platform} ${aspectRatio} ${visualTrack}) for ${appName}`,
+        externalId: `reframe_${ownerId || 'anon'}_${Date.now()}`,
+      });
+      if (!reframeModeration.allowed) {
+        res.status(403).json({
+          error: reframeModeration.reason || 'Content blocked by Creem Moderation API.',
+          moderationId: reframeModeration.moderationId,
+        });
+        return;
+      }
+
       const brandResolution = await resolveBrandIngredientsInputs(brandIngredients, 1);
 
       const platformGuard =
@@ -2496,6 +2578,18 @@ ${platformGuard}`;
         mode?: 'layers' | 'cutout';
         ownerId?: string;
       };
+
+      const decomposeModeration = await screenPromptWithCreemModeration({
+        prompt: `Store visual RGBA layer decomposition (${platform} ${mode} ${requestedAspectRatio})`,
+        externalId: `decompose_${ownerId || 'anon'}_${Date.now()}`,
+      });
+      if (!decomposeModeration.allowed) {
+        res.status(403).json({
+          error: decomposeModeration.reason || 'Content blocked by Creem Moderation API.',
+          moderationId: decomposeModeration.moderationId,
+        });
+        return;
+      }
 
       const userImg = await resolveImageAnySource(userImageUrl);
       if (!userImg) {
@@ -3905,6 +3999,93 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
 
   app.get('/audit', (req, res) => {
     res.type('text/html').send(renderPublicAuditHtml(getRequestBaseUrl(req)));
+  });
+
+  const renderLegalPageHtml = (title: string, updated: string, bodyHtml: string) => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${title} · LaunchCraft</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b0c10; color: #e5e7eb; line-height: 1.7; }
+    .wrap { max-width: 760px; margin: 0 auto; padding: 56px 24px 80px; }
+    a { color: #a78bfa; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    h1 { font-size: 28px; color: #fff; margin: 0 0 8px; }
+    h2 { font-size: 18px; color: #fff; margin: 28px 0 8px; }
+    p, li { color: #cbd5e1; font-size: 15px; }
+    .meta { color: #94a3b8; font-size: 13px; margin-bottom: 28px; }
+    .nav { display: flex; gap: 18px; margin-bottom: 32px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="nav">
+      <a href="/">← Back to LaunchCraft</a>
+      <a href="/terms">Terms of Service</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/refund">Refund Policy</a>
+    </div>
+    <h1>${title}</h1>
+    <div class="meta">Last updated: ${updated} · Contact: <a href="mailto:rwecho@live.com">rwecho@live.com</a></div>
+    ${bodyHtml}
+  </div>
+</body>
+</html>`;
+
+  app.get('/terms', (_req, res) => {
+    res.type('text/html').send(
+      renderLegalPageHtml(
+        'Terms of Service',
+        'December 19, 2026',
+        `<p>LaunchCraft ("Service") is a digital SaaS workspace operated by Zhenwei Ruan (independent software developer) providing app store screenshot templates, visual generation tools, 46-rule store compliance auditing, and Web MCP integration for Apple App Store, Google Play, and HarmonyOS AppGallery.</p>
+        <h2>1. Accounts & Credits</h2>
+        <p>Signing in grants starter AI & MCP credits. Additional non-expiring credit packs ($9 Indie Pack, $25 Launch Pack, $79 Studio Pack) are one-time digital purchases processed by our Merchant of Record, Creem.</p>
+        <h2>2. Acceptable Use</h2>
+        <p>You may only use LaunchCraft for lawful software and app store marketing assets. Generating illegal, adult/NSFW, infringing, deceptive, or harmful content is strictly prohibited and may result in immediate account termination.</p>
+        <h2>3. Intellectual Property</h2>
+        <p>You retain full ownership of your uploaded assets and exported store listing packages. LaunchCraft retains rights to the platform software and underlying service.</p>
+        <h2>4. Contact</h2>
+        <p>For support or legal inquiries, email <a href="mailto:rwecho@live.com">rwecho@live.com</a>.</p>`
+      )
+    );
+  });
+
+  app.get('/privacy', (_req, res) => {
+    res.type('text/html').send(
+      renderLegalPageHtml(
+        'Privacy Policy',
+        'December 19, 2026',
+        `<p>LaunchCraft respects your privacy. This policy explains what data we collect and how it is used when you access launch.loopcrafts.app.</p>
+        <h2>1. Data We Collect</h2>
+        <ul>
+          <li>Account information (email address and profile identifier via Firebase Authentication) when you sign in.</li>
+          <li>Project assets, store listing copy, and generated media you choose to sync or export.</li>
+          <li>Order metadata (order ID, SKU, credit balance) received from our Merchant of Record (Creem). We never store credit card numbers or banking credentials.</li>
+        </ul>
+        <h2>2. How We Use Data</h2>
+        <p>Data is used solely to provide store listing previews, AI visual generation, compliance auditing, MCP API access, and customer support. We do not sell personal data to third parties.</p>
+        <h2>3. Deletion & Contact</h2>
+        <p>You may request deletion of your account and stored data at any time by emailing <a href="mailto:rwecho@live.com">rwecho@live.com</a>.</p>`
+      )
+    );
+  });
+
+  app.get('/refund', (_req, res) => {
+    res.type('text/html').send(
+      renderLegalPageHtml(
+        'Refund Policy',
+        'December 19, 2026',
+        `<p>Payments for LaunchCraft are processed by our Merchant of Record, Creem. We want you to be confident trying LaunchCraft.</p>
+        <h2>1. 14-Day Refund Window</h2>
+        <p>You may request a full refund within <strong>14 days</strong> of purchasing any credit pack ($9, $25, or $79) if the purchased credits are unused or if you experienced a technical issue preventing normal use of the service.</p>
+        <h2>2. Partial Usage</h2>
+        <p>If credits have already been substantially consumed for AI rendering or MCP calls, refunds may be prorated or declined except where required by applicable consumer law (including EU/UK statutory rights).</p>
+        <h2>3. How to Request a Refund</h2>
+        <p>Email <a href="mailto:rwecho@live.com">rwecho@live.com</a> with your order ID and account email. Approved refunds are processed back to your original payment method within 5–10 business days.</p>`
+      )
+    );
   });
 
   app.post('/api/public/audit', (req, res) => {

@@ -19,7 +19,7 @@ export function createDemoScrewOutProject(ownerId = 'guest'): ListingProject {
   return {
     id: 'proj_screwout_v2',
     ownerId,
-    name: 'ScrewOut 3D · 拧螺丝解压',
+    name: 'ScrewOut 3D',
     slug: 'screwout-3d',
     productType: 'game',
     visualTrack: 'game_popout',

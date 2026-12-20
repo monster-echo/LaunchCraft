@@ -539,7 +539,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   const [appleMode, setAppleMode] = useState<'search_3up' | 'product_page'>('search_3up');
   const [showSafeGuides, setShowSafeGuides] = useState(true);
   const [showFieldsDrawer, setShowFieldsDrawer] = useState(false);
-  const [showOverlayBar, setShowOverlayBar] = useState(true);
+  const [showOverlayBar, setShowOverlayBar] = useState(false);
   const [showLocalizePanel, setShowLocalizePanel] = useState(false);
   const [workbenchTab, setWorkbenchTab] = useState<'compare' | 'layers' | 'chat'>('compare');
   const [workbenchImageSize, setWorkbenchImageSize] = useState<ImageResolutionTier>('1K');
@@ -1530,9 +1530,9 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col lg:flex-row min-h-0 bg-[var(--lc-light-bg)]">
+    <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden bg-[var(--lc-studio-bg)]">
       {/* CENTER: Full-Focus Storefront Visual Preview */}
-      <section className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 space-y-4">
+      <section className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 py-4 space-y-4">
         {/* Whisper-thin Monochrome Canvas Controls Strip */}
         <div className="max-w-[920px] mx-auto flex flex-wrap items-center justify-between gap-2.5">
           {/* Active Top-App Template Blueprint Trigger */}
@@ -2192,7 +2192,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               <div
                 className={
                   appleMode === 'search_3up'
-                    ? 'grid grid-cols-3 gap-4 max-w-[660px] mx-auto'
+                    ? 'grid grid-cols-3 gap-4 max-w-[780px] mx-auto'
                     : 'flex gap-3.5 overflow-x-auto pb-2 snap-x snap-mandatory'
                 }
               >

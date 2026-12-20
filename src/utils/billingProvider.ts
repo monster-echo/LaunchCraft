@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 
-export type BillingProviderId = 'creem' | 'lemonsqueezy';
+export type BillingProviderId = 'creem' | 'dodo' | 'lemonsqueezy';
 
 export type BillingSkuId =
   | 'pack_10'
@@ -94,8 +94,10 @@ export const BILLING_SKUS: Record<BillingSkuId, BillingSku> = {
 export function getActiveBillingProvider(env: NodeJS.ProcessEnv = process.env): BillingProviderId | null {
   const preferred = String(env.BILLING_PROVIDER || '').trim().toLowerCase();
   if (preferred === 'creem' && env.CREEM_API_KEY) return 'creem';
+  if ((preferred === 'dodo' || preferred === 'dodopayments') && env.DODO_PAYMENTS_API_KEY) return 'dodo';
   if (preferred === 'lemonsqueezy' && env.LEMONSQUEEZY_API_KEY) return 'lemonsqueezy';
   if (env.CREEM_API_KEY) return 'creem';
+  if (env.DODO_PAYMENTS_API_KEY) return 'dodo';
   if (env.LEMONSQUEEZY_API_KEY) return 'lemonsqueezy';
   return null;
 }
@@ -145,6 +147,71 @@ export function parseCreemWebhook(payload: Record<string, unknown>): ParsedBilli
   return {
     provider: 'creem',
     eventId: eventId || `creem_${String(obj.id || Date.now())}`,
+    eventType,
+    paid,
+    ownerId,
+    ownerEmail: String(customer.email || metadata.ownerEmail || '').trim() || undefined,
+    skuId: sku.id,
+    creditGrantCents: sku.creditGrantCents,
+  };
+}
+
+export function verifyStandardWebhookSignature(input: {
+  rawBody: string | Buffer;
+  webhookId: string | undefined;
+  webhookTimestamp: string | undefined;
+  webhookSignature: string | undefined;
+  secret: string;
+}): boolean {
+  const { rawBody, webhookId, webhookTimestamp, webhookSignature, secret } = input;
+  if (!webhookId || !webhookTimestamp || !webhookSignature || !secret) return false;
+
+  const trimmedSecret = secret.trim();
+  const keyBytes = trimmedSecret.startsWith('whsec_')
+    ? Buffer.from(trimmedSecret.slice('whsec_'.length), 'base64')
+    : Buffer.from(trimmedSecret, 'utf-8');
+  if (keyBytes.length === 0) return false;
+
+  const bodyText = Buffer.isBuffer(rawBody) ? rawBody.toString('utf-8') : rawBody;
+  const signedContent = `${webhookId.trim()}.${webhookTimestamp.trim()}.${bodyText}`;
+  const expected = crypto.createHmac('sha256', keyBytes).update(signedContent).digest('base64');
+  const expectedBuf = Buffer.from(expected, 'utf-8');
+
+  const candidates = webhookSignature.trim().split(/\s+/);
+  for (const token of candidates) {
+    const [version, sig] = token.split(',');
+    if (version !== 'v1' || !sig) continue;
+    const actualBuf = Buffer.from(sig.trim(), 'utf-8');
+    if (actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function parseDodoWebhook(
+  payload: Record<string, unknown>,
+  webhookId?: string
+): ParsedBillingWebhook | null {
+  const eventType = String(payload.type || payload.eventType || '');
+  const data = (payload.data || {}) as Record<string, unknown>;
+  const metadata = (data.metadata || payload.metadata || {}) as Record<string, unknown>;
+  const customer = (data.customer || {}) as Record<string, unknown>;
+
+  const paid =
+    eventType === 'payment.succeeded' ||
+    eventType === 'subscription.active' ||
+    eventType === 'subscription.renewed';
+
+  const ownerId = String(metadata.ownerId || metadata.owner_id || metadata.uid || '').trim();
+  const skuRaw = String(metadata.skuId || metadata.sku_id || 'pack_10').trim() as BillingSkuId;
+  const sku = BILLING_SKUS[skuRaw] || BILLING_SKUS.pack_10;
+  if (!ownerId) return null;
+
+  const fallbackId = String(data.payment_id || data.subscription_id || payload.timestamp || Date.now());
+  return {
+    provider: 'dodo',
+    eventId: (webhookId && webhookId.trim()) || `dodo_${fallbackId}_${eventType}`,
     eventType,
     paid,
     ownerId,
@@ -211,7 +278,7 @@ export async function createHostedCheckout(input: {
       configured: false,
       sku,
       message:
-        'Set CREEM_API_KEY (recommended for indie devs — no US company needed) or LEMONSQUEEZY_API_KEY in .env to enable live checkout.',
+        'Set CREEM_API_KEY or DODO_PAYMENTS_API_KEY (both support China mainland indie devs — no US company needed) in .env to enable live checkout.',
     };
   }
 
@@ -249,6 +316,45 @@ export async function createHostedCheckout(input: {
       throw new Error(json.message || `Creem checkout failed (${resp.status})`);
     }
     return { ok: true, provider: 'creem', checkoutUrl: json.checkout_url, sku };
+  }
+
+  if (provider === 'dodo') {
+    const productEnvKey = `DODO_PRODUCT_${sku.id.toUpperCase()}`;
+    const productId = env[productEnvKey] || env.DODO_DEFAULT_PRODUCT_ID;
+    if (!productId) {
+      return {
+        ok: false,
+        configured: false,
+        sku,
+        message: `Set ${productEnvKey} (or DODO_DEFAULT_PRODUCT_ID) in .env to link this SKU to your Dodo Payments product.`,
+      };
+    }
+    const baseUrl =
+      env.DODO_PAYMENTS_TEST_MODE === '1'
+        ? 'https://test.dodopayments.com'
+        : 'https://live.dodopayments.com';
+    const resp = await fetch(`${baseUrl}/checkouts`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.DODO_PAYMENTS_API_KEY!}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        product_cart: [{ product_id: productId, quantity: 1 }],
+        return_url: input.successUrl,
+        customer: input.ownerEmail ? { email: input.ownerEmail } : undefined,
+        metadata: {
+          ownerId: input.ownerId,
+          ownerEmail: input.ownerEmail || '',
+          skuId: sku.id,
+        },
+      }),
+    });
+    const json = (await resp.json().catch(() => ({}))) as { checkout_url?: string; message?: string };
+    if (!resp.ok || !json.checkout_url) {
+      throw new Error(json.message || `Dodo Payments checkout failed (${resp.status})`);
+    }
+    return { ok: true, provider: 'dodo', checkoutUrl: json.checkout_url, sku };
   }
 
   // Lemon Squeezy hosted checkout
@@ -300,4 +406,71 @@ export async function createHostedCheckout(input: {
     throw new Error(json.errors?.[0]?.detail || `Lemon Squeezy checkout failed (${resp.status})`);
   }
   return { ok: true, provider: 'lemonsqueezy', checkoutUrl: url, sku };
+}
+
+export interface CreemModerationResult {
+  allowed: boolean;
+  moderationId?: string;
+  decision?: string;
+  reason?: string;
+}
+
+/**
+ * Mandatory Creem Content Moderation API check (fail-closed) before any AI image or video generation.
+ * Screens both text-prompt and image-to-image / upload-driven generation requests via POST /v1/moderation/prompt.
+ */
+export async function screenPromptWithCreemModeration(input: {
+  prompt: string;
+  externalId?: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<CreemModerationResult> {
+  const env = input.env || process.env;
+  const apiKey = String(env.CREEM_API_KEY || '').trim();
+  if (!apiKey) {
+    // Only skip when Creem is not configured in local dev
+    return { allowed: true, decision: 'skipped_unconfigured' };
+  }
+
+  const baseUrl = env.CREEM_TEST_MODE === '1' ? 'https://test-api.creem.io' : 'https://api.creem.io';
+  const promptText = String(input.prompt || '').trim() || 'App store screenshot visual generation';
+  const externalId = String(input.externalId || `lc_${Date.now()}`).trim();
+
+  try {
+    const resp = await fetch(`${baseUrl}/v1/moderation/prompt`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        prompt: promptText.slice(0, 4000),
+        external_id: externalId,
+      }),
+    });
+    const json = (await resp.json().catch(() => ({}))) as {
+      id?: string;
+      decision?: string;
+      message?: string;
+    };
+    if (!resp.ok) {
+      return {
+        allowed: false,
+        decision: 'error',
+        reason: json.message || `Creem Moderation API error (${resp.status})`,
+      };
+    }
+    const allowed = json.decision === 'allow';
+    return {
+      allowed,
+      moderationId: json.id,
+      decision: json.decision || 'block',
+      reason: allowed ? undefined : 'Generation request blocked by Creem Content Moderation policy.',
+    };
+  } catch (err) {
+    return {
+      allowed: false,
+      decision: 'error',
+      reason: err instanceof Error ? `Moderation check failed: ${err.message}` : 'Moderation check failed.',
+    };
+  }
 }

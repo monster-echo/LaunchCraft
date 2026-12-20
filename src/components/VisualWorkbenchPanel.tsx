@@ -338,6 +338,8 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     null | 'diagnose' | 'remake' | 'layer' | 'detect' | 'decompose' | 'reframe'
   >(null);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const [workbenchMode, setWorkbenchMode] = useState<'simple' | 'advanced'>('simple');
+  const [simplePrompt, setSimplePrompt] = useState('');
   const [blueprintExpanded, setBlueprintExpanded] = useState(false);
   const [brandKitExpanded, setBrandKitExpanded] = useState(false);
   const [newPaletteHex, setNewPaletteHex] = useState('#141413');
@@ -1227,63 +1229,217 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
   );
 
   return (
-    <aside className="w-full lg:w-[410px] xl:w-[440px] shrink-0 bg-[var(--lc-light-surface)] border-t lg:border-t-0 lg:border-l border-[var(--lc-light-border)] flex flex-col lg:h-[calc(100vh-56px)] lg:sticky lg:top-14">
-      {/* Top 3-Step Workflow Switcher: 对比诊断 | 分层精修 | 自由对话 */}
-      <div className="p-3.5 border-b border-[var(--lc-light-border)] space-y-2.5">
+    <aside className="w-full lg:w-[340px] xl:w-[360px] shrink-0 bg-[var(--lc-studio-surface)] border-t lg:border-t-0 lg:border-l border-[var(--lc-studio-border)] flex flex-col lg:h-full overflow-hidden">
+      {/* Top Suno-Style Simple | Advanced Header */}
+      <div className="p-3.5 border-b border-[var(--lc-studio-border)] space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Sparkles className="w-4 h-4 text-[var(--lc-light-text)] shrink-0" />
-            <span className="text-xs font-bold text-[var(--lc-light-text)] truncate">
-              {targetLabel}
-            </span>
+          <div className="inline-flex rounded-full bg-[var(--lc-studio-bg)] p-0.5 border border-[var(--lc-studio-border)]">
+            {(
+              [
+                { id: 'simple', label: locale === 'zh' ? '极简' : 'Simple' },
+                { id: 'advanced', label: locale === 'zh' ? '专业' : 'Advanced' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setWorkbenchMode(m.id)}
+                className={`h-7 px-3 rounded-full text-[11px] font-semibold transition-all ${
+                  workbenchMode === m.id
+                    ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                    : 'text-[var(--lc-studio-muted)] hover:text-[var(--lc-studio-ink)]'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
           </div>
-          <span className="text-[10px] font-mono text-[var(--lc-light-text-muted)] shrink-0">
-            Gemini + Banana 3
+          <span className="text-[11px] font-mono text-[var(--lc-studio-muted)] truncate">
+            {targetLabel}
           </span>
         </div>
 
-        <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--lc-light-surface-subtle)] p-1 border border-[var(--lc-light-border)]">
-          {(
-            [
-              {
-                id: 'compare',
-                icon: ScanSearch,
-                label: locale === 'zh' ? '① 对比诊断' : '1. Compare',
-              },
-              {
-                id: 'layers',
-                icon: Layers,
-                label: locale === 'zh' ? '② 分层精修' : '2. Layers',
-              },
-              {
-                id: 'chat',
-                icon: MessageSquare,
-                label: locale === 'zh' ? '③ 自由对话' : '3. Chat',
-              },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => onChangeTab(tab.id)}
-                className={`h-8 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-all ${
-                  activeTab === tab.id
-                    ? 'bg-[var(--lc-light-surface)] text-[var(--lc-light-text)] border border-[var(--lc-light-border)]'
-                    : 'text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+        {workbenchMode === 'advanced' && (
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--lc-studio-bg)] p-1 border border-[var(--lc-studio-border)]">
+            {(
+              [
+                {
+                  id: 'compare',
+                  icon: ScanSearch,
+                  label: locale === 'zh' ? '对比' : 'Compare',
+                },
+                {
+                  id: 'layers',
+                  icon: Layers,
+                  label: locale === 'zh' ? '分层' : 'Layers',
+                },
+                {
+                  id: 'chat',
+                  icon: MessageSquare,
+                  label: locale === 'zh' ? '对话' : 'Chat',
+                },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onChangeTab(tab.id)}
+                  className={`h-7 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-all ${
+                    activeTab === tab.id
+                      ? 'bg-[var(--lc-studio-surface-2)] text-[var(--lc-studio-ink)]'
+                      : 'text-[var(--lc-studio-muted)] hover:text-[var(--lc-studio-ink)]'
+                  }`}
+                >
+                  <Icon className="w-3 h-3" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Restrained Monochrome Scanning Progress Indicator */}
-      {isWorking && activeTab !== 'chat' && (
+      {/* SIMPLE MODE (Suno + Jimeng Distraction-Free Creation) */}
+      {workbenchMode === 'simple' && (
+        <div className="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3.5">
+          {isWorking && (
+            <div className="relative overflow-hidden rounded-xl border border-[var(--lc-studio-border-strong)] bg-[var(--lc-studio-bg)] px-3 py-2">
+              <div className="pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent)]/12 to-transparent animate-scan-sweep" />
+              <div className="relative flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--lc-studio-ink)]">
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="truncate">{progressCaption}</span>
+                </span>
+                {batchProgress?.active && (
+                  <span className="tabular-nums font-semibold shrink-0">
+                    {batchProgress.current}/{batchProgress.total}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {panelError && !isWorking && (
+            <div className="p-2.5 rounded-xl bg-[var(--lc-studio-bg)] border border-[var(--lc-status-err)] text-[11px] text-[var(--lc-studio-ink)]">
+              {panelError}
+            </div>
+          )}
+
+          {/* Compact Visual Pair (Image > Text) */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded-xl overflow-hidden border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] p-1.5">
+              <div className="aspect-[9/16] rounded-lg overflow-hidden bg-[var(--lc-dark-bg)]">
+                <SafeImage
+                  src={currentImageUrl}
+                  alt="Current"
+                  className="w-full h-full object-cover object-top"
+                />
+              </div>
+              <div className="mt-1.5 text-[10px] font-mono text-center text-[var(--lc-studio-muted)]">
+                {locale === 'zh' ? '当前' : 'Yours'}
+              </div>
+            </div>
+            <div className="rounded-xl overflow-hidden border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] p-1.5">
+              <div className="aspect-[9/16] rounded-lg overflow-hidden bg-[var(--lc-dark-bg)]">
+                <SafeImage
+                  src={referenceImageUrl || currentImageUrl}
+                  alt="Reference"
+                  className="w-full h-full object-cover object-top"
+                />
+              </div>
+              <div className="mt-1.5 text-[10px] font-mono text-center text-[var(--lc-studio-muted)] truncate">
+                {activeTemplate?.sourceAppName || (locale === 'zh' ? '参考标杆' : 'Benchmark')}
+              </div>
+            </div>
+          </div>
+
+          {/* Jimeng-Style Minimal Prompt Box */}
+          <div className="rounded-2xl border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] p-3 space-y-2.5">
+            <textarea
+              rows={3}
+              value={simplePrompt}
+              onChange={(e) => setSimplePrompt(e.target.value)}
+              placeholder={
+                locale === 'zh'
+                  ? '描述你想优化的方向（留空则自动按标杆构图重绘）...'
+                  : 'Describe style or edits (leave blank to auto-match benchmark)...'
+              }
+              className="w-full bg-transparent text-xs text-[var(--lc-studio-ink)] placeholder:text-[var(--lc-studio-muted)] resize-none focus:outline-none"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                locale === 'zh'
+                  ? ['增强对比度', '大标题居中', '保留实机主角']
+                  : ['Boost contrast', 'Bold top headline', 'Keep core UI']
+              ).map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => setSimplePrompt(chip)}
+                  className="px-2 py-1 rounded-full border border-[var(--lc-studio-border)] bg-[var(--lc-studio-surface)] hover:border-[var(--lc-studio-border-strong)] text-[10px] text-[var(--lc-studio-muted)] hover:text-[var(--lc-studio-ink)] transition-colors"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Single Bold Primary CTA (Suno Rule) */}
+          <button
+            type="button"
+            disabled={isWorking}
+            onClick={() => void handleFullRemake()}
+            className="h-11 w-full rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] hover:opacity-90 disabled:opacity-50 text-xs font-bold inline-flex items-center justify-center gap-2 transition-opacity"
+          >
+            {activeOperation === 'remake' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Sparkles className="w-4 h-4" />
+            )}
+            <span>{locale === 'zh' ? '用 Banana 3 重绘' : 'Remake with Banana 3'}</span>
+          </button>
+
+          {/* Compact Secondary Actions */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={isWorking}
+              onClick={() => void handleRunCompareDiagnosis()}
+              className="h-9 rounded-xl border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] hover:bg-[var(--lc-studio-surface-2)] text-[11px] font-medium text-[var(--lc-studio-ink)] inline-flex items-center justify-center gap-1.5"
+            >
+              <ScanSearch className="w-3.5 h-3.5 text-[var(--lc-studio-muted)]" />
+              <span>{locale === 'zh' ? 'AI 打分' : 'Score ($0.02)'}</span>
+            </button>
+            {onBatchRemakeAll && (
+              <button
+                type="button"
+                disabled={isWorking}
+                onClick={() => void onBatchRemakeAll()}
+                className="h-9 rounded-xl border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] hover:bg-[var(--lc-studio-surface-2)] text-[11px] font-medium text-[var(--lc-studio-ink)] inline-flex items-center justify-center gap-1.5"
+              >
+                <Layers className="w-3.5 h-3.5 text-[var(--lc-studio-muted)]" />
+                <span>{locale === 'zh' ? '批量 5 屏' : 'Batch All 5'}</span>
+              </button>
+            )}
+          </div>
+
+          {diagnosis && (
+            <div className="rounded-xl border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] p-3 flex items-center justify-between">
+              <span className="text-xs text-[var(--lc-studio-muted)]">
+                {locale === 'zh' ? '对标评分' : 'Benchmark Score'}
+              </span>
+              <span className="text-sm font-mono font-bold text-[var(--lc-studio-ink)]">
+                {diagnosis.score} / 100
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ADVANCED MODE: Restrained Monochrome Scanning Progress Indicator */}
+      {workbenchMode === 'advanced' && isWorking && activeTab !== 'chat' && (
         <div className="px-3.5 pt-2.5">
           <div className="relative overflow-hidden rounded-xl border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface-subtle)] px-3 py-2">
             <div className="pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent)]/12 to-transparent animate-scan-sweep" />
@@ -1303,7 +1459,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       )}
 
       {/* Global Error / Status Strip */}
-      {(panelError || panelStatus) && activeTab !== 'chat' && !isWorking && (
+      {workbenchMode === 'advanced' && (panelError || panelStatus) && activeTab !== 'chat' && !isWorking && (
         <div className="px-3.5 pt-2.5">
           {panelError && (
             <div
@@ -1324,7 +1480,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       )}
 
       {/* TAB 1: COMPARE & PROS/CONS DIAGNOSIS */}
-      {activeTab === 'compare' && (
+      {workbenchMode === 'advanced' && activeTab === 'compare' && (
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
           {/* Pinned Above-the-Fold Primary Action Row */}
           <div className="space-y-2">
@@ -1630,7 +1786,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       )}
 
       {/* TAB 2: LAYERED & LOCAL REGION PRECISION EDITING */}
-      {activeTab === 'layers' && (
+      {workbenchMode === 'advanced' && activeTab === 'layers' && (
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
           {/* Resolution + Brand Kit Controls */}
           <div className="space-y-2">
@@ -2212,7 +2368,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       )}
 
       {/* TAB 3: FREE CONVERSATIONAL GEMINI COPILOT */}
-      {activeTab === 'chat' && (
+      {workbenchMode === 'advanced' && activeTab === 'chat' && (
         <div className="flex-1 flex flex-col min-h-0">{chatContent}</div>
       )}
     </aside>

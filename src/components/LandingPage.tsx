@@ -790,6 +790,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <a href="/vs/appscreens" className="hover:text-[var(--lc-dark-text)] transition-colors">
                 vs. AppScreens
               </a>
+              <a href="/terms" className="hover:text-[var(--lc-dark-text)] transition-colors">
+                Terms
+              </a>
+              <a href="/privacy" className="hover:text-[var(--lc-dark-text)] transition-colors">
+                Privacy
+              </a>
+              <a href="/refund" className="hover:text-[var(--lc-dark-text)] transition-colors">
+                Refund Policy
+              </a>
             </div>
             <span>© 2026 LaunchCraft · Independent Maker</span>
             <div className="flex items-center gap-5">

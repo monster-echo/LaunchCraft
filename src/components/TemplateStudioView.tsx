@@ -1105,8 +1105,8 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
         </span>
       </div>
 
-      {/* Real Published Template Cards Grid (Gallery Art Pop on Monochrome Chrome) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+      {/* AppScreens-Style 2-Column 4-Screen Panoramic Template Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {pagedTemplates.map((tpl) => {
           const isInspected = inspected?.id === tpl.id;
           const isApplied = project.selectedTemplateId === tpl.id;
@@ -1118,33 +1118,80 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
             } 100%)`;
 
           return (
-            <button
+            <div
               key={tpl.id}
-              type="button"
               onClick={() => setInspectId(tpl.id)}
-              className={`group rounded-2xl border p-3 text-left transition-all bg-[var(--lc-light-surface)] space-y-3 ${
+              className={`group cursor-pointer rounded-2xl border p-3.5 text-left transition-all bg-[var(--lc-studio-surface)] space-y-3 ${
                 isInspected
                   ? 'border-[var(--lc-accent)] ring-1 ring-[var(--lc-accent)]'
-                  : 'border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
+                  : 'border-[var(--lc-studio-border)] hover:border-[var(--lc-studio-border-strong)]'
               }`}
             >
-              {/* 3-Up Real Store Screenshots Strip (falls back to wireframe only if offline) */}
-              <div className="grid grid-cols-3 gap-1.5 relative">
+              {/* Crisp Card Header: Icon + Name + Direct Start CTA (AppScreens Pattern) */}
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {tpl.realListing?.iconUrl && (
+                    <div className="w-8 h-8 rounded-lg overflow-hidden border border-[var(--lc-studio-border)] shrink-0 bg-[var(--lc-studio-bg)]">
+                      <SafeImage
+                        src={tpl.realListing.iconUrl}
+                        alt={tpl.realListing.trackName}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[var(--lc-studio-ink)] truncate">
+                      {tpl.realListing?.trackName ||
+                        (locale === 'en' && tpl.nameEn ? tpl.nameEn : tpl.name)}
+                    </div>
+                    <div className="text-[11px] font-mono text-[var(--lc-studio-muted)] truncate">
+                      {tpl.realListing?.rating ? `★ ${tpl.realListing.rating} · ` : ''}
+                      {tpl.realListing?.developer || tpl.sourceAppName}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleApplyTemplate(tpl);
+                  }}
+                  className={`h-8 px-3.5 rounded-full text-xs font-semibold shrink-0 inline-flex items-center gap-1.5 transition-opacity ${
+                    isApplied
+                      ? 'bg-[var(--lc-studio-surface-2)] text-[var(--lc-studio-ink)] border border-[var(--lc-studio-border-strong)]'
+                      : 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] hover:opacity-90'
+                  }`}
+                >
+                  {isApplied && <Check className="w-3.5 h-3.5" />}
+                  <span>
+                    {isApplied
+                      ? locale === 'zh'
+                        ? '已选用'
+                        : 'Active'
+                      : locale === 'zh'
+                        ? '选用模板'
+                        : 'Use Template'}
+                  </span>
+                </button>
+              </div>
+
+              {/* 4-Up Connected Real Store Screenshots Strip */}
+              <div className="grid grid-cols-4 gap-1.5 relative">
                 {realShots.length > 0 ? (
-                  realShots.slice(0, 3).map((shotUrl, idx) => (
+                  realShots.slice(0, 4).map((shotUrl, idx) => (
                     <div
                       key={shotUrl}
-                      className="aspect-[9/16] rounded-lg overflow-hidden bg-[var(--lc-dark-bg)] border border-[var(--lc-light-border)]"
+                      className="aspect-[9/16] rounded-xl overflow-hidden bg-[var(--lc-dark-bg)] border border-[var(--lc-studio-border)]"
                     >
                       <SafeImage
                         src={shotUrl}
                         alt={`${tpl.realListing?.trackName || tpl.name} ${idx + 1}`}
-                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                        className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
                       />
                     </div>
                   ))
                 ) : tpl.slotBlueprints && tpl.slotBlueprints.length > 0 ? (
-                  tpl.slotBlueprints.map((s) => (
+                  tpl.slotBlueprints.slice(0, 4).map((s) => (
                     <SlotWireframeMini
                       key={s.slot}
                       framing={s.framing}
@@ -1155,58 +1202,30 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
                     />
                   ))
                 ) : (
-                  <div className="col-span-3 aspect-[16/10] rounded-xl overflow-hidden bg-[var(--lc-dark-bg)]">
+                  <div className="col-span-4 aspect-[16/9] rounded-xl overflow-hidden bg-[var(--lc-dark-bg)]">
                     <SafeImage
                       src={tpl.previewUrl}
                       alt={tpl.name}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover object-top"
                     />
                   </div>
                 )}
-
-                {isApplied && (
-                  <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] flex items-center justify-center shadow">
-                    <Check className="w-3.5 h-3.5" />
-                  </span>
-                )}
               </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  {tpl.realListing?.iconUrl && (
-                    <div className="w-8 h-8 rounded-lg overflow-hidden border border-[var(--lc-light-border)] shrink-0 bg-[var(--lc-light-surface-subtle)]">
-                      <SafeImage
-                        src={tpl.realListing.iconUrl}
-                        alt={tpl.realListing.trackName}
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                  )}
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-[var(--lc-light-text)] truncate">
-                      {tpl.realListing?.trackName ||
-                        (locale === 'en' && tpl.nameEn ? tpl.nameEn : tpl.name)}
-                    </div>
-                    <div className="text-[11px] text-[var(--lc-light-text-muted)] truncate mt-0.5">
-                      {tpl.realListing
-                        ? `${tpl.realListing.developer} · ${tpl.realListing.country.toUpperCase()}${
-                            tpl.realListing.rating ? ` · ★${tpl.realListing.rating}` : ''
-                          }`
-                        : tpl.storeRank?.[locale] || tpl.sourceAppName}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
+              {/* Minimal Compatibility Strip */}
+              <div className="flex items-center justify-between text-[10px] font-mono text-[var(--lc-studio-muted)] pt-0.5">
+                <span>iPhone · iPad · Android · 84 Locales</span>
+                <div className="flex items-center gap-1">
                   {tpl.palette.slice(0, 3).map((hex) => (
                     <span
                       key={hex}
-                      className="w-2.5 h-2.5 rounded-full border border-[var(--lc-light-border-strong)]"
+                      className="w-2.5 h-2.5 rounded-full border border-[var(--lc-studio-border-strong)]"
                       style={{ backgroundColor: hex }}
                     />
                   ))}
                 </div>
               </div>
-            </button>
+            </div>
           );
         })}
       </div>

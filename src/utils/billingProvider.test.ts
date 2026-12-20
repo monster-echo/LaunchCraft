@@ -6,9 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   BILLING_SKUS,
+  getActiveBillingProvider,
   parseCreemWebhook,
+  parseDodoWebhook,
   parseLemonSqueezyWebhook,
   verifyHmacHexSignature,
+  verifyStandardWebhookSignature,
 } from './billingProvider';
 import { McpKeyStore } from './mcpKeyStore';
 
@@ -51,6 +54,62 @@ test('parseCreemWebhook and parseLemonSqueezyWebhook extract ownerId and credit 
   assert.equal(ls?.paid, true);
   assert.equal(ls?.ownerId, 'uid_xyz');
   assert.equal(ls?.creditGrantCents, BILLING_SKUS.pack_30.creditGrantCents);
+});
+
+test('verifyStandardWebhookSignature and parseDodoWebhook handle Dodo Payments events', () => {
+  const keyBytes = Buffer.from('dodo-secret-key-bytes-123456', 'utf-8');
+  const secret = `whsec_${keyBytes.toString('base64')}`;
+  const webhookId = 'msg_dodo_001';
+  const webhookTimestamp = '1766150400';
+  const payload = {
+    type: 'payment.succeeded',
+    timestamp: '2026-12-19T14:55:00Z',
+    data: {
+      payment_id: 'pay_12345',
+      customer: { email: 'founder@launchcraft.dev' },
+      metadata: { ownerId: 'uid_dodo_1', skuId: 'pack_100' },
+    },
+  };
+  const body = JSON.stringify(payload);
+  const sig = crypto
+    .createHmac('sha256', keyBytes)
+    .update(`${webhookId}.${webhookTimestamp}.${body}`)
+    .digest('base64');
+
+  assert.equal(
+    verifyStandardWebhookSignature({
+      rawBody: body,
+      webhookId,
+      webhookTimestamp,
+      webhookSignature: `v1,${sig}`,
+      secret,
+    }),
+    true
+  );
+  assert.equal(
+    verifyStandardWebhookSignature({
+      rawBody: body,
+      webhookId,
+      webhookTimestamp,
+      webhookSignature: 'v1,invalidSignature==',
+      secret,
+    }),
+    false
+  );
+
+  const parsed = parseDodoWebhook(payload, webhookId);
+  assert.ok(parsed);
+  assert.equal(parsed?.provider, 'dodo');
+  assert.equal(parsed?.paid, true);
+  assert.equal(parsed?.eventId, webhookId);
+  assert.equal(parsed?.ownerId, 'uid_dodo_1');
+  assert.equal(parsed?.ownerEmail, 'founder@launchcraft.dev');
+  assert.equal(parsed?.creditGrantCents, BILLING_SKUS.pack_100.creditGrantCents);
+
+  assert.equal(
+    getActiveBillingProvider({ BILLING_PROVIDER: 'dodo', DODO_PAYMENTS_API_KEY: 'dodo_test_key' }),
+    'dodo'
+  );
 });
 
 test('McpKeyStore.topUpCredits credits balance idempotently without double-counting', () => {
