@@ -8,11 +8,15 @@ import { getDefaultCanvasFill, renderOpaquePngBlob } from '../utils/opaquePng';
 import { accountFetch } from '../lib/apiClient';
 import { readScreenshots } from '../utils/readScreenshots';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChatMarkdown } from '../utils/chatMarkdown';
+import { toPreviewImageUrl } from '../utils/previewUrl';
 import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   LayoutGrid,
+  PanelRightClose,
+  PanelRightOpen,
   PanelsTopLeft,
   Plus,
   Archive,
@@ -30,6 +34,7 @@ import {
 import type {
   ImageResolutionTier,
   ListingProject,
+  PersistedChatTurn,
   PlatformId,
   ScreenshotSlot,
   SlotOverlayConfig,
@@ -122,6 +127,67 @@ interface ChatTurn {
   renderPlanSize?: ImageResolutionTier;
   renderPlanSelectedIds?: string[];
   renderPlanStatus?: 'pending' | 'confirmed' | 'dismissed';
+}
+
+const CHAT_STORAGE_PREFIX = 'launchcraft_chat_v1_';
+const CHAT_WIDTH_KEY = 'launchcraft_chat_width';
+const CHAT_COLLAPSED_KEY = 'launchcraft_chat_collapsed';
+const DEFAULT_CHAT_WIDTH = 380;
+const MIN_CHAT_WIDTH = 300;
+const MAX_CHAT_WIDTH = 680;
+
+function sanitizeChatUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  if (/^data:/i.test(url) && url.length > 256) return undefined;
+  return url;
+}
+
+function serializeChatTurns(turns: ChatTurn[]): PersistedChatTurn[] {
+  return turns.slice(-60).map((t) => ({
+    id: t.id,
+    role: t.role,
+    text: t.text,
+    scope: t.scope,
+    targetLabel: t.targetLabel,
+    newImageUrl: sanitizeChatUrl(t.newImageUrl),
+    previousImageUrl: sanitizeChatUrl(t.previousImageUrl),
+    attachedImages: t.attachedImages?.map((u) => sanitizeChatUrl(u)).filter((u): u is string => Boolean(u)),
+    choices: t.choices,
+    renderPlan: t.renderPlan
+      ? {
+          ...t.renderPlan,
+          currentImageUrl: sanitizeChatUrl(t.renderPlan.currentImageUrl),
+          referenceTemplateImageUrl: sanitizeChatUrl(t.renderPlan.referenceTemplateImageUrl),
+          referenceImageUrls: t.renderPlan.referenceImageUrls
+            ?.map((u) => sanitizeChatUrl(u))
+            .filter((u): u is string => Boolean(u)),
+        }
+      : undefined,
+    renderPlanSize: t.renderPlanSize,
+    renderPlanSelectedIds: t.renderPlanSelectedIds,
+    renderPlanStatus: t.renderPlanStatus,
+  }));
+}
+
+function loadProjectChatHistory(project: ListingProject): ChatTurn[] {
+  const fromProject = Array.isArray(project.chatHistory) ? project.chatHistory : [];
+  let fromLocal: PersistedChatTurn[] = [];
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(`${CHAT_STORAGE_PREFIX}${project.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) fromLocal = parsed as PersistedChatTurn[];
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  const source = fromLocal.length > fromProject.length ? fromLocal : fromProject;
+  return source.map((t) => ({
+    ...t,
+    scope: t.scope || project.id,
+  }));
 }
 
 function resolveSlotDisplayCopy(
@@ -488,7 +554,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     setActivePreviewLocale('source');
   }, [platform]);
 
-  const scope=target.platform+'-'+target.kind+'-'+(target.kind==='screenshot'?target.slotIndex:0);
+  // Unified project-level chat scope so switching slots/header/search never clears chat history or attachments
+  const scope = project.id;
   const [drafts,setDrafts]=useState<Record<string,string>>({});
   const chatInput=drafts[scope]||'';
   const setChatInput=(text:string)=>setDrafts(prev=>({...prev,[scope]:text}));
@@ -507,14 +574,104 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     total: 0,
   };
 
-  const [messages, setMessages] = useState<ChatTurn[]>([]);
-  const thread=messages.filter(m=>m.scope===scope);
+  // Resizable & collapsible right-side chat panel (persisted in localStorage)
+  const [chatWidth, setChatWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return DEFAULT_CHAT_WIDTH;
+    const saved = Number(window.localStorage.getItem(CHAT_WIDTH_KEY));
+    return Number.isFinite(saved) && saved >= MIN_CHAT_WIDTH && saved <= MAX_CHAT_WIDTH
+      ? saved
+      : DEFAULT_CHAT_WIDTH;
+  });
+  const [chatCollapsed, setChatCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem(CHAT_COLLAPSED_KEY) === '1';
+  });
+  const [chatResizing, setChatResizing] = useState(false);
+
+  const toggleChatCollapsed = (next?: boolean) => {
+    setChatCollapsed((prev) => {
+      const value = typeof next === 'boolean' ? next : !prev;
+      try {
+        window.localStorage.setItem(CHAT_COLLAPSED_KEY, value ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return value;
+    });
+  };
+
+  const handleStartChatResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = chatWidth;
+    setChatResizing(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    let latestWidth = startWidth;
+    const onMove = (ev: PointerEvent) => {
+      const maxAllowed = Math.min(MAX_CHAT_WIDTH, Math.max(MIN_CHAT_WIDTH, Math.round(window.innerWidth * 0.58)));
+      latestWidth = Math.max(MIN_CHAT_WIDTH, Math.min(maxAllowed, startWidth + (startX - ev.clientX)));
+      setChatWidth(latestWidth);
+    };
+    const onUp = () => {
+      setChatResizing(false);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try {
+        window.localStorage.setItem(CHAT_WIDTH_KEY, String(latestWidth));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const [messages, setMessages] = useState<ChatTurn[]>(() => loadProjectChatHistory(project));
+  const hydratedProjectIdRef = useRef<string>(project.id);
+  const lastSyncedChatJsonRef = useRef<string>(
+    JSON.stringify(serializeChatTurns(loadProjectChatHistory(project)))
+  );
+
+  useEffect(() => {
+    if (hydratedProjectIdRef.current !== project.id) {
+      hydratedProjectIdRef.current = project.id;
+      const loaded = loadProjectChatHistory(project);
+      lastSyncedChatJsonRef.current = JSON.stringify(serializeChatTurns(loaded));
+      setMessages(loaded);
+      setChatError('');
+    }
+  }, [project.id]);
+
+  useEffect(() => {
+    if (hydratedProjectIdRef.current !== project.id) return;
+    const persisted = serializeChatTurns(messages);
+    const serialized = JSON.stringify(persisted);
+    if (serialized === lastSyncedChatJsonRef.current) return;
+    lastSyncedChatJsonRef.current = serialized;
+    try {
+      window.localStorage.setItem(`${CHAT_STORAGE_PREFIX}${project.id}`, serialized);
+    } catch {
+      // ignore storage quota errors
+    }
+    onUpdateProject((prev) => {
+      if (prev.id !== project.id) return prev;
+      return { ...prev, chatHistory: persisted };
+    });
+  }, [messages, project.id, onUpdateProject]);
+
+  const thread = messages;
   const imageCost=IMAGE_PRICES[workbenchImageSize];
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   useEffect(()=>{
     const log=chatEndRef.current?.parentElement;
     if(log)log.scrollTop=log.scrollHeight;
-  },[scope,thread.length,editing,chatError]);
+  },[project.id,thread.length,editing,chatError]);
   const slotUploadRef = useRef<HTMLInputElement | null>(null);
 
   const activeTemplate = useMemo(
@@ -1514,6 +1671,18 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               {zipBusy ? <Loader2 size={15} className="animate-spin" /> : <Archive size={15} />}
               <span>{zh ? '导出' : 'Export'}</span> ZIP
             </button>
+            {chatCollapsed && (
+              <button
+                type="button"
+                className="chat-expand-btn"
+                title={zh ? '展开对话框' : 'Open chat'}
+                aria-label={zh ? '展开对话框' : 'Open chat'}
+                onClick={() => toggleChatCollapsed(false)}
+              >
+                <PanelRightOpen size={15} />
+                <span>{zh ? '对话' : 'Chat'}</span>
+              </button>
+            )}
           </div>
         </div>
         {(uploadError || exportWarning || noticeError || zipMsg) && (
@@ -1705,6 +1874,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                   <SafeImage
                     src={currentTargetImage}
                     alt={targetMeta.label}
+                    cacheWidth={960}
                     className="w-full h-full object-cover"
                   />
                   {showSafeGuides && (target.kind === 'header' || target.kind === 'search_banner') && (
@@ -1795,7 +1965,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     onClick={() => selectAsset(item)}
                   >
                     {src ? (
-                      <SafeImage src={src} alt="" className="w-full h-full object-cover" />
+                      <SafeImage src={src} alt="" cacheWidth={180} className="w-full h-full object-cover" />
                     ) : item.kind === 'icon' ? (
                       <LayoutGrid size={17} />
                     ) : item.kind === 'search_banner' ? (
@@ -1815,7 +1985,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                   onClick={() => selectScreen(i)}
                 >
                   {slot.imageUrl ? (
-                    <SafeImage src={slot.imageUrl} alt="" className="w-full h-full object-cover" />
+                    <SafeImage src={slot.imageUrl} alt="" cacheWidth={180} className="w-full h-full object-cover" />
                   ) : (
                     <Plus size={15} />
                   )}
@@ -2240,15 +2410,50 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
           )}
         </button>
       )}
-      <div className="studio-inspector" data-open={editing}>
+      <div
+        className="studio-inspector"
+        data-open={editing}
+        data-collapsed={chatCollapsed ? 'true' : undefined}
+        data-resizing={chatResizing ? 'true' : undefined}
+        style={!chatCollapsed ? ({ '--chat-width': `${chatWidth}px` } as React.CSSProperties) : undefined}
+      >
+        {!chatCollapsed && (
+          <div
+            className="chat-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={zh ? '拖动调整对话框宽度' : 'Drag to resize chat panel'}
+            title={zh ? '拖动调整宽度（双击恢复默认）' : 'Drag to resize (double-click to reset)'}
+            onPointerDown={handleStartChatResize}
+            onDoubleClick={() => {
+              setChatWidth(DEFAULT_CHAT_WIDTH);
+              try {
+                window.localStorage.setItem(CHAT_WIDTH_KEY, String(DEFAULT_CHAT_WIDTH));
+              } catch {
+                // ignore
+              }
+            }}
+          />
+        )}
         <div className="inspector-tabs">
           <span className="inspector-title">{zh ? '对话' : 'Chat'}</span>
-          <button className="dismiss-tools" onClick={() => setEditing(false)}>
-            {zh ? '完成' : 'Done'}
-          </button>
+          <div className="inspector-header-actions">
+            <button
+              type="button"
+              className="collapse-chat-btn"
+              title={zh ? '收起对话框' : 'Collapse chat'}
+              aria-label={zh ? '收起对话框' : 'Collapse chat'}
+              onClick={() => toggleChatCollapsed(true)}
+            >
+              <PanelRightClose size={16} />
+            </button>
+            <button className="dismiss-tools" onClick={() => setEditing(false)}>
+              {zh ? '完成' : 'Done'}
+            </button>
+          </div>
         </div>
         <div className="editor-chat">
-          <div key={scope} className="chat-log" aria-live="polite">
+          <div key={project.id} className="chat-log" aria-live="polite">
             {picker.selection && (
               <p>
                 {zh
@@ -2276,11 +2481,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 <p>
                   {currentTargetImage
                     ? zh
-                      ? '可针对当前画面微调、局部框选修改，或规划整套 5 张连贯截图；确认方案与积分后再扣费。'
-                      : 'Refine this screen, pick a region, or plan all 5 screenshots together. Credits apply only after you confirm.'
+                      ? '可针对当前画面微调、局部框选修改，或规划整套商店截图与头图。'
+                      : 'Refine this screen, pick a region, or plan your full store screenshot set.'
                     : zh
-                      ? '先选一个热门风格模板，或直接描述你的 App 卖点；支持整套 5 张规划与单张精修，确认方案后再扣积分。'
-                      : 'Pick a popular style below or describe your app. Supports full 5-screen plans or single screens — confirm before spending credits.'}
+                      ? '先选一个热门风格模板，或直接上传参考图并描述你的 App 卖点，由对话框自动生成并更新画布。'
+                      : 'Pick a style below or attach reference screenshots and describe your app to update the canvas via chat.'}
                 </p>
                 {popularTemplates.length > 0 && (
                   <div className="chat-template-shelf">
@@ -2312,7 +2517,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                             }}
                           >
                             <div className="chat-template-thumb">
-                              <SafeImage src={thumb} alt={label} className="w-full h-full object-cover" />
+                              <SafeImage src={thumb} alt={label} cacheWidth={240} className="w-full h-full object-cover" />
                               {isPicked && (
                                 <span className="chat-template-badge">{zh ? '已选' : 'Active'}</span>
                               )}
@@ -2351,9 +2556,19 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 m.renderPlan.balanceCredits < liveCost;
               return (
                 <div className={m.role === 'user' ? 'chat-request' : 'chat-reply-block'} key={m.id}>
-                  <p style={{ marginBottom: m.renderPlan || m.choices || m.attachedImages ? 6 : 14 }}>
-                    {m.text}
-                    {m.newImageUrl && <img src={m.newImageUrl} alt={zh ? '修改结果' : 'Edited result'} />}
+                  <div
+                    className="chat-turn-body"
+                    style={{ marginBottom: m.renderPlan || m.choices || m.attachedImages ? 6 : 14 }}
+                  >
+                    {m.role === 'assistant' ? <ChatMarkdown text={m.text} /> : <p>{m.text}</p>}
+                    {m.newImageUrl && (
+                      <img
+                        src={toPreviewImageUrl(m.newImageUrl, 360)}
+                        alt={zh ? '修改结果' : 'Edited result'}
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    )}
                     {((m.frameUndo && canRestoreFrame(project, m.frameUndo)) ||
                       (m.previousImageUrl && m.newImageUrl === currentTargetImage)) && (
                       <button disabled={chatBusy} onClick={() => handleRevertImage(m)}>
@@ -2361,11 +2576,17 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         {zh ? '撤销这次改图' : 'Undo edit'}
                       </button>
                     )}
-                  </p>
+                  </div>
                   {m.attachedImages && m.attachedImages.length > 0 && (
                     <div className="chat-attached-strip">
                       {m.attachedImages.map((src, idx) => (
-                        <img key={`${src}_${idx}`} src={src} alt={zh ? `参考图 ${idx + 1}` : `Ref ${idx + 1}`} />
+                        <img
+                          key={`${src}_${idx}`}
+                          src={toPreviewImageUrl(src, 180)}
+                          alt={zh ? `参考图 ${idx + 1}` : `Ref ${idx + 1}`}
+                          loading="lazy"
+                          decoding="async"
+                        />
                       ))}
                     </div>
                   )}
@@ -2375,19 +2596,19 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         <span>
                           {m.renderPlanStatus === 'confirmed'
                             ? zh
-                              ? '已确认并完成制作'
-                              : 'Confirmed & rendered'
+                              ? '已完成制作'
+                              : 'Rendered'
                             : m.renderPlanStatus === 'dismissed'
                               ? zh
                                 ? '已取消此次制作'
                                 : 'Plan skipped'
                               : zh
                                 ? activeCount > 1
-                                  ? `批量制作方案确认（${activeCount} 张）`
-                                  : '制作方案与积分确认'
+                                  ? `批量制作方案（${activeCount} 张）`
+                                  : '制作方案'
                                 : activeCount > 1
-                                  ? `Confirm Batch Render (${activeCount} images)`
-                                  : 'Confirm Render Plan'}
+                                  ? `Batch Render Plan (${activeCount})`
+                                  : 'Render Plan'}
                         </span>
                         <span>{planSize}</span>
                       </div>
@@ -2439,32 +2660,17 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                                   )
                                 }
                               >
-                                {sz} · {IMAGE_PRICES[sz]} {zh ? '积分/张' : 'cr/img'}
+                                {sz}
                               </button>
                             ))}
                           </div>
-                          <div className="render-plan-cost">
-                            <span>
-                              {zh ? '预计消耗：' : 'Estimated: '}
-                              <strong>
-                                {activeCount > 1
-                                  ? `${activeCount} × ${unitCost} = ${liveCost}`
-                                  : `${liveCost}`}{' '}
-                                {zh ? '积分' : 'credits'}
-                              </strong>
-                            </span>
-                            {typeof m.renderPlan.balanceCredits === 'number' && (
-                              <span>
-                                {zh ? '当前余额：' : 'Balance: '}
-                                {m.renderPlan.balanceCredits} {zh ? '积分' : 'credits'}
-                              </span>
-                            )}
-                            {insufficient && (
+                          {insufficient && (
+                            <div className="render-plan-cost">
                               <span className="cost-warn">
-                                {zh ? '余额不足，可减少张数或切换 1K' : 'Insufficient balance'}
+                                {zh ? '当前余额不足，可减少张数、切换 1K 或充值' : 'Insufficient balance — select fewer items, switch to 1K, or top up'}
                               </span>
-                            )}
-                          </div>
+                            </div>
+                          )}
                           <div className="render-plan-actions">
                             <button
                               type="button"
@@ -2474,11 +2680,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                             >
                               {zh
                                 ? activeCount > 1
-                                  ? `确认开始制作（${activeCount} 张 · ${liveCost} 积分）`
-                                  : `确认开始制作（${liveCost} 积分）`
+                                  ? `开始制作（${activeCount} 张）`
+                                  : '开始制作'
                                 : activeCount > 1
-                                  ? `Confirm & Render (${activeCount} · ${liveCost} cr)`
-                                  : `Confirm & Render (${liveCost} credits)`}
+                                  ? `Render (${activeCount})`
+                                  : 'Render'}
                             </button>
                             <button
                               type="button"
@@ -2542,8 +2748,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                       ? '正在用 Nano Banana 3 制作画面…'
                       : 'Rendering with Nano Banana 3…'
                   : zh
-                    ? '正在构思方案与评估积分…'
-                    : 'Drafting plan & estimating credits…'}
+                    ? '正在构思方案…'
+                    : 'Drafting plan…'}
               </p>
             )}
             <span ref={chatEndRef} />
@@ -2595,8 +2801,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               placeholder={
                 !currentTargetImage
                   ? zh
-                    ? '描述你想生成的画面、风格，或粘贴参考图（确认方案后再扣积分）…'
-                    : 'Describe the image/style or paste a reference image (credits apply only after confirm)…'
+                    ? '描述你想生成的画面、风格，或上传/粘贴参考图…'
+                    : 'Describe what to generate or attach a reference image…'
                   : undefined
               }
             />

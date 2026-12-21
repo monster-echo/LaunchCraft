@@ -229,10 +229,74 @@ export interface HarmonyOsListingConfig {
   screenshots: ScreenshotSlot[];
 }
 
+export interface PersistedChatTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  scope?: string;
+  targetLabel?: string;
+  newImageUrl?: string;
+  previousImageUrl?: string;
+  attachedImages?: string[];
+  choices?: Array<{
+    label: string;
+    prompt: string;
+    description?: string;
+    kind?: 'template' | 'direction' | 'followup';
+    templateId?: string;
+    palette?: string[];
+  }>;
+  renderPlan?: {
+    summary: string;
+    prompt: string;
+    platform?: PlatformId;
+    targetKind?: 'screenshot' | 'icon' | 'feature_graphic' | 'header' | 'search_banner';
+    slotIndex?: number;
+    appName?: string;
+    imageSize?: ImageResolutionTier;
+    currentImageUrl?: string;
+    referenceTemplateImageUrl?: string;
+    referenceImageUrls?: string[];
+    unitCredits?: number;
+    estimatedCredits?: number;
+    estimatedUsd?: string;
+    balanceCredits?: number;
+    balanceUsd?: string;
+    copyPatch?: {
+      headline?: string;
+      subline?: string;
+      title?: string;
+      subtitle?: string;
+      shortDescription?: string;
+      briefIntro?: string;
+    };
+    items?: Array<{
+      id: string;
+      label: string;
+      platform?: PlatformId;
+      targetKind: 'screenshot' | 'icon' | 'feature_graphic' | 'header' | 'search_banner';
+      slotIndex: number;
+      prompt: string;
+      copyPatch?: {
+        headline?: string;
+        subline?: string;
+        title?: string;
+        subtitle?: string;
+        shortDescription?: string;
+        briefIntro?: string;
+      };
+    }>;
+  };
+  renderPlanSize?: ImageResolutionTier;
+  renderPlanSelectedIds?: string[];
+  renderPlanStatus?: 'pending' | 'confirmed' | 'dismissed';
+}
+
 export interface ListingProject {
   /** Local AI outputs are versioned independently of the manually edited artwork. */
   promoDraft?: {direction:string;language?:'en'|'zh';stores:PlatformId[]; composing?:boolean;reference?:import("../data/visualStyles").VisualStyle|null};
   promoRuns?: import('../utils/promo').PromoRun[];
+  chatHistory?: PersistedChatTurn[];
   sourceVersion?: string;
   id: string;
   ownerId: string;

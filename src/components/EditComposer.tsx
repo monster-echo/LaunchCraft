@@ -1,5 +1,6 @@
 import { ArrowUp, ImagePlus, Loader2, Scan, X } from 'lucide-react';
 import { useRef } from 'react';
+import { toPreviewImageUrl } from '../utils/previewUrl';
 import './edit-composer.css';
 
 type Props = {
@@ -95,7 +96,7 @@ export function EditComposer({
           <div className="composer-attachments">
             {attachments.map((url, idx) => (
               <div className="composer-attachment-item" key={`${url}_${idx}`}>
-                <img src={url} alt={zh ? `参考图 ${idx + 1}` : `Reference ${idx + 1}`} />
+                <img src={toPreviewImageUrl(url, 180)} alt={zh ? `参考图 ${idx + 1}` : `Reference ${idx + 1}`} />
                 {onRemoveAttachment && (
                   <button
                     type="button"
@@ -129,8 +130,8 @@ export function EditComposer({
                   : 'Select an area on the image first'
                 : placeholder ||
                   (zh
-                    ? '想怎么改或生成？可直接粘贴参考图，确认方案后再扣积分…'
-                    : 'Describe your edit or paste a reference image. Credits only apply after you confirm…')
+                    ? '描述想要的画面、风格或修改要求，可直接上传或粘贴参考图…'
+                    : 'Describe what to generate or refine, or attach a reference image…')
           }
           onPaste={(e) => {
             if (!onAddFiles || busy || attachments.length >= 3) return;
@@ -193,20 +194,17 @@ export function EditComposer({
                 <Scan size={16} />
               </button>
             )}
-            <small>
-              {selected || manualPickMode
-                ? zh
-                  ? '局部修改 · '
-                  : 'Area edit · '
-                : direct
+            {(selected || manualPickMode || direct) && (
+              <small>
+                {selected || manualPickMode
                   ? zh
-                    ? '修改这张 · '
-                    : 'Edit image · '
+                    ? '局部修改'
+                    : 'Area edit'
                   : zh
-                    ? '确认出图时 · '
-                    : 'On confirm · '}
-              {price}
-            </small>
+                    ? '修改当前图'
+                    : 'Edit image'}
+              </small>
+            )}
           </div>
           <button
             type="submit"

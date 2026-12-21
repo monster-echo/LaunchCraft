@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
+import { toPreviewImageUrl } from '../utils/previewUrl';
 
 interface SafeImageProps {
   src: string;
@@ -7,7 +8,7 @@ interface SafeImageProps {
   className?: string;
   fallbackLabel?: string;
   fallback?: React.ReactNode;
-  /** Target thumbnail width for cached App Store / Play CDN proxy (0 = original full-res) */
+  /** Target thumbnail width for cached App Store / Play CDN proxy or /generated/* WebP preview (0 = original full-res) */
   cacheWidth?: number;
 }
 
@@ -15,6 +16,10 @@ function toCachedStoreProxyUrl(rawUrl: string, cacheWidth: number): string {
   // Local sample thumbnails are display-only. Keep original URLs in the project and PNG renderer.
   if (cacheWidth && cacheWidth <= 600 && /^\/demo\/screwout\/(icon|feature_graphic|slot_0[1-5]|slot_01_remake)\.(png|jpg)$/.test(rawUrl)) {
     return rawUrl.replace('/screwout/', '/screwout/thumb/').replace(/\.(png|jpg)$/, '.webp');
+  }
+  // Serve fast quantized WebP thumbnails/previews for /generated/* assets while keeping original URLs in export
+  if (rawUrl && rawUrl.startsWith('/generated/') && cacheWidth > 0) {
+    return toPreviewImageUrl(rawUrl, cacheWidth);
   }
   if (!rawUrl || !/^https:\/\//i.test(rawUrl)) return rawUrl;
   try {

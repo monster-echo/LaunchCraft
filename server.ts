@@ -1609,7 +1609,32 @@ async function startServer() {
     }
   });
 
-  // Serve generated Nano Banana 3 & Omni 1.2 Flash assets cleanly with R2 + Range + immutable cache headers
+  // Bounded in-memory LRU cache for quantized WebP thumbnails/previews of /generated/* assets
+  const THUMB_WIDTH_BUCKETS = [120, 240, 360, 540, 720, 960, 1280];
+  const generatedThumbCache = new Map<string, Buffer>();
+  const MAX_GENERATED_THUMB_CACHE = 180;
+
+  function quantizeThumbWidth(raw: unknown): number {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    const clamped = Math.max(64, Math.min(1600, Math.round(n)));
+    for (const bucket of THUMB_WIDTH_BUCKETS) {
+      if (clamped <= bucket) return bucket;
+    }
+    return THUMB_WIDTH_BUCKETS[THUMB_WIDTH_BUCKETS.length - 1];
+  }
+
+  function cacheGeneratedThumb(key: string, buf: Buffer): void {
+    if (generatedThumbCache.has(key)) {
+      generatedThumbCache.delete(key);
+    } else if (generatedThumbCache.size >= MAX_GENERATED_THUMB_CACHE) {
+      const oldestKey = generatedThumbCache.keys().next().value;
+      if (oldestKey) generatedThumbCache.delete(oldestKey);
+    }
+    generatedThumbCache.set(key, buf);
+  }
+
+  // Serve generated Nano Banana 3 & Omni 1.2 Flash assets cleanly with R2 + Range + immutable cache headers + optional ?w=<px>&fm=webp thumbnail preview
   app.get('/generated/:filename', async (req, res) => {
     const rawFilename = String(req.params.filename || '');
     if (
@@ -1628,6 +1653,66 @@ async function startServer() {
       return;
     }
     const filename = rawFilename;
+    const isImageFile = /\.(png|jpe?g|webp)$/i.test(filename);
+    const thumbWidth = isImageFile ? quantizeThumbWidth(req.query.w) : 0;
+    const thumbQuality = Math.max(
+      60,
+      Math.min(92, Number.isFinite(Number(req.query.q)) ? Math.round(Number(req.query.q)) : 80)
+    );
+
+    if (thumbWidth > 0) {
+      const cacheKey = `${filename}:${thumbWidth}:${thumbQuality}`;
+      const hit = generatedThumbCache.get(cacheKey);
+      if (hit) {
+        cacheGeneratedThumb(cacheKey, hit);
+        res.setHeader('Content-Type', 'image/webp');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Content-Length', String(hit.length));
+        res.status(200).send(hit);
+        return;
+      }
+
+      let rawBuf: Buffer | null = null;
+      if (r2Storage.isRemote) {
+        try {
+          const obj = await r2Storage.getGenerated(filename);
+          if (obj && obj.status === 200 && obj.buffer && obj.buffer.length > 0) {
+            rawBuf = obj.buffer;
+          }
+        } catch (err) {
+          res.status(502).json({
+            error: err instanceof Error ? err.message : 'Failed to fetch asset from object storage',
+          });
+          return;
+        }
+      }
+      if (!rawBuf) {
+        const localTarget = path.resolve(GENERATED_DIR, filename);
+        if (localTarget.startsWith(GENERATED_DIR + path.sep) && fs.existsSync(localTarget)) {
+          rawBuf = await fs.promises.readFile(localTarget);
+        }
+      }
+      if (!rawBuf) {
+        res.status(404).json({ error: 'Asset not found' });
+        return;
+      }
+
+      try {
+        const webpBuf = await sharp(rawBuf)
+          .rotate()
+          .resize({ width: thumbWidth, withoutEnlargement: true })
+          .webp({ quality: thumbQuality, effort: 3 })
+          .toBuffer();
+        cacheGeneratedThumb(cacheKey, webpBuf);
+        res.setHeader('Content-Type', 'image/webp');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Content-Length', String(webpBuf.length));
+        res.status(200).send(webpBuf);
+        return;
+      } catch {
+        // Fall through to original full-res asset if sharp fails
+      }
+    }
 
     if (r2Storage.isRemote) {
       try {
@@ -2399,8 +2484,8 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
           action: hasCopy ? 'both' : 'edit_image',
           reply:
             locale === 'zh'
-              ? `已按确认方案完成制作（${planSize}，消耗 ${planCostCents} 积分）。如果不满意可以直接点撤销或继续微调。`
-              : `Rendered at ${planSize} (${planCostCents} credits). You can undo anytime or ask for follow-up tweaks.`,
+              ? `已完成制作（${planSize}）。如果不满意可以直接点撤销或继续微调。`
+              : `Rendered at ${planSize}. You can undo anytime or ask for follow-up tweaks.`,
           newImageUrl: rendered.imageUrl,
           copyPatch: hasCopy ? cleanedPatch : undefined,
           choices:
@@ -2463,7 +2548,8 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         secrets.authJwtSecret
       );
       const safeProjectPart = safePackageId(String(projectId || 'default')) || 'default';
-      const safeSessionKey = `lc_${resolvedUid}_${safeProjectPart}_${platform}_${targetKind}_${slotIndex}`
+      // Scope dsh-brain session at project + platform level so switching slots/header/search keeps full context
+      const safeSessionKey = `lc_${resolvedUid}_${safeProjectPart}_${platform}`
         .replace(/[^a-zA-Z0-9._:-]/g, '_')
         .slice(0, 120);
 
