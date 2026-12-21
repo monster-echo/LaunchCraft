@@ -927,7 +927,7 @@ async function startServer() {
         chatDirector:
           DSH_BRAIN_URL && DSH_BRAIN_APP_SECRET
             ? `dsh-brain/${DSH_BRAIN_PROJECT_ID}`
-            : GEMINI_TEXT_MODEL,
+            : 'unconfigured',
         text: GEMINI_TEXT_MODEL,
         image: GEMINI_IMAGE_MODEL,
         video: GEMINI_VIDEO_MODEL,
@@ -2270,12 +2270,42 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
     };
   }
 
-  // 3b. Studio Visual Copilot Chatbox (dsh-brain + LaunchCraft Skill + /api/dsh/mcp -> Nano Banana 3; falls back to Gemini when DSH_BRAIN_URL is unset)
+  async function materializeDshAssetUrl(
+    rawUrl: unknown,
+    prefix: 'canvas' | 'tpl' = 'canvas'
+  ): Promise<string> {
+    if (typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    const dataMatch = trimmed.match(
+      /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i
+    );
+    if (dataMatch) {
+      const mimeType =
+        dataMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataMatch[1].toLowerCase();
+      const buf = Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64');
+      if (buf.length === 0 || buf.length > 10 * 1024 * 1024) {
+        return '';
+      }
+      const ext = mimeType.includes('jpeg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
+      const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 20);
+      const fname = `${prefix}_dsh_${hash}.${ext}`;
+      await r2Storage.putGenerated(fname, buf, mimeType);
+      return `/generated/${fname}`;
+    }
+    // Never forward raw data: URIs or oversized payloads into dsh-brain text context
+    if (/^data:/i.test(trimmed) || trimmed.length > 2048) {
+      return '';
+    }
+    return trimmed;
+  }
+
+  // 3b. Studio Visual Copilot Chatbox (dsh-brain + LaunchCraft Skill + /api/dsh/mcp -> Nano Banana 3)
   app.post('/api/ai/studio-chat', async (req, res) => {
     try {
       const {
+        projectId = '',
         message = '',
-        history = [],
         targetKind = 'screenshot',
         platform = 'apple',
         slotIndex = 1,
@@ -2293,6 +2323,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         ownerId,
         confirmRenderPlan,
       } = req.body as {
+        projectId?: string;
         message?: string;
         history?: { role: 'user' | 'assistant'; text: string }[];
         targetKind?: 'screenshot' | 'icon' | 'feature_graphic' | 'header' | 'search_banner';
@@ -2395,338 +2426,156 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         return;
       }
 
-      const requestedImageSize = parseRequestedImageSize(imageSize);
+      if (!DSH_BRAIN_URL || !DSH_BRAIN_APP_SECRET) {
+        res.status(503).json({
+          error:
+            locale === 'zh'
+              ? 'Studio 对话引擎（dsh-brain）未配置，请联系管理员检查服务端环境变量。'
+              : 'Studio Copilot (dsh-brain) is not configured on this server.',
+        });
+        return;
+      }
+
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const cleanRefUrls = (Array.isArray(referenceImageUrls) ? referenceImageUrls : [])
         .filter((u): u is string => typeof u === 'string' && u.startsWith('/generated/'))
         .slice(0, 3);
 
-      // Phase 1: Route Studio Copilot orchestration through dsh-brain (DeepSeek Flash 1214 + LaunchCraft Skill + /api/dsh/mcp)
+      // Materialize any data:image/* canvas or template images to R2 /generated/* URLs
+      // so we NEVER send multi-megabyte Base64 text into dsh-brain sessions.
+      const safeCurrentImageUrl = await materializeDshAssetUrl(currentImageUrl, 'canvas');
+      const safeTemplateImageUrl = await materializeDshAssetUrl(referenceTemplateImageUrl, 'tpl');
+
+      // Phase 1: Route Studio Copilot orchestration exclusively through dsh-brain (DeepSeek Harness + LaunchCraft Skill + /api/dsh/mcp)
       // Hard gate: confirmedRender=false prevents paid rendering before explicit user confirmation.
-      if (DSH_BRAIN_URL && DSH_BRAIN_APP_SECRET) {
-        const verifiedAccount = res.locals.account as
-          | { uid?: string; email?: string; name?: string }
-          | undefined;
-        const resolvedUid =
-          String(verifiedAccount?.uid || billingRecord?.userId || safePackageId(String(ownerId || '')) || 'guest').trim();
-        const userContextJwt = await signDshUserContext(
-          {
-            uid: resolvedUid,
-            email: verifiedAccount?.email || billingRecord?.ownerEmail,
-            name: verifiedAccount?.name,
-            confirmedRender: false,
-          },
-          secrets.authJwtSecret
-        );
-        const safeSessionKey = `lc_${resolvedUid}_${platform}_${targetKind}_${slotIndex}`
-          .replace(/[^a-zA-Z0-9._:-]/g, '_')
-          .slice(0, 120);
-
-        const estimatedCredits = getRemakeVisualCostCents(resolvedImageSize);
-        const estimatedUsd = formatUsdFromCents(estimatedCredits);
-        const balanceCredits = billingRecord?.balanceCents;
-        const balanceUsd =
-          typeof balanceCredits === 'number' ? formatUsdFromCents(balanceCredits) : undefined;
-
-        const brainResult = await callDshBrainStudioChat({
-          brainUrl: DSH_BRAIN_URL,
-          projectId: DSH_BRAIN_PROJECT_ID,
-          appSecret: DSH_BRAIN_APP_SECRET,
-          userContextJwt,
-          userId: resolvedUid,
-          sessionId: safeSessionKey,
-          message: trimmedMsg,
-          context: {
-            appName,
-            platform,
-            targetKind,
-            slotIndex,
-            currentImageUrl: currentImageUrl || '',
-            currentHeadline: currentHeadline || '',
-            currentSubline: currentSubline || '',
-            visualTrack,
-            templateRecipe: templateRecipe || '',
-            referenceTemplateImageUrl: referenceTemplateImageUrl || '',
-            referenceImageUrls: cleanRefUrls,
-            palette: Array.isArray(palette) ? palette : [],
-            locale,
-            imageSize: resolvedImageSize,
-            estimatedCredits,
-            estimatedUsd,
-            balanceCredits,
-            balanceUsd,
-            confirmedRender: false,
-          },
-          timeZone: locale === 'zh' ? 'Asia/Shanghai' : 'UTC',
-        });
-
-        if (brainResult.insufficientCreditsError) {
-          return res.status(402).json({
-            error: brainResult.insufficientCreditsError,
-          });
-        }
-
-        // Attach authoritative server pricing & asset references to renderPlan (never trust LLM price guesses)
-        let authoritativeRenderPlan: StudioRenderPlan | undefined;
-        if (brainResult.renderPlan) {
-          const planSize = normalizeImageSizeTier(brainResult.renderPlan.imageSize || resolvedImageSize);
-          const unitCredits = getRemakeVisualCostCents(planSize);
-          const itemCount =
-            brainResult.renderPlan.items && brainResult.renderPlan.items.length > 0
-              ? brainResult.renderPlan.items.length
-              : 1;
-          const totalCredits = unitCredits * itemCount;
-          authoritativeRenderPlan = {
-            ...brainResult.renderPlan,
-            platform,
-            targetKind,
-            slotIndex,
-            appName,
-            imageSize: planSize,
-            currentImageUrl: currentImageUrl || undefined,
-            referenceTemplateImageUrl: referenceTemplateImageUrl || undefined,
-            referenceImageUrls: cleanRefUrls.length > 0 ? cleanRefUrls : undefined,
-            unitCredits,
-            estimatedCredits: totalCredits,
-            estimatedUsd: formatUsdFromCents(totalCredits),
-            balanceCredits,
-            balanceUsd,
-          };
-        }
-
-        return res.json({
-          action: brainResult.action,
-          reply:
-            brainResult.reply ||
-            (locale === 'zh' ? '已为你整理好方案。' : 'Here is the proposed plan.'),
-          newImageUrl: brainResult.newImageUrl || undefined,
-          copyPatch: brainResult.copyPatch || undefined,
-          renderPlan: authoritativeRenderPlan,
-          choices: brainResult.choices,
-          ...(brainResult.credits ? { credits: brainResult.credits } : {}),
-          brainEngine: 'dsh-brain',
-        });
-      }
-
-      const sourceImg = await resolveImageAnySource(currentImageUrl);
-      if (currentImageUrl && !sourceImg) {
-        return res.status(400).json({error:locale==='zh'?'无法读取当前图片，请重新上传。':'Could not load this image. Please upload it again.'});
-      }
-      const templateRefImg = referenceTemplateImageUrl
-        ? await resolveImageAnySource(referenceTemplateImageUrl)
-        : null;
-      const ai = getAiClient();
-
-      const recentHistory = (Array.isArray(history) ? history : [])
-        .slice(-6)
-        .map((h) => `${h.role === 'user' ? 'User' : 'Director'}: ${String(h.text || '').slice(0, 300)}`)
-        .join('\n');
-
-      const directorPrompt = `You are LaunchCraft's Principal Store Creative Director & ASO Strategist.
-The user is editing a specific store asset in a visual studio canvas:
-- App: "${appName}" (${visualTrack})
-- Active Platform: ${platform}
-- Active Slot: ${targetKind}${targetKind === 'screenshot' ? ` #${slotIndex}` : ''}
-- Current Asset: ${sourceImg ? 'Existing image provided (edit/refine it)' : 'Empty slot (generate a brand-new commercial store asset from scratch when the user asks to create or design one)'}
-- Current Headline: "${currentHeadline}" | Subline: "${currentSubline}"
-- Active Template Style: ${templateRecipe || 'Commercial high-craft studio'}
-- Brand Palette: ${(Array.isArray(palette) ? palette : []).join(', ')}
-- Response Language: ${locale === 'zh' ? 'Chinese (concise, natural)' : 'English (concise, crisp)'}
-
-Recent Chat:
-${recentHistory || '(First turn)'}
-
-User Instruction:
-"${trimmedMsg}"
-
-Only change what the user requested. If the text is baked into the source image and the editable headline and subline are empty, use edit_image to replace those pixels, returning no additional headline overlay. For separately editable screenshot captions, use headline and subline, not the product name. For an image change without a caption change, preserve existing text and all UI details.
-
-Decide the best action:
-- "edit_image": when the user asks to generate, restyle, brighten, change background, add VFX, remove bezels, or improve visual composition.
-- "update_copy": when the user ONLY asks to rewrite/shorten/translate the title, headline, subline, or store copy.
-- "both": when the user wants BOTH a new visual render AND updated hook copy.
-- "advice": only if the user asks a pure question without requesting edits.
-
-Strict Store Rules:
-- Apple: no fake 5-star badges, no heavy black bezels, 20% thumbnail contrast.
-- Google Play: 1024x500 Feature Graphic has NO phone mockups and clear center play-button area; screenshots have NO iPhone Dynamic Island or Home Indicator.
-- HarmonyOS: briefIntro <= 17 chars (prefer <= 15), ZERO banned superlatives (第一/最佳/最极致/全网最强/顶级/100%), ZERO cross-store words (App Store/Google Play/iOS/Android), NO iPhone hardware frame.
-
-Return strict JSON.`;
-
-      const directorInput: Array<
-        { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
-      > = [];
-      if (sourceImg) {
-        directorInput.push({ type: 'image', mime_type: sourceImg.mimeType, data: sourceImg.data });
-      }
-      if (templateRefImg) {
-        directorInput.push({
-          type: 'image',
-          mime_type: templateRefImg.mimeType,
-          data: templateRefImg.data,
-        });
-      }
-      directorInput.push({
-        type: 'text',
-        text: templateRefImg
-          ? sourceImg
-            ? `${directorPrompt}\n\nNote: Image 1 is the user's current asset; Image 2 is the real published store reference screenshot from the active template. Emulate the reference's commercial visual hierarchy, framing, and lighting while keeping the user's app identity.`
-            : `${directorPrompt}\n\nNote: The provided image is a visual style reference from the active template (the user's slot is currently empty). Generate a brand-new asset for "${appName}" inspired by the reference's lighting, color harmony, and composition.`
-          : directorPrompt,
-      });
-
-      const planInteraction = await ai.interactions.create({
-        model: GEMINI_TEXT_MODEL,
-        input: directorInput,
-        generation_config: { thinking_level: 'low' },
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              action: { type: 'string', enum: ['edit_image', 'update_copy', 'both', 'advice'] },
-              assistantReply: { type: 'string' },
-              imageEditPrompt: { type: 'string' },
-              copyPatch: {
-                type: 'object',
-                properties: {
-                  headline: { type: 'string' },
-                  subline: { type: 'string' },
-                  title: { type: 'string' },
-                  subtitle: { type: 'string' },
-                  shortDescription: { type: 'string' },
-                  briefIntro: { type: 'string' },
-                },
-              },
-            },
-            required: ['action', 'assistantReply'],
-          },
+      const verifiedAccount = res.locals.account as
+        | { uid?: string; email?: string; name?: string }
+        | undefined;
+      const resolvedUid =
+        String(verifiedAccount?.uid || billingRecord?.userId || safePackageId(String(ownerId || '')) || 'guest').trim();
+      const userContextJwt = await signDshUserContext(
+        {
+          uid: resolvedUid,
+          email: verifiedAccount?.email || billingRecord?.ownerEmail,
+          name: verifiedAccount?.name,
+          confirmedRender: false,
         },
+        secrets.authJwtSecret
+      );
+      const safeProjectPart = safePackageId(String(projectId || 'default')) || 'default';
+      const safeSessionKey = `lc_${resolvedUid}_${safeProjectPart}_${platform}_${targetKind}_${slotIndex}`
+        .replace(/[^a-zA-Z0-9._:-]/g, '_')
+        .slice(0, 120);
+
+      const estimatedCredits = getRemakeVisualCostCents(resolvedImageSize);
+      const estimatedUsd = formatUsdFromCents(estimatedCredits);
+      const balanceCredits = billingRecord?.balanceCents;
+      const balanceUsd =
+        typeof balanceCredits === 'number' ? formatUsdFromCents(balanceCredits) : undefined;
+
+      const brainResult = await callDshBrainStudioChat({
+        brainUrl: DSH_BRAIN_URL,
+        projectId: DSH_BRAIN_PROJECT_ID,
+        appSecret: DSH_BRAIN_APP_SECRET,
+        userContextJwt,
+        userId: resolvedUid,
+        sessionId: safeSessionKey,
+        message: trimmedMsg,
+        context: {
+          projectId: safeProjectPart,
+          appName,
+          platform,
+          targetKind,
+          slotIndex,
+          currentImageUrl: safeCurrentImageUrl,
+          currentHeadline: currentHeadline || '',
+          currentSubline: currentSubline || '',
+          visualTrack,
+          templateRecipe: templateRecipe || '',
+          referenceTemplateImageUrl: safeTemplateImageUrl,
+          referenceImageUrls: cleanRefUrls,
+          palette: Array.isArray(palette) ? palette : [],
+          locale,
+          imageSize: resolvedImageSize,
+          estimatedCredits,
+          estimatedUsd,
+          balanceCredits,
+          balanceUsd,
+          confirmedRender: false,
+        },
+        timeZone: locale === 'zh' ? 'Asia/Shanghai' : 'UTC',
       });
 
-      const planRaw = planInteraction.output_text?.trim();
-      if (!planRaw) throw new Error('Gemini director returned an empty plan.');
-      const plan = JSON.parse(planRaw) as {
-        action: 'edit_image' | 'update_copy' | 'both' | 'advice';
-        assistantReply: string;
-        imageEditPrompt?: string;
-        copyPatch?: Record<string, string>;
-      };
-
-      const needsImageModel = plan.action === 'edit_image' || plan.action === 'both';
-      const costCents = needsImageModel
-        ? getRemakeVisualCostCents(requestedImageSize)
-        : CREDIT_COSTS_CENTS.free_tool;
-
-      if (needsImageModel && !checkRestCreditsOr402(res, billingRecord, costCents, 'studio_chat_image')) {
-        return;
-      }
-
-      let newImageUrl = '';
-      if (needsImageModel) {
-        const aspectRatio: '1:1' | '16:9' | '9:16' | '21:9' | '3:2' =
-          targetKind === 'icon'
-            ? '1:1'
-            : targetKind === 'header'
-              ? '21:9'
-              : targetKind === 'search_banner'
-                ? '3:2'
-                : targetKind === 'feature_graphic'
-                  ? '16:9'
-                  : '9:16';
-
-        const platformGuard =
-          platform === 'google_play'
-            ? 'Strictly NO iPhone Dynamic Island, NO iOS Home Indicator, opaque commercial artwork.'
-            : platform === 'harmonyos'
-              ? 'Strictly NO Apple hardware frame, NO iPhone notch, NO cross-store logos, static opaque artwork.'
-              : targetKind === 'header'
-                ? 'Apple App Store Product Page Header (21:9, 3840x1646). Keep primary logo, title, and focal artwork inside the centered art safe area (middle 43% width x 40% height), opaque full-bleed background, zero transparency.'
-                : targetKind === 'search_banner'
-                  ? 'Apple App Store Search Results asset (3:2, 3840x2560). Keep primary logo, title, and focal artwork inside the centered art safe area (middle 56% width x 40% height), opaque full-bleed background, zero transparency.'
-                  : 'Commercial Apple App Store 6.3-inch aesthetic, frameless or ultra-thin glass edge, opaque artwork, zero fake badges.';
-
-        const finalEditPrompt = `${plan.imageEditPrompt || trimmedMsg}\n${platformGuard}\nPreserve authentic app identity for "${appName}", clean upper 20% headroom, no messy garbled text, no heavy black phone bezel.`;
-
-        const imgInputParts: Array<
-          { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
-        > = [];
-        if (sourceImg) {
-          imgInputParts.push({ type: 'image', mime_type: sourceImg.mimeType, data: sourceImg.data });
-        }
-        if (templateRefImg) {
-          imgInputParts.push({
-            type: 'image',
-            mime_type: templateRefImg.mimeType,
-            data: templateRefImg.data,
-          });
-        }
-        imgInputParts.push({
-          type: 'text',
-          text: templateRefImg
-            ? sourceImg
-              ? `${finalEditPrompt}\nUse the second provided image (real published top-app store screenshot) purely as visual layout, color lighting, and framing inspiration, while rendering the user's own app "${appName}".`
-              : `${finalEditPrompt}\nUse the provided reference image purely as visual layout, lighting, and color inspiration while generating a brand-new ${targetKind} for "${appName}".`
-            : finalEditPrompt,
+      if (brainResult.insufficientCreditsError) {
+        return res.status(402).json({
+          error: brainResult.insufficientCreditsError,
         });
-
-        const imgInteraction = await ai.interactions.create({
-          model: GEMINI_IMAGE_MODEL,
-          input: imgInputParts.length === 1 ? finalEditPrompt : imgInputParts,
-          response_format: {
-            type: 'image',
-            mime_type: 'image/png',
-            aspect_ratio: aspectRatio,
-            image_size: resolvedImageSize,
-          },
-          store: false,
-        });
-
-        const outImg = imgInteraction.output_image;
-        if (!outImg?.data) {
-          throw new Error(`Nano Banana 3 did not return an edited image (${imgInteraction.status ?? 'unknown'}).`);
-        }
-
-        const outMime = outImg.mime_type || 'image/png';
-        const ext = outMime.includes('jpeg') ? 'jpg' : outMime.includes('webp') ? 'webp' : 'png';
-        const fname = `nb3_chat_${platform}_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
-        await r2Storage.putGenerated(fname, Buffer.from(outImg.data, 'base64'), outMime);
-        newImageUrl = `/generated/${fname}`;
       }
 
-      // Clean empty strings from copyPatch
-      const cleanedPatch: Record<string, string> = {};
-      if (plan.copyPatch) {
-        for (const [k, v] of Object.entries(plan.copyPatch)) {
-          if (typeof v === 'string' && v.trim()) {
-            cleanedPatch[k] = v.trim();
-          }
-        }
+      // Attach authoritative server pricing & asset references to renderPlan (never trust LLM price guesses)
+      let authoritativeRenderPlan: StudioRenderPlan | undefined;
+      if (brainResult.renderPlan) {
+        const planSize = normalizeImageSizeTier(brainResult.renderPlan.imageSize || resolvedImageSize);
+        const unitCredits = getRemakeVisualCostCents(planSize);
+        const itemCount =
+          brainResult.renderPlan.items && brainResult.renderPlan.items.length > 0
+            ? brainResult.renderPlan.items.length
+            : 1;
+        const totalCredits = unitCredits * itemCount;
+        authoritativeRenderPlan = {
+          ...brainResult.renderPlan,
+          platform,
+          targetKind,
+          slotIndex,
+          appName,
+          imageSize: planSize,
+          currentImageUrl: safeCurrentImageUrl || undefined,
+          referenceTemplateImageUrl: safeTemplateImageUrl || undefined,
+          referenceImageUrls: cleanRefUrls.length > 0 ? cleanRefUrls : undefined,
+          unitCredits,
+          estimatedCredits: totalCredits,
+          estimatedUsd: formatUsdFromCents(totalCredits),
+          balanceCredits,
+          balanceUsd,
+        };
       }
 
-      const meteringResult = await buildMeteringResponseFields(
-        billingRecord,
-        needsImageModel ? 'studio_chat_image' : 'studio_chat_copy',
-        costCents,
-        needsImageModel ? resolvedImageSize : undefined
+      const hasActionableOutput = Boolean(
+        brainResult.reply ||
+          brainResult.newImageUrl ||
+          brainResult.copyPatch ||
+          authoritativeRenderPlan ||
+          (brainResult.choices && brainResult.choices.length > 0)
       );
-      if (!meteringResult.ok) {
-        return res.status(402).json(meteringResult.errorBody);
+      if (!hasActionableOutput) {
+        console.error('[studio-chat] dsh-brain returned no reply or plan', {
+          sessionId: safeSessionKey,
+          action: brainResult.action,
+        });
+        return res.status(502).json({
+          error:
+            locale === 'zh'
+              ? '对话引擎未返回有效内容，请稍后重试。'
+              : 'Studio Copilot returned an empty response. Please try again.',
+        });
       }
 
-      res.json({
-        action: plan.action,
-        reply: plan.assistantReply,
-        newImageUrl: newImageUrl || undefined,
-        copyPatch: Object.keys(cleanedPatch).length > 0 ? cleanedPatch : undefined,
-        ...meteringResult.fields,
+      return res.json({
+        action: brainResult.action,
+        reply:
+          brainResult.reply ||
+          (locale === 'zh' ? '已为你整理好方案，请确认下方卡片。' : 'Here is the proposed plan.'),
+        newImageUrl: brainResult.newImageUrl || undefined,
+        copyPatch: brainResult.copyPatch || undefined,
+        renderPlan: authoritativeRenderPlan,
+        choices: brainResult.choices,
+        ...(brainResult.credits ? { credits: brainResult.credits } : {}),
+        brainEngine: 'dsh-brain',
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gemini visual chat failed';
-      res.status(500).json({ error: msg });
+      const msg = err instanceof Error ? err.message : 'Studio Copilot chat failed';
+      console.error('[studio-chat] dsh-brain error:', msg);
+      res.status(502).json({ error: msg });
     }
   });
 
@@ -4718,6 +4567,14 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
   app.get('/api/dsh/mcp', (req, res) => {
     if (!DSH_MCP_SHARED_SECRET || !verifySharedSecret(req.get('x-dsh-mcp-secret'), DSH_MCP_SHARED_SECRET)) {
       return res.status(403).json({ error: 'Forbidden: invalid X-Dsh-Mcp-Secret.' });
+    }
+    // Per MCP Streamable HTTP spec (2025-03-26), servers without server-initiated GET SSE MUST return 405
+    // so MCP clients don't enter a tight 1s SSE reconnect loop.
+    if (String(req.get('accept') || '').toLowerCase().includes('text/event-stream')) {
+      return res
+        .status(405)
+        .set('Allow', 'POST')
+        .json({ error: 'Method Not Allowed: server-initiated GET SSE stream is not supported; use POST.' });
     }
     res.json({
       name: 'launchcraft-dsh-internal-mcp',

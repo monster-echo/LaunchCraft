@@ -808,6 +808,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          projectId: project.id,
           message: cleaned,
           history: thread.slice(-6).map((m) => ({ role: m.role, text: m.text })),
           targetKind: activeTargetCopy.kind,

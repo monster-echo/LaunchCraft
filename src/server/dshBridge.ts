@@ -112,6 +112,34 @@ function cleanCopyPatchObj(raw: unknown): Record<string, string> | undefined {
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
+function stripCodeFence(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+function sanitizeContextValueForDsh(value: unknown): unknown {
+  if (typeof value === 'string') {
+    if (/^data:/i.test(value.trim()) && value.length > 256) {
+      return '';
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => sanitizeContextValueForDsh(item))
+      .filter((item) => item !== '');
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeContextValueForDsh(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function extractCopyPatchAndCleanReply(rawReply: string): {
   reply: string;
   copyPatch?: Record<string, string>;
@@ -125,7 +153,7 @@ export function extractCopyPatchAndCleanReply(rawReply: string): {
   const copyMatch = text.match(/<copy_patch>\s*([\s\S]*?)\s*<\/copy_patch>/i);
   if (copyMatch) {
     try {
-      cleanedPatch = cleanCopyPatchObj(JSON.parse(copyMatch[1]));
+      cleanedPatch = cleanCopyPatchObj(JSON.parse(stripCodeFence(copyMatch[1])));
     } catch {
       // Ignore malformed JSON
     }
@@ -137,7 +165,7 @@ export function extractCopyPatchAndCleanReply(rawReply: string): {
   const planMatch = text.match(/<render_plan>\s*([\s\S]*?)\s*<\/render_plan>/i);
   if (planMatch) {
     try {
-      const parsed = JSON.parse(planMatch[1]) as Record<string, unknown>;
+      const parsed = JSON.parse(stripCodeFence(planMatch[1])) as Record<string, unknown>;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const prompt = typeof parsed.prompt === 'string' ? parsed.prompt.trim() : '';
         const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
@@ -207,7 +235,7 @@ export function extractCopyPatchAndCleanReply(rawReply: string): {
   const choicesMatch = text.match(/<choices>\s*([\s\S]*?)\s*<\/choices>/i);
   if (choicesMatch) {
     try {
-      const parsed = JSON.parse(choicesMatch[1]);
+      const parsed = JSON.parse(stripCodeFence(choicesMatch[1]));
       if (Array.isArray(parsed)) {
         const list: StudioChoice[] = [];
         for (const item of parsed.slice(0, 6)) {
@@ -343,6 +371,7 @@ export function aggregateDshBrainEvents(events: DshSseEvent[]): DshBrainChatResu
   let insufficientCreditsError: string | undefined;
   let usage: Record<string, unknown> | undefined;
   let fatalError: string | undefined;
+  let finishReason: string | undefined;
 
   for (const ev of events) {
     if (ev.event === 'text_delta' && typeof ev.data.delta === 'string') {
@@ -351,6 +380,16 @@ export function aggregateDshBrainEvents(events: DshSseEvent[]): DshBrainChatResu
       usage = ev.data;
     } else if (ev.event === 'error' && typeof ev.data.message === 'string') {
       fatalError = ev.data.message;
+    } else if (ev.event === 'turn/end' && ev.data.reason && typeof ev.data.reason === 'object') {
+      const reasonObj = ev.data.reason as Record<string, unknown>;
+      if (reasonObj.kind === 'error') {
+        const errObj =
+          reasonObj.error && typeof reasonObj.error === 'object'
+            ? (reasonObj.error as Record<string, unknown>)
+            : reasonObj;
+        const msg = typeof errObj.message === 'string' ? errObj.message : JSON.stringify(reasonObj);
+        if (msg) fatalError = msg;
+      }
     } else if (ev.event === 'tool_result') {
       const payload = extractToolPayload(ev.data.result);
       if (payload) {
@@ -375,17 +414,30 @@ export function aggregateDshBrainEvents(events: DshSseEvent[]): DshBrainChatResu
         insufficientCreditsError = ev.data.result;
       }
     } else if (ev.event === 'done') {
+      if (typeof ev.data.finish_reason === 'string' && ev.data.finish_reason.trim()) {
+        finishReason = ev.data.finish_reason.trim();
+      }
+      if (typeof ev.data.error === 'string' && ev.data.error.trim()) {
+        fatalError = fatalError || ev.data.error.trim();
+      } else if (finishReason === 'error' && !fatalError) {
+        fatalError = 'dsh-brain turn terminated with error';
+      }
       if (typeof ev.data.final_response === 'string' && ev.data.final_response.trim()) {
         finalResponse = ev.data.final_response;
       }
     }
   }
 
-  if (fatalError && !finalResponse && !streamedText) {
+  if (fatalError && !finalResponse && !streamedText && !newImageUrl) {
     throw new Error(`dsh-brain error: ${fatalError}`);
   }
 
   const rawText = finalResponse || streamedText;
+  if (!rawText.trim() && !newImageUrl && !insufficientCreditsError) {
+    throw new Error(
+      `dsh-brain returned an empty response (finish_reason=${finishReason || 'unknown'}).`
+    );
+  }
   const { reply, copyPatch, renderPlan, choices } = extractCopyPatchAndCleanReply(rawText);
   const hasImage = Boolean(newImageUrl);
   const hasCopy = Boolean(copyPatch && Object.keys(copyPatch).length > 0);
@@ -439,7 +491,7 @@ export async function callDshBrainStudioChat(params: {
       session_id: params.sessionId,
       user_id: params.userId,
       message: params.message,
-      context: params.context,
+      context: sanitizeContextValueForDsh(params.context),
       time_zone: params.timeZone || 'Asia/Shanghai',
     }),
   });

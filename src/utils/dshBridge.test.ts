@@ -81,3 +81,37 @@ test('extractCopyPatchAndCleanReply parses multi-item batch render_plan', () => 
   assert.deepEqual(res.renderPlan?.items?.[0].copyPatch, { headline: '一秒上手' });
   assert.equal(res.renderPlan?.imageSize, '2K');
 });
+
+test('extractCopyPatchAndCleanReply handles fenced JSON inside render_plan and choices', () => {
+  const raw = [
+    '方案如下：',
+    '<render_plan>```json\n{"summary":"甜品风首屏","prompt":"Royal patisserie screenshot","imageSize":"1K"}\n```</render_plan>',
+    '<choices>```json\n[{"label":"继续微调","prompt":"把标题换大"}]\n```</choices>',
+  ].join('\n');
+  const res = extractCopyPatchAndCleanReply(raw);
+  assert.equal(res.reply, '方案如下：');
+  assert.equal(res.renderPlan?.summary, '甜品风首屏');
+  assert.equal(res.choices?.length, 1);
+});
+
+test('aggregateDshBrainEvents throws on empty done response or turn/end error', () => {
+  const emptySse = [
+    'event: done',
+    'data: {"session_id":"lc_1","finish_reason":"error","final_response":""}',
+    '',
+  ].join('\n');
+  assert.throws(() => aggregateDshBrainEvents(parseSseEventsFromText(emptySse)), /dsh-brain error/);
+
+  const turnEndErrSse = [
+    'event: turn/end',
+    'data: {"turn":1,"reason":{"kind":"error","error":{"message":"token quota is not enough"}}}',
+    '',
+    'event: done',
+    'data: {"session_id":"lc_1","finish_reason":"error","final_response":""}',
+    '',
+  ].join('\n');
+  assert.throws(
+    () => aggregateDshBrainEvents(parseSseEventsFromText(turnEndErrSse)),
+    /token quota is not enough/
+  );
+});
