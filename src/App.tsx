@@ -1,7 +1,13 @@
 import { templateStyle, type VisualStyle } from './data/visualStyles';
 import { withSourceVersion } from './utils/promo';
-import { createProjectDraft, mergeCloudProject } from './utils/projectDraft';
-import type { FrameStyle } from './utils/frameStyles';
+import {
+  createProjectDraft,
+  mergeCloudProject,
+  nextDefaultProjectName,
+  renameProjectDraft,
+} from './utils/projectDraft';
+import { styleNewProject, type FrameStyle } from './utils/frameStyles';
+import { applyTemplateBlueprintToProject } from './utils/studioHelpers';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -18,6 +24,7 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Search,
   ShieldCheck,
@@ -37,7 +44,6 @@ import type {
 } from './types/storeListing';
 import { validateListingProject } from './utils/storeValidator';
 import { SafeImage } from './components/SafeImage';
-import { ProjectDialog } from './components/ProjectDialog';
 import {
   loadStoredProjects,
   loadStoredTemplates,
@@ -134,7 +140,9 @@ function StudioApp() {
     const saved = preference('platform');
     return saved === 'google_play' || saved === 'harmonyos' ? saved : 'apple';
   });
-  const [creating, setCreating] = useState<false | true | StoreTemplate | FrameStyle>(false);
+  const [autoFocusProjectId, setAutoFocusProjectId] = useState('');
+  const [renamingProject, setRenamingProject] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
   const [hydrated, setHydrated] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'saving'|'saved'|'error'>('saving');
   const [syncError, setSyncError] = useState(false);
@@ -146,7 +154,6 @@ function StudioApp() {
   const setOpenSheet = (next:StudioSheet) => {setEditorScreen(1);changeSheet(next)};
   useEffect(() => {
     const back = () => {
-      setCreating(false);
       changeSurface(route().surface);
       changeSheet(route().sheet);
     };
@@ -230,7 +237,12 @@ function StudioApp() {
     let cancelled = false;
     loadStoredProjects([]).then(items => {
       if (cancelled) return;
-      setProjects(items.filter(p => !isLegacySampleId(p.id)));
+      const loaded = items.filter(p => !isLegacySampleId(p.id));
+      setProjects(prev => {
+        if (prev.length === 0) return loaded;
+        const existingIds = new Set(prev.map(p => p.id));
+        return [...prev, ...loaded.filter(p => !existingIds.has(p.id))];
+      });
       setHydrated(true);
     });
     return () => { cancelled = true; };
@@ -449,6 +461,10 @@ function StudioApp() {
   );
 
   useEffect(() => {
+    setRenamingProject(false);
+  }, [activeProject.id, openSheet]);
+
+  useEffect(() => {
     if (hydrated && authReady && projects.length > 0 && activeProjectId === activeProject.id) {
       remember('active', activeProjectId);
     }
@@ -512,9 +528,26 @@ function StudioApp() {
   ) => {
     const updatedAtIso = new Date().toISOString();
     if (projects.length === 0) {
-      const base = createProjectDraft(locale === 'zh' ? '我的应用' : 'My App', 'app', uid || 'guest');
+      const defaultTitle = locale === 'zh' ? '未命名项目' : 'Untitled Project';
+      const base: ListingProject = {
+        ...emptyDraft,
+        ownerId: uid || 'guest',
+        name: emptyDraft.name === 'My App' ? defaultTitle : emptyDraft.name,
+        apple: {
+          ...emptyDraft.apple,
+          title: emptyDraft.apple.title === 'My App' ? defaultTitle : emptyDraft.apple.title,
+        },
+        googlePlay: {
+          ...emptyDraft.googlePlay,
+          title: emptyDraft.googlePlay.title === 'My App' ? defaultTitle : emptyDraft.googlePlay.title,
+        },
+        harmonyOs: {
+          ...emptyDraft.harmonyOs,
+          appName: emptyDraft.harmonyOs.appName === 'My App' ? defaultTitle : emptyDraft.harmonyOs.appName,
+        },
+      };
       const promoted: ListingProject = {
-        ...withSourceVersion(base, updater({ ...base, promoDraft: emptyDraft.promoDraft })),
+        ...withSourceVersion(base, updater(base)),
         updatedAtIso,
       };
       if (uid) {
@@ -529,19 +562,45 @@ function StudioApp() {
     setProjects(prev => prev.map(item => item.id === activeProject.id ? { ...withSourceVersion(item,updater(item)), updatedAtIso } : item));
   };
 
-  const handleCreateBlankProject = () => setCreating(true);
   const openProject=(created:ListingProject, nextSheet: StudioSheet = 'editor')=>{
     if (uid) { dirty.current.add(created.id); newProjects.current.add(created.id); }
     setProjects(prev => [created, ...prev]);
     setActiveProjectId(created.id);
-    setCreating(false);
+    setRenamingProject(false);
     setSurface('studio');
     setOpenSheet(nextSheet);
   };
-  const projectDialog = creating && <ProjectDialog zh={locale === 'zh'} owner={uid}
-    frameStyle={typeof creating === "string" ? creating : undefined}
-    template={typeof creating === 'object' ? creating : undefined}
-    onClose={() => setCreating(false)} onCreate={(created) => openProject(created, 'editor')} />;
+  const createAndOpenProject = (options?: { frameStyle?: FrameStyle; template?: StoreTemplate }) => {
+    const kind = options?.template?.track === 'game_popout' ? 'game' : 'app';
+    const name = nextDefaultProjectName(projects, locale);
+    let created = createProjectDraft(name, kind, uid || 'guest');
+    if (options?.frameStyle) {
+      created = styleNewProject(created, options.frameStyle);
+    } else if (options?.template) {
+      created = applyTemplateBlueprintToProject(created, options.template, locale);
+      created = {
+        ...created,
+        promoDraft: {
+          direction: '',
+          stores: ['apple', 'google_play', 'harmonyos'],
+          reference: templateStyle(options.template),
+          composing: true,
+        },
+      };
+    }
+    setAutoFocusProjectId(created.id);
+    openProject(created, 'editor');
+  };
+  const handleCreateBlankProject = () => createAndOpenProject();
+  const handleCreateFromFrame = (frameStyle: FrameStyle) => createAndOpenProject({ frameStyle });
+  const handleCreateFromTemplate = (template: StoreTemplate) => createAndOpenProject({ template });
+
+  const commitInlineRename = () => {
+    const trimmed = renameDraft.trim();
+    setRenamingProject(false);
+    if (!trimmed || trimmed === activeProject.name) return;
+    handleUpdateProject((prev) => renameProjectDraft(prev, trimmed));
+  };
 
   const canDeleteActive = projects.length > 0;
   const handleDeleteActiveProject = async () => {
@@ -557,8 +616,13 @@ function StudioApp() {
         newProjects.current.delete(id);
         dirty.current.delete(id);
       }
+      const remaining = projects.filter((p) => p.id !== id);
       setProjects(prev => prev.filter(p => p.id !== id));
-      setActiveProjectId(current => current === id ? (projects.find(p => p.id !== id)?.id || '') : current);
+      setActiveProjectId(current => current === id ? (remaining[0]?.id || '') : current);
+      if (remaining.length === 0) {
+        setEmptyDraft(createProjectDraft(locale === 'zh' ? '未命名项目' : 'Untitled Project', 'app', 'guest'));
+      }
+      setRenamingProject(false);
       setOpenSheet('editor');
     } catch {
       setAuthError(locale === 'zh' ? '未能删除云端项目，已保留本地副本。' : 'Cloud deletion failed. Your local copy was kept.');
@@ -971,7 +1035,7 @@ function StudioApp() {
           locale={locale}
           returning={hydrated && projects.length > 0}
           onNew={handleCreateBlankProject}
-          onUseFrame={setCreating} onStyle={chooseStyle}
+          onUseFrame={handleCreateFromFrame} onStyle={chooseStyle}
           onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'zh' : 'en'))}
           onGoogleSignIn={() => openSignInModal(true)}
           onRegister={() => openRegisterModal(true)}
@@ -985,7 +1049,6 @@ function StudioApp() {
           onBrowseTemplates={handleBrowseTemplates}
           onDismissError={() => setAuthError('')}
         />
-        {projectDialog}
         {commandPaletteModal}
         {authDialogs}
       </>
@@ -1261,21 +1324,66 @@ function StudioApp() {
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <span className="text-sm font-semibold tracking-tight text-[var(--lc-studio-ink)] truncate">
-              {openSheet === 'editor'
-                ? sampleActive ? (locale==='zh'?'对话工作台':'Studio') : activeProject.name
-                : openSheet === 'templates'
-                  ? locale === 'zh' ? '风格库' : 'Styles'
-                  : openSheet === 'references'
-                    ? locale === 'zh' ? '参考与拆解' : 'References'
-                  : openSheet === 'import'
+            {openSheet === 'editor' && !sampleActive ? (
+              renamingProject ? (
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={80}
+                  value={renameDraft}
+                  aria-label={locale === 'zh' ? '项目名称' : 'Project name'}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onBlur={commitInlineRename}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      commitInlineRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setRenamingProject(false);
+                    }
+                  }}
+                  className="text-sm font-semibold tracking-tight text-[var(--lc-studio-ink)] bg-[var(--lc-studio-bg)] border border-[var(--lc-accent)] rounded-md px-2 py-0.5 min-w-[120px] max-w-[240px] focus:outline-none"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenameDraft(activeProject.name);
+                    setRenamingProject(true);
+                  }}
+                  title={locale === 'zh' ? '点击重命名项目' : 'Click to rename project'}
+                  className="group inline-flex items-center gap-1.5 min-w-0 max-w-full rounded-md px-1.5 py-0.5 -mx-1.5 hover:bg-[var(--lc-studio-surface-2)] transition-colors"
+                >
+                  <span className="text-sm font-semibold tracking-tight text-[var(--lc-studio-ink)] truncate">
+                    {activeProject.name}
+                  </span>
+                  <Pencil className="w-3 h-3 shrink-0 text-[var(--lc-studio-muted)] opacity-0 group-hover:opacity-80 group-focus-visible:opacity-80 transition-opacity" />
+                </button>
+              )
+            ) : (
+              <span className="text-sm font-semibold tracking-tight text-[var(--lc-studio-ink)] truncate">
+                {openSheet === 'editor'
+                  ? locale === 'zh'
+                    ? '对话工作台'
+                    : 'Studio'
+                  : openSheet === 'templates'
                     ? locale === 'zh'
-                      ? '项目资料'
-                      : 'Project details'
-                    : locale === 'zh'
-                      ? 'MCP 密钥与接口'
-                      : 'MCP Keys & API'}
-            </span>
+                      ? '风格库'
+                      : 'Styles'
+                    : openSheet === 'references'
+                      ? locale === 'zh'
+                        ? '参考与拆解'
+                        : 'References'
+                      : openSheet === 'import'
+                        ? locale === 'zh'
+                          ? '项目资料'
+                          : 'Project details'
+                        : locale === 'zh'
+                          ? 'MCP 密钥与接口'
+                          : 'MCP Keys & API'}
+              </span>
+            )}
           </div>
 
           {openSheet === 'editor' && (
@@ -1410,6 +1518,8 @@ function StudioApp() {
           >
             {openSheet === 'editor' && (
               <StudioCanvasView key={activeProject.id} initialScreen={editorScreen}
+                autoFocusChat={autoFocusProjectId === activeProject.id}
+                onAutoFocusConsumed={() => setAutoFocusProjectId('')}
                 project={activeProject}
                 templates={allTemplates}
                 platform={platform}
@@ -1446,7 +1556,7 @@ function StudioApp() {
                     onUpdateProject={handleUpdateProject}
                     onAddCustomTemplate={handleAddCustomTemplate}
                     onCreateFromTemplate={sampleActive
-                      ? template => setCreating(template) : undefined}
+                      ? handleCreateFromTemplate : undefined}
                     onApplied={template=>chooseStyle(templateStyle(template))}
                   />
                 </div>
@@ -1495,7 +1605,6 @@ function StudioApp() {
         </div>
       </div>
 
-      {projectDialog}
       {commandPaletteModal}
       {authDialogs}
     </div>

@@ -1,5 +1,63 @@
 import type { ListingProject, ProductType, ScreenshotSlot } from '../types/storeListing';
 
+const DEFAULT_NAME_PATTERNS = [
+  /^未命名项目(?:\s+\d+)?$/,
+  /^Untitled Project(?:\s+\d+)?$/i,
+  /^我的应用(?:\s+\d+)?$/,
+  /^My App(?:\s+\d+)?$/i,
+  /^App$/i,
+];
+
+export function isDefaultProjectName(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  return DEFAULT_NAME_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+export function nextDefaultProjectName(
+  existing: Pick<ListingProject, 'name'>[],
+  locale: 'zh' | 'en'
+): string {
+  const base = locale === 'zh' ? '未命名项目' : 'Untitled Project';
+  const taken = new Set(existing.map((item) => item.name.trim().toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  let index = 2;
+  while (taken.has(`${base} ${index}`.toLowerCase())) {
+    index += 1;
+  }
+  return `${base} ${index}`;
+}
+
+export function renameProjectDraft(project: ListingProject, nextName: string): ListingProject {
+  const title = nextName.trim().slice(0, 80);
+  if (!title || title === project.name) return project;
+  const slug =
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || project.slug;
+  const shouldSync = (current: string) =>
+    !current.trim() || current.trim() === project.name.trim() || isDefaultProjectName(current);
+  return {
+    ...project,
+    name: title,
+    slug,
+    apple: {
+      ...project.apple,
+      title: shouldSync(project.apple.title) ? title.slice(0, 30) : project.apple.title,
+    },
+    googlePlay: {
+      ...project.googlePlay,
+      title: shouldSync(project.googlePlay.title) ? title.slice(0, 30) : project.googlePlay.title,
+    },
+    harmonyOs: {
+      ...project.harmonyOs,
+      appName: shouldSync(project.harmonyOs.appName) ? title.slice(0, 30) : project.harmonyOs.appName,
+    },
+    updatedAtIso: new Date().toISOString(),
+  };
+}
+
 export function createProjectDraft(
   name: string,
   productType: ProductType,

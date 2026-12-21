@@ -2,7 +2,14 @@ import { resolveOverlayForSlot } from './canvasOverlayRenderer';
 import { styleNewProject, frameStyleKeys } from './frameStyles';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createProjectDraft, mergeCloudProject, setSources } from './projectDraft';
+import {
+  createProjectDraft,
+  isDefaultProjectName,
+  mergeCloudProject,
+  nextDefaultProjectName,
+  renameProjectDraft,
+  setSources,
+} from './projectDraft';
 import { validateListingProject } from './storeValidator';
 import { applyStudioChatPatch } from './studioHelpers';
 
@@ -104,4 +111,40 @@ test('workflow styles carry over to new artwork without importing sample content
     }
   }
   assert.equal(plain.apple.screenshots[0].overlay, undefined);
+});
+
+test('direct project creation generates unique default names and supports inline rename', () => {
+  assert.equal(nextDefaultProjectName([], 'zh'), '未命名项目');
+  assert.equal(nextDefaultProjectName([{ name: '未命名项目' }], 'zh'), '未命名项目 2');
+  assert.equal(
+    nextDefaultProjectName([{ name: '未命名项目' }, { name: '未命名项目 2' }], 'zh'),
+    '未命名项目 3'
+  );
+  assert.equal(nextDefaultProjectName([], 'en'), 'Untitled Project');
+  assert.equal(nextDefaultProjectName([{ name: 'Untitled Project' }], 'en'), 'Untitled Project 2');
+
+  assert.equal(isDefaultProjectName('未命名项目'), true);
+  assert.equal(isDefaultProjectName('未命名项目 3'), true);
+  assert.equal(isDefaultProjectName('Untitled Project 2'), true);
+  assert.equal(isDefaultProjectName('My App'), true);
+  assert.equal(isDefaultProjectName('FocusForest'), false);
+
+  const blank = createProjectDraft('未命名项目', 'app');
+  const renamed = renameProjectDraft(blank, '  FocusForest  ');
+  assert.equal(renamed.name, 'FocusForest');
+  assert.equal(renamed.slug, 'focusforest');
+  assert.equal(renamed.apple.title, 'FocusForest');
+  assert.equal(renamed.googlePlay.title, 'FocusForest');
+  assert.equal(renamed.harmonyOs.appName, 'FocusForest');
+
+  // Custom store title is preserved on subsequent rename
+  const customStore = {
+    ...renamed,
+    apple: { ...renamed.apple, title: 'FocusForest: Deep Timer' },
+  };
+  const renamedAgain = renameProjectDraft(customStore, 'ForestFlow');
+  assert.equal(renamedAgain.name, 'ForestFlow');
+  assert.equal(renamedAgain.apple.title, 'FocusForest: Deep Timer');
+  assert.equal(renamedAgain.googlePlay.title, 'ForestFlow');
+  assert.equal(renamedAgain.harmonyOs.appName, 'ForestFlow');
 });

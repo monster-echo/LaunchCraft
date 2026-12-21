@@ -1,6 +1,7 @@
 import {cssBox,PendingEditsBar,RegionLayer,useRegionPicker} from './RegionPicker';
 import {buildBatchRegionPayload,regionPayload,renderedSource,type PendingEdit} from '../utils/regionSelection';
 import {prepareChatEdit,restoreFrame,canRestoreFrame,type FrameUndo} from '../utils/chatEdit';
+import { isDefaultProjectName, renameProjectDraft } from '../utils/projectDraft';
 import {EditComposer} from './EditComposer';
 import {formatCredits,IMAGE_PRICES} from '../utils/renderPrice';
 import { getDefaultCanvasFill, renderOpaquePngBlob } from '../utils/opaquePng';
@@ -54,6 +55,8 @@ import type { BatchRemakeProgress } from './VisualWorkbenchPanel';
 
 interface StudioCanvasViewProps extends StudioCanvasCreditProps {
   initialScreen?: number;
+  autoFocusChat?: boolean;
+  onAutoFocusConsumed?: () => void;
   project: ListingProject;
   templates: StoreTemplate[];
   platform: PlatformId;
@@ -417,6 +420,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   locale,
   strings,
   initialScreen = 1,
+  autoFocusChat = false,
+  onAutoFocusConsumed,
   onUpdateProject,
   onOpenTemplates,
   onRequireSignIn,
@@ -432,6 +437,18 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     desktop.addEventListener('change', close);
     return () => desktop.removeEventListener('change', close);
   }, []);
+  useEffect(() => {
+    if (!autoFocusChat) return;
+    if (ownerId && typeof window !== 'undefined' && !window.matchMedia('(min-width: 1024px)').matches) {
+      setEditing(true);
+    }
+    const frame = requestAnimationFrame(() => {
+      document.querySelector<HTMLTextAreaElement>('.editor-chat textarea')?.focus({ preventScroll: true });
+      onAutoFocusConsumed?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [autoFocusChat, ownerId, onAutoFocusConsumed]);
+
   const [uploadError, setUploadError] = useState('');
   const [exportWarning, setExportWarning] = useState('');
   const [appleMode, setAppleMode] = useState<'search_3up' | 'product_page'>('search_3up');
@@ -831,11 +848,25 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
       const choices: StudioChoiceItem[] | undefined = !selected && Array.isArray(data.choices) ? data.choices : undefined;
 
       const edit=prepareChatEdit(project,activeTargetCopy,newImageUrl,copyPatch,!!selected);
-      if (newImageUrl || copyPatch) {
+      const suggestedProjectName =
+        (copyPatch?.title && copyPatch.title.trim()) ||
+        (renderPlan?.appName && renderPlan.appName.trim()) ||
+        '';
+      const shouldAdoptName =
+        Boolean(suggestedProjectName) && !isDefaultProjectName(suggestedProjectName);
+      if (newImageUrl || copyPatch || shouldAdoptName) {
         onUpdateProject(prev=>{
-          if(getTargetImageUrl(prev,activeTargetCopy)!==previousUrl)return prev;
-          if(prev===project)return edit.result;
-          return prepareChatEdit(prev,activeTargetCopy,newImageUrl,copyPatch,!!selected).result;
+          let next = prev;
+          if (newImageUrl || copyPatch) {
+            if(getTargetImageUrl(prev,activeTargetCopy)!==previousUrl)return prev;
+            next = prev===project
+              ? edit.result
+              : prepareChatEdit(prev,activeTargetCopy,newImageUrl,copyPatch,!!selected).result;
+          }
+          if (shouldAdoptName && isDefaultProjectName(next.name)) {
+            next = renameProjectDraft(next, suggestedProjectName);
+          }
+          return next;
         });
       }
 
