@@ -73,6 +73,16 @@ interface StudioChoiceItem {
   palette?: string[];
 }
 
+interface StudioRenderPlanTaskItem {
+  id: string;
+  label: string;
+  platform?: PlatformId;
+  targetKind: 'screenshot' | 'icon' | 'feature_graphic' | 'header' | 'search_banner';
+  slotIndex: number;
+  prompt: string;
+  copyPatch?: StudioCopyPatch;
+}
+
 interface StudioRenderPlanItem {
   summary: string;
   prompt: string;
@@ -84,11 +94,13 @@ interface StudioRenderPlanItem {
   currentImageUrl?: string;
   referenceTemplateImageUrl?: string;
   referenceImageUrls?: string[];
+  unitCredits?: number;
   estimatedCredits?: number;
   estimatedUsd?: string;
   balanceCredits?: number;
   balanceUsd?: string;
   copyPatch?: StudioCopyPatch;
+  items?: StudioRenderPlanTaskItem[];
 }
 
 interface ChatTurn {
@@ -105,6 +117,7 @@ interface ChatTurn {
   choices?: StudioChoiceItem[];
   renderPlan?: StudioRenderPlanItem;
   renderPlanSize?: ImageResolutionTier;
+  renderPlanSelectedIds?: string[];
   renderPlanStatus?: 'pending' | 'confirmed' | 'dismissed';
 }
 
@@ -467,6 +480,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   const [refUploading, setRefUploading] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
   const [renderingConfirmed, setRenderingConfirmed] = useState(false);
+  const [renderBatchProgress, setRenderBatchProgress] = useState<{ current: number; total: number } | null>(null);
   const [chatError, setChatError] = useState('');
   const [zipBusy, setZipBusy] = useState(false);
   const [zipMsg, setZipMsg] = useState('');
@@ -837,6 +851,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
         choices,
         renderPlan,
         renderPlanSize: renderPlan?.imageSize || workbenchImageSize,
+        renderPlanSelectedIds: renderPlan?.items?.map((item) => item.id),
         renderPlanStatus: renderPlan ? 'pending' : undefined,
       };
       setMessages((prev) => [...prev, assistantTurn]);
@@ -893,12 +908,30 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     if (!turn.renderPlan || chatBusy) return;
     const plan = turn.renderPlan;
     const chosenSize: ImageResolutionTier = turn.renderPlanSize || plan.imageSize || workbenchImageSize;
-    const activeTargetCopy: EditableAssetTarget = { ...target };
-    const previousUrl = getTargetImageUrl(project, activeTargetCopy);
 
+    const tasks: StudioRenderPlanTaskItem[] =
+      plan.items && plan.items.length > 0
+        ? plan.items.filter(
+            (it) => !turn.renderPlanSelectedIds || turn.renderPlanSelectedIds.includes(it.id)
+          )
+        : [
+            {
+              id: 'single',
+              label: targetMeta.label,
+              platform: plan.platform || target.platform,
+              targetKind: plan.targetKind || target.kind,
+              slotIndex: plan.slotIndex || (target.kind === 'screenshot' ? target.slotIndex : 1),
+              prompt: plan.prompt,
+              copyPatch: plan.copyPatch,
+            },
+          ];
+
+    if (tasks.length === 0) return;
+
+    const includesIcon = tasks.some((t) => t.targetKind === 'icon');
     if (
-      activeTargetCopy.kind === 'icon' &&
-      previousUrl &&
+      includesIcon &&
+      (project.apple.iconUrl || project.googlePlay.iconUrl || project.harmonyOs.iconUrl) &&
       !window.confirm(zh ? '图标修改会应用到三个商店，继续吗？' : 'Icon edits apply to all three stores. Continue?')
     ) {
       return;
@@ -907,70 +940,130 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     setChatError('');
     setChatBusy(true);
     setRenderingConfirmed(true);
+    setRenderBatchProgress(tasks.length > 1 ? { current: 1, total: tasks.length } : null);
+
+    let completedCount = 0;
+    let lastImageUrl: string | undefined;
+    let lastUndo: FrameUndo | undefined;
+    let lastTargetSnap: EditableAssetTarget | undefined;
+    let lastPrevUrl: string | undefined;
+    let lastChoices: StudioChoiceItem[] | undefined;
+
     try {
-      const resp = await accountFetch('/api/ai/studio-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          confirmRenderPlan: { ...plan, imageSize: chosenSize },
-          targetKind: activeTargetCopy.kind,
-          platform: activeTargetCopy.platform,
-          slotIndex: activeTargetCopy.kind === 'screenshot' ? activeTargetCopy.slotIndex : 1,
-          currentImageUrl: previousUrl,
-          appName:
-            activeTargetCopy.platform === 'harmonyos'
-              ? project.harmonyOs.appName
-              : activeTargetCopy.platform === 'google_play'
-                ? project.googlePlay.title
-                : project.apple.title,
-          locale,
-          imageSize: chosenSize,
-          ownerId,
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || (zh ? '生成失败，请稍后重试' : 'Render failed'));
-      }
-      if (data?.credits?.balanceUsd && onCreditsUpdated) {
-        onCreditsUpdated(data.credits.balanceUsd);
-      }
+      for (let i = 0; i < tasks.length; i++) {
+        const task = tasks[i];
+        if (tasks.length > 1) {
+          setRenderBatchProgress({ current: i + 1, total: tasks.length });
+        }
+        const taskPlatform: PlatformId = task.platform || target.platform;
+        const taskTarget: EditableAssetTarget =
+          task.targetKind === 'screenshot'
+            ? { kind: 'screenshot', platform: taskPlatform, slotIndex: task.slotIndex }
+            : task.targetKind === 'feature_graphic'
+              ? { kind: 'feature_graphic', platform: 'google_play' }
+              : task.targetKind === 'header'
+                ? { kind: 'header', platform: 'apple' }
+                : task.targetKind === 'search_banner'
+                  ? { kind: 'search_banner', platform: 'apple' }
+                  : { kind: 'icon', platform: taskPlatform };
+        const previousUrl = getTargetImageUrl(project, taskTarget);
+        const appTitle =
+          taskPlatform === 'harmonyos'
+            ? project.harmonyOs.appName
+            : taskPlatform === 'google_play'
+              ? project.googlePlay.title
+              : project.apple.title;
 
-      const newImageUrl: string | undefined = data.newImageUrl;
-      const copyPatch: StudioCopyPatch | undefined = data.copyPatch;
-      const edit = prepareChatEdit(project, activeTargetCopy, newImageUrl, copyPatch, false);
-      if (newImageUrl || copyPatch) {
-        setActivePreviewLocale('source');
-        onUpdateProject((prev) => {
-          if (getTargetImageUrl(prev, activeTargetCopy) !== previousUrl) return prev;
-          if (prev === project) return edit.result;
-          return prepareChatEdit(prev, activeTargetCopy, newImageUrl, copyPatch, false).result;
+        const resp = await accountFetch('/api/ai/studio-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            confirmRenderPlan: {
+              ...plan,
+              prompt: task.prompt,
+              platform: taskPlatform,
+              targetKind: task.targetKind,
+              slotIndex: task.slotIndex,
+              currentImageUrl: previousUrl || undefined,
+              copyPatch: task.copyPatch,
+              imageSize: chosenSize,
+            },
+            targetKind: task.targetKind,
+            platform: taskPlatform,
+            slotIndex: task.slotIndex,
+            currentImageUrl: previousUrl,
+            appName: appTitle,
+            locale,
+            imageSize: chosenSize,
+            ownerId,
+          }),
         });
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(data.error || (zh ? `第 ${i + 1} 张生成失败` : `Render #${i + 1} failed`));
+        }
+        if (data?.credits?.balanceUsd && onCreditsUpdated) {
+          onCreditsUpdated(data.credits.balanceUsd);
+        }
+
+        const newImageUrl: string | undefined = data.newImageUrl;
+        const copyPatch: StudioCopyPatch | undefined = data.copyPatch;
+        if (newImageUrl || copyPatch) {
+          setActivePreviewLocale('source');
+          onUpdateProject((prev) => prepareChatEdit(prev, taskTarget, newImageUrl, copyPatch, false).result);
+          const edit = prepareChatEdit(project, taskTarget, newImageUrl, copyPatch, false);
+          lastUndo = edit.undo;
+          lastImageUrl = newImageUrl;
+          lastTargetSnap = taskTarget;
+          lastPrevUrl = previousUrl;
+        }
+        if (Array.isArray(data.choices)) lastChoices = data.choices;
+        completedCount += 1;
       }
 
+      const totalCost = IMAGE_PRICES[chosenSize] * completedCount;
       setMessages((prev) => [
         ...prev.map((m) => (m.id === turn.id ? { ...m, renderPlanStatus: 'confirmed' as const } : m)),
         {
           scope,
           id: `a_${Date.now()}`,
           role: 'assistant',
-          text: data.reply || (zh ? '已完成制作并更新画布。' : 'Rendered and updated canvas.'),
+          text:
+            completedCount > 1
+              ? zh
+                ? `已完成整套 ${completedCount} 张素材制作（${chosenSize}，共消耗 ${totalCost} 积分），已自动填入对应画布槽位。`
+                : `Finished rendering ${completedCount} store visuals (${chosenSize}, ${totalCost} credits total) and placed them on the canvas.`
+              : zh
+                ? `已按确认方案完成制作（${chosenSize}，消耗 ${totalCost} 积分）。如果不满意可以直接点撤销或继续微调。`
+                : `Rendered at ${chosenSize} (${totalCost} credits). You can undo anytime or ask for follow-up tweaks.`,
           targetLabel: targetMeta.label,
-          newImageUrl,
-          frameUndo: edit.undo,
+          newImageUrl: lastImageUrl,
+          frameUndo: completedCount === 1 ? lastUndo : undefined,
           previousImageUrl:
-            newImageUrl && activeTargetCopy.kind !== 'screenshot' && activeTargetCopy.kind !== 'icon'
-              ? previousUrl
+            completedCount === 1 &&
+            lastImageUrl &&
+            lastTargetSnap &&
+            lastTargetSnap.kind !== 'screenshot' &&
+            lastTargetSnap.kind !== 'icon'
+              ? lastPrevUrl
               : undefined,
-          targetSnapshot: newImageUrl ? activeTargetCopy : undefined,
-          choices: Array.isArray(data.choices) ? data.choices : undefined,
+          targetSnapshot: completedCount === 1 && lastImageUrl ? lastTargetSnap : undefined,
+          choices: lastChoices,
         },
       ]);
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : zh ? '制作失败' : 'Render failed');
+      const errMsg = err instanceof Error ? err.message : zh ? '制作失败' : 'Render failed';
+      setChatError(
+        completedCount > 0
+          ? zh
+            ? `已完成 ${completedCount}/${tasks.length} 张，后续中断：${errMsg}`
+            : `Completed ${completedCount}/${tasks.length}, stopped: ${errMsg}`
+          : errMsg
+      );
     } finally {
       setChatBusy(false);
       setRenderingConfirmed(false);
+      setRenderBatchProgress(null);
     }
   };
 
@@ -1233,32 +1326,73 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
 
   const zh = locale === 'zh';
   const noticeError = '';
+  const popularTemplates = useMemo(() => {
+    const withThumb = templates.filter(
+      (t) => Boolean(t.realListing?.screenshots?.[0] || t.previewUrl)
+    );
+    const sameTrack = withThumb.filter((t) => t.track === project.visualTrack);
+    const otherTrack = withThumb.filter((t) => t.track !== project.visualTrack);
+    const picked: StoreTemplate[] = [];
+    for (const t of [...sameTrack.slice(0, 3), ...otherTrack.slice(0, 2), ...withThumb]) {
+      if (picked.length >= 4) break;
+      if (!picked.some((p) => p.id === t.id)) picked.push(t);
+    }
+    return picked;
+  }, [templates, project.visualTrack]);
+
   const chatSuggestions = useMemo(() => {
     if (currentTargetImage) return undefined;
+    const chosenTplName =
+      activeTemplate?.realListing?.trackName ||
+      activeTemplate?.sourceAppName ||
+      (locale === 'en' && activeTemplate?.nameEn) ||
+      activeTemplate?.name ||
+      '';
     if (target.kind === 'icon') {
       return zh
-        ? ['极简现代蓝色渐变 App 图标', '立体玻璃质感品牌符号图标', '高辨识度纯色几何图标']
-        : ['Minimalist modern blue gradient app icon', '3D glass symbol app icon', 'Bold geometric flat brand icon'];
+        ? ['规划高辨识度 App 图标方案', '极简现代品牌符号图标', '立体玻璃质感图标']
+        : ['Plan a high-recognition app icon', 'Minimalist modern brand symbol icon', '3D glass app icon'];
     }
     if (target.kind === 'header') {
       return zh
-        ? ['极简浅色 21:9 产品页头图，主体居中', '深邃渐变科技风 21:9 商店头图']
-        : ['Clean light 21:9 product page header, centered focal art', 'Sleek dark gradient 21:9 store header'];
+        ? ['规划 21:9 产品页头图方案，主体居中', '深邃渐变科技风 21:9 商店头图']
+        : ['Plan a 21:9 product page header, centered focal art', 'Sleek dark gradient 21:9 store header'];
     }
     if (target.kind === 'search_banner') {
       return zh
-        ? ['高对比度 3:2 搜索结果主图，居中展示核心卖点', '清爽渐变风 3:2 App Store 搜索大图']
-        : ['High-contrast 3:2 Search Results hero banner', 'Clean gradient 3:2 App Store search graphic'];
+        ? ['规划 3:2 搜索结果主图，居中展示核心卖点', '清爽渐变风 3:2 App Store 搜索大图']
+        : ['Plan a 3:2 Search Results hero banner', 'Clean gradient 3:2 App Store search graphic'];
     }
     if (target.kind === 'feature_graphic') {
       return zh
-        ? ['无手机框 1024×500 Google Play 置顶大图', '高饱和度品牌色 16:9 宣传横幅']
-        : ['Frameless 1024x500 Google Play feature graphic', 'Vibrant brand-color 16:9 store banner'];
+        ? ['规划无手机框 1024×500 Play 置顶大图', '高饱和度品牌色 16:9 宣传横幅']
+        : ['Plan a frameless 1024x500 Play feature graphic', 'Vibrant brand-color 16:9 store banner'];
+    }
+    if (chosenTplName) {
+      return zh
+        ? [
+            `按「${chosenTplName}」风格规划整套 5 张截图`,
+            `只按「${chosenTplName}」风格设计当前这一屏`,
+            '先免费帮我优化当前商店文案',
+          ]
+        : [
+            `Plan all 5 screenshots in "${chosenTplName}" style`,
+            `Design only this screen in "${chosenTplName}" style`,
+            'Optimize store headline copy first (free)',
+          ];
     }
     return zh
-      ? ['生成一张极简现代风格的首屏卖点宣传图', '设计一张深色高级感的功能展示截图']
-      : ['Generate a clean modern hero store screenshot', 'Design a sleek dark feature showcase screen'];
-  }, [currentTargetImage, target.kind, zh]);
+      ? [
+          '帮我规划整套 5 张商店截图方案',
+          '不确定用什么风格，帮我推荐几个方向',
+          '只为当前这一屏设计高转化方案',
+        ]
+      : [
+          'Plan a full 5-screenshot store storyboard',
+          'Not sure on style — recommend directions',
+          'Design only the current screen',
+        ];
+  }, [currentTargetImage, target.kind, zh, activeTemplate, locale]);
   const selectionLayer=picker.active&&!chatBusy&&<RegionLayer picker={picker} busy={chatBusy} onApplyEdits={(edits)=>void applyPendingEdits(edits)} onPick={()=>{
     if(window.matchMedia('(min-width:1024px)').matches)document.querySelector<HTMLTextAreaElement>('.editor-chat textarea')?.focus({preventScroll:true})
   }}/>;
@@ -2097,41 +2231,89 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               </p>
             )}
             {!thread.length && !picker.selection && (
-              <>
+              <div className="chat-empty-intro">
                 <h3>
                   {currentTargetImage
                     ? zh
-                      ? '想怎么改这张图？'
-                      : 'What would you change?'
+                      ? '想怎么优化你的商店素材？'
+                      : 'How would you refine your visuals?'
                     : zh
-                      ? '直接对话生成这张图'
-                      : 'Generate this asset via chat'}
+                      ? '对话规划并制作你的商店素材'
+                      : 'Plan & create your store visuals'}
                 </h3>
                 <p>
                   {currentTargetImage
                     ? zh
-                      ? '直接描述想要的效果，或直接在图上点选对象移动位置、输入修改建议。'
-                      : 'Describe your edit, or click any object on the image to move or edit it directly.'
+                      ? '可针对当前画面微调、局部框选修改，或规划整套 5 张连贯截图；确认方案与积分后再扣费。'
+                      : 'Refine this screen, pick a region, or plan all 5 screenshots together. Credits apply only after you confirm.'
                     : zh
-                      ? '直接描述你的 App 风格、配色和画面，AI 会按当前官方尺寸生成；也可以点右上角上传图片。'
-                      : 'Describe the style, palette, and subject to generate at exact store dimensions — or upload an image anytime.'}
+                      ? '先选一个热门风格模板，或直接描述你的 App 卖点；支持整套 5 张规划与单张精修，确认方案后再扣积分。'
+                      : 'Pick a popular style below or describe your app. Supports full 5-screen plans or single screens — confirm before spending credits.'}
                 </p>
-                <button type="button" onClick={onOpenTemplates}>
-                  <LayoutTemplate size={14} />
-                  {project.promoDraft?.reference || activeTemplate
-                    ? zh
-                      ? `参考风格：${templateName} · 切换风格`
-                      : `Style: ${templateName} · Change`
-                    : zh
-                      ? '先去风格库挑选喜欢的风格'
-                      : 'Pick a style you like first'}
-                </button>
-              </>
+                {popularTemplates.length > 0 && (
+                  <div className="chat-template-shelf">
+                    <div className="chat-template-shelf-head">
+                      <span>{zh ? '热门风格 · 点选即用' : 'Popular styles · click to select'}</span>
+                      <button type="button" className="chat-template-more" onClick={onOpenTemplates}>
+                        <LayoutTemplate size={12} />
+                        <span>{zh ? '全部风格 →' : 'All styles →'}</span>
+                      </button>
+                    </div>
+                    <div className="chat-template-grid">
+                      {popularTemplates.map((tpl) => {
+                        const thumb = tpl.realListing?.screenshots?.[0] || tpl.previewUrl;
+                        const label =
+                          tpl.realListing?.trackName ||
+                          tpl.sourceAppName ||
+                          (locale === 'en' && tpl.nameEn) ||
+                          tpl.name;
+                        const isPicked = project.selectedTemplateId === tpl.id;
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            className="chat-template-card"
+                            data-selected={isPicked}
+                            disabled={chatBusy}
+                            onClick={() => {
+                              onUpdateProject((prev) => ({ ...prev, selectedTemplateId: tpl.id }));
+                            }}
+                          >
+                            <div className="chat-template-thumb">
+                              <SafeImage src={thumb} alt={label} className="w-full h-full object-cover" />
+                              {isPicked && (
+                                <span className="chat-template-badge">{zh ? '已选' : 'Active'}</span>
+                              )}
+                            </div>
+                            <div className="chat-template-meta">
+                              <span className="chat-template-name" title={label}>
+                                {label}
+                              </span>
+                              <span className="chat-template-sub">
+                                <span className="choice-palette" aria-hidden="true">
+                                  {(tpl.palette || []).slice(0, 3).map((hex) => (
+                                    <i key={hex} style={{ background: hex }} />
+                                  ))}
+                                </span>
+                                <span>{tpl.category}</span>
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
             {thread.map((m) => {
               const planSize: ImageResolutionTier =
                 m.renderPlanSize || m.renderPlan?.imageSize || workbenchImageSize;
-              const liveCost = IMAGE_PRICES[planSize];
+              const unitCost = IMAGE_PRICES[planSize];
+              const planItems = m.renderPlan?.items || [];
+              const selectedIds = m.renderPlanSelectedIds || planItems.map((it) => it.id);
+              const activeCount = planItems.length > 0 ? selectedIds.length : 1;
+              const liveCost = unitCost * activeCount;
               const insufficient =
                 typeof m.renderPlan?.balanceCredits === 'number' &&
                 m.renderPlan.balanceCredits < liveCost;
@@ -2161,19 +2343,52 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         <span>
                           {m.renderPlanStatus === 'confirmed'
                             ? zh
-                              ? '已确认并开始制作'
+                              ? '已确认并完成制作'
                               : 'Confirmed & rendered'
                             : m.renderPlanStatus === 'dismissed'
                               ? zh
                                 ? '已取消此次制作'
                                 : 'Plan skipped'
                               : zh
-                                ? '制作方案与积分确认'
-                                : 'Confirm Render Plan'}
+                                ? activeCount > 1
+                                  ? `批量制作方案确认（${activeCount} 张）`
+                                  : '制作方案与积分确认'
+                                : activeCount > 1
+                                  ? `Confirm Batch Render (${activeCount} images)`
+                                  : 'Confirm Render Plan'}
                         </span>
                         <span>{planSize}</span>
                       </div>
                       <div className="render-plan-summary">{m.renderPlan.summary}</div>
+                      {planItems.length > 0 && (
+                        <div className="render-plan-items">
+                          {planItems.map((it) => {
+                            const checked = selectedIds.includes(it.id);
+                            return (
+                              <label key={it.id} className="render-plan-item-row">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={chatBusy || m.renderPlanStatus !== 'pending'}
+                                  onChange={() => {
+                                    setMessages((prev) =>
+                                      prev.map((item) => {
+                                        if (item.id !== m.id) return item;
+                                        const cur = item.renderPlanSelectedIds || planItems.map((x) => x.id);
+                                        const next = cur.includes(it.id)
+                                          ? cur.filter((x) => x !== it.id)
+                                          : [...cur, it.id];
+                                        return { ...item, renderPlanSelectedIds: next };
+                                      })
+                                    );
+                                  }}
+                                />
+                                <span>{it.label}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
                       {m.renderPlanStatus === 'pending' && (
                         <>
                           <div className="render-plan-sizes">
@@ -2192,7 +2407,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                                   )
                                 }
                               >
-                                {sz} · {IMAGE_PRICES[sz]} {zh ? '积分' : 'cr'}
+                                {sz} · {IMAGE_PRICES[sz]} {zh ? '积分/张' : 'cr/img'}
                               </button>
                             ))}
                           </div>
@@ -2200,7 +2415,10 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                             <span>
                               {zh ? '预计消耗：' : 'Estimated: '}
                               <strong>
-                                {liveCost} {zh ? '积分' : 'credits'}
+                                {activeCount > 1
+                                  ? `${activeCount} × ${unitCost} = ${liveCost}`
+                                  : `${liveCost}`}{' '}
+                                {zh ? '积分' : 'credits'}
                               </strong>
                             </span>
                             {typeof m.renderPlan.balanceCredits === 'number' && (
@@ -2211,7 +2429,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                             )}
                             {insufficient && (
                               <span className="cost-warn">
-                                {zh ? '余额不足，请先充值或切换 1K' : 'Insufficient balance'}
+                                {zh ? '余额不足，可减少张数或切换 1K' : 'Insufficient balance'}
                               </span>
                             )}
                           </div>
@@ -2219,12 +2437,16 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                             <button
                               type="button"
                               className="render-confirm-btn"
-                              disabled={chatBusy || insufficient}
+                              disabled={chatBusy || insufficient || activeCount === 0}
                               onClick={() => void handleConfirmRenderPlan(m)}
                             >
                               {zh
-                                ? `确认开始制作（${liveCost} 积分）`
-                                : `Confirm & Render (${liveCost} credits)`}
+                                ? activeCount > 1
+                                  ? `确认开始制作（${activeCount} 张 · ${liveCost} 积分）`
+                                  : `确认开始制作（${liveCost} 积分）`
+                                : activeCount > 1
+                                  ? `Confirm & Render (${activeCount} · ${liveCost} cr)`
+                                  : `Confirm & Render (${liveCost} credits)`}
                             </button>
                             <button
                               type="button"
@@ -2280,9 +2502,13 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             {chatBusy && (
               <p role="status">
                 {renderingConfirmed
-                  ? zh
-                    ? '正在用 Nano Banana 3 制作画面…'
-                    : 'Rendering with Nano Banana 3…'
+                  ? renderBatchProgress
+                    ? zh
+                      ? `正在用 Nano Banana 3 制作第 ${renderBatchProgress.current}/${renderBatchProgress.total} 张…`
+                      : `Rendering image ${renderBatchProgress.current}/${renderBatchProgress.total} with Nano Banana 3…`
+                    : zh
+                      ? '正在用 Nano Banana 3 制作画面…'
+                      : 'Rendering with Nano Banana 3…'
                   : zh
                     ? '正在构思方案与评估积分…'
                     : 'Drafting plan & estimating credits…'}

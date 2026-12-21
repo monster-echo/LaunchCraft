@@ -2470,7 +2470,12 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         let authoritativeRenderPlan: StudioRenderPlan | undefined;
         if (brainResult.renderPlan) {
           const planSize = normalizeImageSizeTier(brainResult.renderPlan.imageSize || resolvedImageSize);
-          const planCredits = getRemakeVisualCostCents(planSize);
+          const unitCredits = getRemakeVisualCostCents(planSize);
+          const itemCount =
+            brainResult.renderPlan.items && brainResult.renderPlan.items.length > 0
+              ? brainResult.renderPlan.items.length
+              : 1;
+          const totalCredits = unitCredits * itemCount;
           authoritativeRenderPlan = {
             ...brainResult.renderPlan,
             platform,
@@ -2481,8 +2486,9 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
             currentImageUrl: currentImageUrl || undefined,
             referenceTemplateImageUrl: referenceTemplateImageUrl || undefined,
             referenceImageUrls: cleanRefUrls.length > 0 ? cleanRefUrls : undefined,
-            estimatedCredits: planCredits,
-            estimatedUsd: formatUsdFromCents(planCredits),
+            unitCredits,
+            estimatedCredits: totalCredits,
+            estimatedUsd: formatUsdFromCents(totalCredits),
             balanceCredits,
             balanceUsd,
           };

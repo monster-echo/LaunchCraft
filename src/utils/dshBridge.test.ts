@@ -70,3 +70,14 @@ test('parseSseEventsFromText and aggregateDshBrainEvents produce confirm_render 
   assert.equal(agg.renderPlan?.prompt, 'Minimal poster');
   assert.equal(agg.reply, '方案如下，确认后开始制作。');
 });
+
+test('extractCopyPatchAndCleanReply parses multi-item batch render_plan', () => {
+  const raw =
+    '整套 3 张截图方案已整理好。\n<render_plan>{"summary":"3张连贯故事线","imageSize":"2K","items":[{"label":"第1张·首屏","targetKind":"screenshot","slotIndex":1,"prompt":"Slot 1 prompt","copyPatch":{"headline":"一秒上手"}},{"label":"第2张·核心","targetKind":"screenshot","slotIndex":2,"prompt":"Slot 2 prompt"},{"label":"第3张·亮点","targetKind":"screenshot","slotIndex":3,"prompt":"Slot 3 prompt"}]}</render_plan>';
+  const res = extractCopyPatchAndCleanReply(raw);
+  assert.equal(res.reply, '整套 3 张截图方案已整理好。');
+  assert.equal(res.renderPlan?.items?.length, 3);
+  assert.equal(res.renderPlan?.items?.[0].slotIndex, 1);
+  assert.deepEqual(res.renderPlan?.items?.[0].copyPatch, { headline: '一秒上手' });
+  assert.equal(res.renderPlan?.imageSize, '2K');
+});

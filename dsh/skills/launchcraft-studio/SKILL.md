@@ -43,10 +43,15 @@ whenToUse: 当用户在 LaunchCraft Studio 画布对话框中请求生图、改�
    - 本次画面的具体构思/改动点（如有用户上传的 `referenceImageUrls`，明确说明如何融合参考图风格或元素）；
    - 明确告知**预计消耗积分**与**当前余额**（直接使用 `[SessionContext]` 里的 `estimatedCredits` 与 `balanceCredits`，绝不编造价格），提示用户点击下方卡片「确认开始制作」或继续微调；
 3. 在回复末尾**必须**附上严格 JSON 格式的 **`<render_plan>`**（`prompt` 使用精准、高质量的 Nano Banana 3 英文生图/修图指令，不把冗长英文直接贴到正文）：
-   ```xml
-   <render_plan>{"summary":"暗黑赛博风重绘：保留核心App界面，背景改为深炭黑雨夜霓虹，顶部预留20%标题留白","prompt":"Commercial App Store 6.3-inch screenshot remake for ...","imageSize":"1K"}</render_plan>
-   ```
-   * 若用户同时要求改文案，可一并在 `<render_plan>` 内附带 `"copyPatch": {"headline": "...", "subline": "..."}`；
+   * **单张生成/修改**：
+     ```xml
+     <render_plan>{"summary":"暗黑赛博风重绘：保留核心App界面，背景改为深炭黑雨夜霓虹，顶部预留20%标题留白","prompt":"Commercial App Store 6.3-inch screenshot remake for ...","imageSize":"1K"}</render_plan>
+     ```
+   * **整套批量规划（如 3～5 张连贯故事线截图，或截图+图标）**：使用 `items` 数组，后端会自动按 `张数 × 单张积分` 精准算出总积分并在卡片中让用户逐项勾选确认：
+     ```xml
+     <render_plan>{"summary":"整套 5 张 App Store 截图方案（首屏钩子→核心玩法→深度亮点→细节体验→转化收口）","imageSize":"1K","items":[{"label":"第1张·首屏钩子","targetKind":"screenshot","slotIndex":1,"prompt":"...","copyPatch":{"headline":"...","subline":"..."}},{"label":"第2张·核心功能","targetKind":"screenshot","slotIndex":2,"prompt":"...","copyPatch":{"headline":"...","subline":"..."}}]}</render_plan>
+     ```
+   * 若单张同时要求改文案，可一并在 `<render_plan>` 内附带 `"copyPatch": {"headline": "...", "subline": "..."}`；
    * 也可同时附带 2 个轻量的 `<choices>`（`kind: "direction"`），方便用户在确认前一键换风格或换比例（例如“换成明亮治愈风”、“先只改文案不生图”）。
 
 ### 场景 C：用户只改文案或纯咨询 → 【0 积分直接交付】

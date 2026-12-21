@@ -71,6 +71,16 @@ export interface StudioChoice {
   palette?: string[];
 }
 
+export interface StudioRenderPlanTask {
+  id: string;
+  label: string;
+  platform?: 'apple' | 'google_play' | 'harmonyos';
+  targetKind: 'screenshot' | 'icon' | 'feature_graphic' | 'header' | 'search_banner';
+  slotIndex: number;
+  prompt: string;
+  copyPatch?: Record<string, string>;
+}
+
 export interface StudioRenderPlan {
   summary: string;
   prompt: string;
@@ -82,11 +92,13 @@ export interface StudioRenderPlan {
   currentImageUrl?: string;
   referenceTemplateImageUrl?: string;
   referenceImageUrls?: string[];
+  unitCredits?: number;
   estimatedCredits?: number;
   estimatedUsd?: string;
   balanceCredits?: number;
   balanceUsd?: string;
   copyPatch?: Record<string, string>;
+  items?: StudioRenderPlanTask[];
 }
 
 function cleanCopyPatchObj(raw: unknown): Record<string, string> | undefined {
@@ -120,7 +132,7 @@ export function extractCopyPatchAndCleanReply(rawReply: string): {
     text = text.replace(/<copy_patch>[\s\S]*?<\/copy_patch>/gi, '');
   }
 
-  // 2. Parse <render_plan>
+  // 2. Parse <render_plan> (supports both single prompt and multi-item batch plans)
   let renderPlan: StudioRenderPlan | undefined;
   const planMatch = text.match(/<render_plan>\s*([\s\S]*?)\s*<\/render_plan>/i);
   if (planMatch) {
@@ -129,17 +141,58 @@ export function extractCopyPatchAndCleanReply(rawReply: string): {
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const prompt = typeof parsed.prompt === 'string' ? parsed.prompt.trim() : '';
         const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
-        if (prompt) {
-          const rawSize = typeof parsed.imageSize === 'string' ? parsed.imageSize.toUpperCase() : undefined;
-          const imageSize =
-            rawSize === '1K' || rawSize === '2K' || rawSize === '4K' || rawSize === '8K'
-              ? rawSize
-              : undefined;
+        const rawSize = typeof parsed.imageSize === 'string' ? parsed.imageSize.toUpperCase() : undefined;
+        const imageSize =
+          rawSize === '1K' || rawSize === '2K' || rawSize === '4K' || rawSize === '8K'
+            ? rawSize
+            : undefined;
+        const validKinds = new Set(['screenshot', 'icon', 'feature_graphic', 'header', 'search_banner']);
+        const parsedItems: StudioRenderPlanTask[] = [];
+        if (Array.isArray(parsed.items)) {
+          for (let i = 0; i < Math.min(6, parsed.items.length); i++) {
+            const raw = parsed.items[i];
+            if (!raw || typeof raw !== 'object') continue;
+            const obj = raw as Record<string, unknown>;
+            const itemPrompt = typeof obj.prompt === 'string' ? obj.prompt.trim() : '';
+            if (!itemPrompt) continue;
+            const rawKind = typeof obj.targetKind === 'string' ? obj.targetKind : 'screenshot';
+            const targetKind = (validKinds.has(rawKind) ? rawKind : 'screenshot') as StudioRenderPlanTask['targetKind'];
+            const slotIndex =
+              typeof obj.slotIndex === 'number' && obj.slotIndex >= 1 && obj.slotIndex <= 5
+                ? Math.round(obj.slotIndex)
+                : i + 1;
+            const rawPlatform = typeof obj.platform === 'string' ? obj.platform : undefined;
+            const itemPlatform =
+              rawPlatform === 'apple' || rawPlatform === 'google_play' || rawPlatform === 'harmonyos'
+                ? rawPlatform
+                : undefined;
+            parsedItems.push({
+              id: `task_${i + 1}`,
+              label:
+                typeof obj.label === 'string' && obj.label.trim()
+                  ? obj.label.trim().slice(0, 60)
+                  : targetKind === 'screenshot'
+                    ? `第 ${slotIndex} 张截图`
+                    : targetKind,
+              platform: itemPlatform,
+              targetKind,
+              slotIndex,
+              prompt: itemPrompt,
+              copyPatch: cleanCopyPatchObj(obj.copyPatch),
+            });
+          }
+        }
+        if (parsedItems.length > 0 || prompt) {
           renderPlan = {
-            summary: summary || '按方案生成/重绘当前素材',
-            prompt,
+            summary:
+              summary ||
+              (parsedItems.length > 1
+                ? `批量制作共 ${parsedItems.length} 张商店素材`
+                : '按方案生成/重绘当前素材'),
+            prompt: prompt || parsedItems[0]?.prompt || '',
             imageSize,
             copyPatch: cleanCopyPatchObj(parsed.copyPatch) || cleanedPatch,
+            items: parsedItems.length > 0 ? parsedItems : undefined,
           };
         }
       }
