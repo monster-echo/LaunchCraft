@@ -64,6 +64,33 @@ interface StudioCanvasViewProps extends StudioCanvasCreditProps {
   onRequireSignIn?: () => void;
 }
 
+interface StudioChoiceItem {
+  label: string;
+  prompt: string;
+  description?: string;
+  kind?: 'template' | 'direction' | 'followup';
+  templateId?: string;
+  palette?: string[];
+}
+
+interface StudioRenderPlanItem {
+  summary: string;
+  prompt: string;
+  platform?: PlatformId;
+  targetKind?: 'screenshot' | 'icon' | 'feature_graphic' | 'header' | 'search_banner';
+  slotIndex?: number;
+  appName?: string;
+  imageSize?: ImageResolutionTier;
+  currentImageUrl?: string;
+  referenceTemplateImageUrl?: string;
+  referenceImageUrls?: string[];
+  estimatedCredits?: number;
+  estimatedUsd?: string;
+  balanceCredits?: number;
+  balanceUsd?: string;
+  copyPatch?: StudioCopyPatch;
+}
+
 interface ChatTurn {
   id: string;
   role: 'user' | 'assistant';
@@ -74,6 +101,11 @@ interface ChatTurn {
   previousImageUrl?: string;
   targetSnapshot?: EditableAssetTarget;
   frameUndo?:FrameUndo;
+  attachedImages?: string[];
+  choices?: StudioChoiceItem[];
+  renderPlan?: StudioRenderPlanItem;
+  renderPlanSize?: ImageResolutionTier;
+  renderPlanStatus?: 'pending' | 'confirmed' | 'dismissed';
 }
 
 function resolveSlotDisplayCopy(
@@ -430,7 +462,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   const [drafts,setDrafts]=useState<Record<string,string>>({});
   const chatInput=drafts[scope]||'';
   const setChatInput=(text:string)=>setDrafts(prev=>({...prev,[scope]:text}));
+  const [attachedByScope, setAttachedByScope] = useState<Record<string, string[]>>({});
+  const attachedRefs = attachedByScope[scope] || [];
+  const [refUploading, setRefUploading] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
+  const [renderingConfirmed, setRenderingConfirmed] = useState(false);
   const [chatError, setChatError] = useState('');
   const [zipBusy, setZipBusy] = useState(false);
   const [zipMsg, setZipMsg] = useState('');
@@ -704,14 +740,20 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
       setChatInput(cleaned);
       return;
     }
+    const currentRefs = selected ? [] : attachedRefs.slice(0, 3);
     const userTurn: ChatTurn = {
       scope,id: `u_${Date.now()}`,
       role: 'user',
       text: selected?`[${selected.label}] ${cleaned}`:cleaned,
       targetLabel: targetMeta.label,
+      attachedImages: currentRefs.length > 0 ? currentRefs : undefined,
     };
     setMessages((prev) => [...prev, userTurn]);
+    if (currentRefs.length > 0) {
+      setAttachedByScope((prev) => ({ ...prev, [scope]: [] }));
+    }
     setChatBusy(true);
+    setRenderingConfirmed(Boolean(selected));
 
     const enrichedRecipe = [
       project.promoDraft?.reference?.recipe || activeTemplate?.promptRecipe || '',
@@ -752,6 +794,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
           visualTrack: project.visualTrack,
           templateRecipe: enrichedRecipe,
           referenceTemplateImageUrl: activeTemplateRefShot || undefined,
+          referenceImageUrls: currentRefs.length > 0 ? currentRefs : undefined,
           palette: activeTemplate?.palette || [],
           locale,
           imageSize: workbenchImageSize,
@@ -760,7 +803,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
       });
       const data = await resp.json();
       if (!resp.ok) {
-        throw new Error(data.error || 'Gemini chat error');
+        throw new Error(data.error || 'Studio chat error');
       }
       if (data?.credits?.balanceUsd && onCreditsUpdated) {
         onCreditsUpdated(data.credits.balanceUsd);
@@ -770,6 +813,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
       if(selected&&!newImageUrl)throw new Error(zh?'未收到局部修改结果。':'Missing image edit result.');
       if(selected)setActivePreviewLocale('source');
       const copyPatch: StudioCopyPatch | undefined = data.copyPatch;
+      const renderPlan: StudioRenderPlanItem | undefined = !selected ? data.renderPlan : undefined;
+      const choices: StudioChoiceItem[] | undefined = !selected && Array.isArray(data.choices) ? data.choices : undefined;
 
       const edit=prepareChatEdit(project,activeTargetCopy,newImageUrl,copyPatch,!!selected);
       if (newImageUrl || copyPatch) {
@@ -789,15 +834,155 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
         frameUndo: edit.undo,
         previousImageUrl: newImageUrl && activeTargetCopy.kind!=='screenshot' && activeTargetCopy.kind!=='icon' ? previousUrl : undefined,
         targetSnapshot: newImageUrl ? activeTargetCopy : undefined,
+        choices,
+        renderPlan,
+        renderPlanSize: renderPlan?.imageSize || workbenchImageSize,
+        renderPlanStatus: renderPlan ? 'pending' : undefined,
       };
       setMessages((prev) => [...prev, assistantTurn]);
     } catch (err) {
       setMessages(prev=>prev.filter(turn=>turn.id!==userTurn.id));
       setChatInput(cleaned);
+      if (currentRefs.length > 0) {
+        setAttachedByScope((prev) => ({ ...prev, [scope]: currentRefs }));
+      }
       setChatError(err instanceof Error ? err.message : 'Request failed');
     } finally {
       setChatBusy(false);
+      setRenderingConfirmed(false);
     }
+  };
+
+  const handleAttachRefFiles = async (files: FileList | File[]) => {
+    const fileArr = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    if (fileArr.length === 0) return;
+    const slotsLeft = Math.max(0, 3 - attachedRefs.length);
+    const toUpload = fileArr.slice(0, slotsLeft);
+    if (toUpload.length === 0) return;
+    setChatError('');
+    setRefUploading(true);
+    try {
+      const dataUrls = await readScreenshots(toUpload, slotsLeft, zh);
+      const uploaded: string[] = [];
+      for (const dataUrl of dataUrls) {
+        const resp = await accountFetch('/api/ai/upload-reference', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dataUrl }),
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json.imageUrl) {
+          throw new Error(json.error || (zh ? '参考图上传失败' : 'Failed to upload reference image'));
+        }
+        uploaded.push(json.imageUrl);
+      }
+      if (uploaded.length > 0) {
+        setAttachedByScope((prev) => ({
+          ...prev,
+          [scope]: [...(prev[scope] || []), ...uploaded].slice(0, 3),
+        }));
+      }
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : zh ? '参考图上传失败' : 'Reference upload failed');
+    } finally {
+      setRefUploading(false);
+    }
+  };
+
+  const handleConfirmRenderPlan = async (turn: ChatTurn) => {
+    if (!turn.renderPlan || chatBusy) return;
+    const plan = turn.renderPlan;
+    const chosenSize: ImageResolutionTier = turn.renderPlanSize || plan.imageSize || workbenchImageSize;
+    const activeTargetCopy: EditableAssetTarget = { ...target };
+    const previousUrl = getTargetImageUrl(project, activeTargetCopy);
+
+    if (
+      activeTargetCopy.kind === 'icon' &&
+      previousUrl &&
+      !window.confirm(zh ? '图标修改会应用到三个商店，继续吗？' : 'Icon edits apply to all three stores. Continue?')
+    ) {
+      return;
+    }
+
+    setChatError('');
+    setChatBusy(true);
+    setRenderingConfirmed(true);
+    try {
+      const resp = await accountFetch('/api/ai/studio-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          confirmRenderPlan: { ...plan, imageSize: chosenSize },
+          targetKind: activeTargetCopy.kind,
+          platform: activeTargetCopy.platform,
+          slotIndex: activeTargetCopy.kind === 'screenshot' ? activeTargetCopy.slotIndex : 1,
+          currentImageUrl: previousUrl,
+          appName:
+            activeTargetCopy.platform === 'harmonyos'
+              ? project.harmonyOs.appName
+              : activeTargetCopy.platform === 'google_play'
+                ? project.googlePlay.title
+                : project.apple.title,
+          locale,
+          imageSize: chosenSize,
+          ownerId,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || (zh ? '生成失败，请稍后重试' : 'Render failed'));
+      }
+      if (data?.credits?.balanceUsd && onCreditsUpdated) {
+        onCreditsUpdated(data.credits.balanceUsd);
+      }
+
+      const newImageUrl: string | undefined = data.newImageUrl;
+      const copyPatch: StudioCopyPatch | undefined = data.copyPatch;
+      const edit = prepareChatEdit(project, activeTargetCopy, newImageUrl, copyPatch, false);
+      if (newImageUrl || copyPatch) {
+        setActivePreviewLocale('source');
+        onUpdateProject((prev) => {
+          if (getTargetImageUrl(prev, activeTargetCopy) !== previousUrl) return prev;
+          if (prev === project) return edit.result;
+          return prepareChatEdit(prev, activeTargetCopy, newImageUrl, copyPatch, false).result;
+        });
+      }
+
+      setMessages((prev) => [
+        ...prev.map((m) => (m.id === turn.id ? { ...m, renderPlanStatus: 'confirmed' as const } : m)),
+        {
+          scope,
+          id: `a_${Date.now()}`,
+          role: 'assistant',
+          text: data.reply || (zh ? '已完成制作并更新画布。' : 'Rendered and updated canvas.'),
+          targetLabel: targetMeta.label,
+          newImageUrl,
+          frameUndo: edit.undo,
+          previousImageUrl:
+            newImageUrl && activeTargetCopy.kind !== 'screenshot' && activeTargetCopy.kind !== 'icon'
+              ? previousUrl
+              : undefined,
+          targetSnapshot: newImageUrl ? activeTargetCopy : undefined,
+          choices: Array.isArray(data.choices) ? data.choices : undefined,
+        },
+      ]);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : zh ? '制作失败' : 'Render failed');
+    } finally {
+      setChatBusy(false);
+      setRenderingConfirmed(false);
+    }
+  };
+
+  const handleSelectChoice = (choice: StudioChoiceItem) => {
+    if (chatBusy) return;
+    if (choice.templateId) {
+      const matched = templates.find((t) => t.id === choice.templateId);
+      if (matched) {
+        onUpdateProject((prev) => ({ ...prev, selectedTemplateId: matched.id }));
+      }
+    }
+    void sendChatMessage(choice.prompt);
   };
 
   const handleRevertImage = (turn: ChatTurn) => {
@@ -1943,30 +2128,164 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 </button>
               </>
             )}
-            {thread.map((m) => (
-              <p className={m.role === 'user' ? 'chat-request' : ''} key={m.id}>
-                {m.text}
-                {m.newImageUrl && <img src={m.newImageUrl} alt={zh ? '修改结果' : 'Edited result'} />}
-                {((m.frameUndo && canRestoreFrame(project, m.frameUndo)) ||
-                  (m.previousImageUrl && m.newImageUrl === currentTargetImage)) && (
-                  <button disabled={chatBusy} onClick={() => handleRevertImage(m)}>
-                    <RotateCcw size={14} />
-                    {zh ? '撤销这次改图' : 'Undo edit'}
-                  </button>
-                )}
-              </p>
-            ))}
+            {thread.map((m) => {
+              const planSize: ImageResolutionTier =
+                m.renderPlanSize || m.renderPlan?.imageSize || workbenchImageSize;
+              const liveCost = IMAGE_PRICES[planSize];
+              const insufficient =
+                typeof m.renderPlan?.balanceCredits === 'number' &&
+                m.renderPlan.balanceCredits < liveCost;
+              return (
+                <div className={m.role === 'user' ? 'chat-request' : 'chat-reply-block'} key={m.id}>
+                  <p style={{ marginBottom: m.renderPlan || m.choices || m.attachedImages ? 6 : 14 }}>
+                    {m.text}
+                    {m.newImageUrl && <img src={m.newImageUrl} alt={zh ? '修改结果' : 'Edited result'} />}
+                    {((m.frameUndo && canRestoreFrame(project, m.frameUndo)) ||
+                      (m.previousImageUrl && m.newImageUrl === currentTargetImage)) && (
+                      <button disabled={chatBusy} onClick={() => handleRevertImage(m)}>
+                        <RotateCcw size={14} />
+                        {zh ? '撤销这次改图' : 'Undo edit'}
+                      </button>
+                    )}
+                  </p>
+                  {m.attachedImages && m.attachedImages.length > 0 && (
+                    <div className="chat-attached-strip">
+                      {m.attachedImages.map((src, idx) => (
+                        <img key={`${src}_${idx}`} src={src} alt={zh ? `参考图 ${idx + 1}` : `Ref ${idx + 1}`} />
+                      ))}
+                    </div>
+                  )}
+                  {m.renderPlan && (
+                    <div className="render-plan-card" data-status={m.renderPlanStatus || 'pending'}>
+                      <div className="render-plan-header">
+                        <span>
+                          {m.renderPlanStatus === 'confirmed'
+                            ? zh
+                              ? '已确认并开始制作'
+                              : 'Confirmed & rendered'
+                            : m.renderPlanStatus === 'dismissed'
+                              ? zh
+                                ? '已取消此次制作'
+                                : 'Plan skipped'
+                              : zh
+                                ? '制作方案与积分确认'
+                                : 'Confirm Render Plan'}
+                        </span>
+                        <span>{planSize}</span>
+                      </div>
+                      <div className="render-plan-summary">{m.renderPlan.summary}</div>
+                      {m.renderPlanStatus === 'pending' && (
+                        <>
+                          <div className="render-plan-sizes">
+                            {(['1K', '2K', '4K'] as ImageResolutionTier[]).map((sz) => (
+                              <button
+                                key={sz}
+                                type="button"
+                                className="render-size-pill"
+                                data-active={planSize === sz}
+                                disabled={chatBusy}
+                                onClick={() =>
+                                  setMessages((prev) =>
+                                    prev.map((item) =>
+                                      item.id === m.id ? { ...item, renderPlanSize: sz } : item
+                                    )
+                                  )
+                                }
+                              >
+                                {sz} · {IMAGE_PRICES[sz]} {zh ? '积分' : 'cr'}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="render-plan-cost">
+                            <span>
+                              {zh ? '预计消耗：' : 'Estimated: '}
+                              <strong>
+                                {liveCost} {zh ? '积分' : 'credits'}
+                              </strong>
+                            </span>
+                            {typeof m.renderPlan.balanceCredits === 'number' && (
+                              <span>
+                                {zh ? '当前余额：' : 'Balance: '}
+                                {m.renderPlan.balanceCredits} {zh ? '积分' : 'credits'}
+                              </span>
+                            )}
+                            {insufficient && (
+                              <span className="cost-warn">
+                                {zh ? '余额不足，请先充值或切换 1K' : 'Insufficient balance'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="render-plan-actions">
+                            <button
+                              type="button"
+                              className="render-confirm-btn"
+                              disabled={chatBusy || insufficient}
+                              onClick={() => void handleConfirmRenderPlan(m)}
+                            >
+                              {zh
+                                ? `确认开始制作（${liveCost} 积分）`
+                                : `Confirm & Render (${liveCost} credits)`}
+                            </button>
+                            <button
+                              type="button"
+                              className="render-cancel-btn"
+                              disabled={chatBusy}
+                              onClick={() =>
+                                setMessages((prev) =>
+                                  prev.map((item) =>
+                                    item.id === m.id
+                                      ? { ...item, renderPlanStatus: 'dismissed' as const }
+                                      : item
+                                  )
+                                )
+                              }
+                            >
+                              {zh ? '继续调整' : 'Adjust first'}
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {m.choices && m.choices.length > 0 && (
+                    <div className="chat-choices">
+                      {m.choices.map((ch, idx) => (
+                        <button
+                          key={`${ch.label}_${idx}`}
+                          type="button"
+                          className="chat-choice-btn"
+                          disabled={chatBusy}
+                          onClick={() => handleSelectChoice(ch)}
+                        >
+                          <span className="chat-choice-head">
+                            <span>{ch.label}</span>
+                            {ch.palette && ch.palette.length > 0 && (
+                              <span className="choice-palette" aria-hidden="true">
+                                {ch.palette.slice(0, 4).map((hex) => (
+                                  <i key={hex} style={{ background: hex }} />
+                                ))}
+                              </span>
+                            )}
+                          </span>
+                          {ch.description && <span className="chat-choice-desc">{ch.description}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
             {uploadError && <p role="alert">{uploadError}</p>}
             {chatError && <p role="alert">{chatError}</p>}
-            {chatBusy && thread.at(-1)?.role === 'user' && (
+            {chatBusy && (
               <p role="status">
-                {currentTargetImage
+                {renderingConfirmed
                   ? zh
-                    ? '正在处理这张图…'
-                    : 'Working on your image…'
+                    ? '正在用 Nano Banana 3 制作画面…'
+                    : 'Rendering with Nano Banana 3…'
                   : zh
-                    ? '正在为你生成图片…'
-                    : 'Generating your image…'}
+                    ? '正在构思方案与评估积分…'
+                    : 'Drafting plan & estimating credits…'}
               </p>
             )}
             <span ref={chatEndRef} />
@@ -1999,6 +2318,15 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     }
                   : undefined
               }
+              attachments={attachedRefs}
+              uploadingAttachments={refUploading}
+              onAddFiles={(files) => void handleAttachRefFiles(files)}
+              onRemoveAttachment={(idx) =>
+                setAttachedByScope((prev) => ({
+                  ...prev,
+                  [scope]: (prev[scope] || []).filter((_, i) => i !== idx),
+                }))
+              }
               busy={chatBusy || batchProgress.active}
               value={chatInput}
               change={setChatInput}
@@ -2009,8 +2337,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               placeholder={
                 !currentTargetImage
                   ? zh
-                    ? '描述你想生成的画面、风格和配色…'
-                    : 'Describe the image, style, and colors you want to generate…'
+                    ? '描述你想生成的画面、风格，或粘贴参考图（确认方案后再扣积分）…'
+                    : 'Describe the image/style or paste a reference image (credits apply only after confirm)…'
                   : undefined
               }
             />

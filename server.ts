@@ -14,6 +14,14 @@ import {
   resolveAuthSecrets,
   verifySessionJwt,
 } from './src/server/auth';
+import {
+  DSH_MCP_TOOL_DEFS,
+  callDshBrainStudioChat,
+  signDshUserContext,
+  verifyDshUserContext,
+  verifySharedSecret,
+  type StudioRenderPlan,
+} from './src/server/dshBridge';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -107,6 +115,10 @@ const DETECTION_CACHE_DIR = path.resolve(DATA_DIR, 'element_detection_cache');
 const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-helium';
 const GEMINI_IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-3';
 const GEMINI_VIDEO_MODEL = process.env.GEMINI_VIDEO_MODEL || 'gemini-omni-1.2-flash';
+const DSH_BRAIN_URL = String(process.env.DSH_BRAIN_URL || '').trim().replace(/\/+$/, '');
+const DSH_BRAIN_PROJECT_ID = String(process.env.DSH_BRAIN_PROJECT_ID || 'launchcraft').trim();
+const DSH_BRAIN_APP_SECRET = String(process.env.DSH_BRAIN_APP_SECRET || '').trim();
+const DSH_MCP_SHARED_SECRET = String(process.env.DSH_MCP_SHARED_SECRET || '').trim();
 
 const secrets = resolveAuthSecrets();
 const dbClient = createDatabaseClient();
@@ -908,8 +920,14 @@ async function startServer() {
       r2Mode: r2Storage.mode,
       mailProvider: mailService.provider,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      dshBrainConfigured: Boolean(DSH_BRAIN_URL && DSH_BRAIN_APP_SECRET),
+      dshMcpConfigured: Boolean(DSH_MCP_SHARED_SECRET),
       billingProvider: getActiveBillingProvider(),
       models: {
+        chatDirector:
+          DSH_BRAIN_URL && DSH_BRAIN_APP_SECRET
+            ? `dsh-brain/${DSH_BRAIN_PROJECT_ID}`
+            : GEMINI_TEXT_MODEL,
         text: GEMINI_TEXT_MODEL,
         image: GEMINI_IMAGE_MODEL,
         video: GEMINI_VIDEO_MODEL,
@@ -2118,7 +2136,141 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
     }
   });
 
-  // 3b. Gemini Visual Copilot Chatbox (Conversational Screenshot Editing via Nano Banana 3 + Live Copy Refinement)
+  // 3a. Upload a lightweight reference image from the Studio chatbox to R2 (avoids sending Base64 into dsh-brain)
+  app.post('/api/ai/upload-reference', async (req, res) => {
+    try {
+      const { dataUrl = '' } = req.body as { dataUrl?: string };
+      const match = String(dataUrl || '').match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i);
+      if (!match) {
+        return res.status(400).json({ error: 'Only PNG, JPEG, or WebP data URLs are supported.' });
+      }
+      const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+      const buf = Buffer.from(match[2], 'base64');
+      if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Reference image must be between 1B and 8MB.' });
+      }
+      const ext = mimeType.includes('jpeg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
+      const fname = `ref_chat_${Date.now()}_${crypto.randomBytes(12).toString('hex')}.${ext}`;
+      await r2Storage.putGenerated(fname, buf, mimeType);
+      return res.json({ imageUrl: `/generated/${fname}` });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Reference upload failed.' });
+    }
+  });
+
+  async function renderStudioVisualWithNanoBanana3(params: {
+    prompt: string;
+    platform: PlatformId;
+    targetKind: 'screenshot' | 'icon' | 'feature_graphic' | 'header' | 'search_banner';
+    appName: string;
+    currentImageUrl?: string;
+    referenceTemplateImageUrl?: string;
+    extraReferenceImageUrls?: string[];
+    imageSize?: ImageResolutionTier;
+  }): Promise<{ imageUrl: string; aspectRatio: string; imageSize: ImageResolutionTier }> {
+    const resolvedImageSize = normalizeImageSizeTier(params.imageSize);
+    const sourceImg = params.currentImageUrl
+      ? await resolveImageAnySource(params.currentImageUrl)
+      : null;
+    if (params.currentImageUrl && !sourceImg) {
+      throw new Error('Could not load currentImageUrl.');
+    }
+    const templateRefImg = params.referenceTemplateImageUrl
+      ? await resolveImageAnySource(params.referenceTemplateImageUrl)
+      : null;
+    const extraRefs: Array<{ mimeType: string; data: string }> = [];
+    for (const refUrl of (params.extraReferenceImageUrls || []).slice(0, 3)) {
+      if (typeof refUrl === 'string' && refUrl.trim()) {
+        const resolved = await resolveImageAnySource(refUrl.trim());
+        if (resolved) extraRefs.push(resolved);
+      }
+    }
+
+    const aspectRatio: '1:1' | '16:9' | '9:16' | '21:9' | '3:2' =
+      params.targetKind === 'icon'
+        ? '1:1'
+        : params.targetKind === 'header'
+          ? '21:9'
+          : params.targetKind === 'search_banner'
+            ? '3:2'
+            : params.targetKind === 'feature_graphic'
+              ? '16:9'
+              : '9:16';
+
+    const platformGuard =
+      params.platform === 'google_play'
+        ? 'Strictly NO iPhone Dynamic Island, NO iOS Home Indicator, opaque commercial artwork.'
+        : params.platform === 'harmonyos'
+          ? 'Strictly NO Apple hardware frame, NO iPhone notch, NO cross-store logos, static opaque artwork.'
+          : params.targetKind === 'header'
+            ? 'Apple App Store Product Page Header (21:9, 3840x1646). Keep primary logo, title, and focal artwork inside the centered art safe area (middle 43% width x 40% height), opaque full-bleed background, zero transparency.'
+            : params.targetKind === 'search_banner'
+              ? 'Apple App Store Search Results asset (3:2, 3840x2560). Keep primary logo, title, and focal artwork inside the centered art safe area (middle 56% width x 40% height), opaque full-bleed background, zero transparency.'
+              : 'Commercial Apple App Store 6.3-inch aesthetic, frameless or ultra-thin glass edge, opaque artwork, zero fake badges.';
+
+    const finalEditPrompt = `${params.prompt}\n${platformGuard}\nPreserve authentic app identity for "${params.appName}", clean upper 20% headroom, no messy garbled text, no heavy black phone bezel.`;
+
+    const imgInputParts: Array<
+      { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
+    > = [];
+    if (sourceImg) {
+      imgInputParts.push({ type: 'image', mime_type: sourceImg.mimeType, data: sourceImg.data });
+    }
+    if (templateRefImg) {
+      imgInputParts.push({
+        type: 'image',
+        mime_type: templateRefImg.mimeType,
+        data: templateRefImg.data,
+      });
+    }
+    for (const refImg of extraRefs) {
+      imgInputParts.push({ type: 'image', mime_type: refImg.mimeType, data: refImg.data });
+    }
+    const extraRefNote =
+      extraRefs.length > 0
+        ? `\nThe user also attached ${extraRefs.length} reference image(s) at the end of the image list; blend their requested visual style/elements cleanly into the ${params.targetKind} for "${params.appName}".`
+        : '';
+    imgInputParts.push({
+      type: 'text',
+      text: templateRefImg
+        ? sourceImg
+          ? `${finalEditPrompt}\nUse the second provided image (real published top-app store screenshot) purely as visual layout, color lighting, and framing inspiration, while rendering the user's own app "${params.appName}".${extraRefNote}`
+          : `${finalEditPrompt}\nUse the provided template reference image purely as visual layout, lighting, and color inspiration while generating a brand-new ${params.targetKind} for "${params.appName}".${extraRefNote}`
+        : `${finalEditPrompt}${extraRefNote}`,
+    });
+
+    const ai = getAiClient();
+    const imgInteraction = await ai.interactions.create({
+      model: GEMINI_IMAGE_MODEL,
+      input: imgInputParts.length === 1 ? finalEditPrompt : imgInputParts,
+      response_format: {
+        type: 'image',
+        mime_type: 'image/png',
+        aspect_ratio: aspectRatio,
+        image_size: resolvedImageSize,
+      },
+      store: false,
+    });
+
+    const outImg = imgInteraction.output_image;
+    if (!outImg?.data) {
+      throw new Error(
+        `Nano Banana 3 did not return an edited image (${imgInteraction.status ?? 'unknown'}).`
+      );
+    }
+
+    const outMime = outImg.mime_type || 'image/png';
+    const ext = outMime.includes('jpeg') ? 'jpg' : outMime.includes('webp') ? 'webp' : 'png';
+    const fname = `nb3_chat_${params.platform}_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
+    await r2Storage.putGenerated(fname, Buffer.from(outImg.data, 'base64'), outMime);
+    return {
+      imageUrl: `/generated/${fname}`,
+      aspectRatio,
+      imageSize: resolvedImageSize,
+    };
+  }
+
+  // 3b. Studio Visual Copilot Chatbox (dsh-brain + LaunchCraft Skill + /api/dsh/mcp -> Nano Banana 3; falls back to Gemini when DSH_BRAIN_URL is unset)
   app.post('/api/ai/studio-chat', async (req, res) => {
     try {
       const {
@@ -2134,10 +2286,12 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         visualTrack = 'game_popout',
         templateRecipe = '',
         referenceTemplateImageUrl = '',
+        referenceImageUrls = [],
         palette = [],
         locale = 'en',
         imageSize,
         ownerId,
+        confirmRenderPlan,
       } = req.body as {
         message?: string;
         history?: { role: 'user' | 'assistant'; text: string }[];
@@ -2151,11 +2305,89 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         visualTrack?: string;
         templateRecipe?: string;
         referenceTemplateImageUrl?: string;
+        referenceImageUrls?: string[];
         palette?: string[];
         locale?: 'en' | 'zh';
         imageSize?: ImageResolutionTier;
         ownerId?: string;
+        confirmRenderPlan?: StudioRenderPlan;
       };
+
+      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
+
+      // Phase 2: User explicitly confirmed a RenderPlan -> execute Nano Banana 3 directly with exact server metering
+      if (confirmRenderPlan && typeof confirmRenderPlan.prompt === 'string' && confirmRenderPlan.prompt.trim()) {
+        const planSize = normalizeImageSizeTier(confirmRenderPlan.imageSize || imageSize);
+        const planCostCents = getRemakeVisualCostCents(planSize);
+        if (!checkRestCreditsOr402(res, billingRecord, planCostCents, 'studio_chat_image')) {
+          return;
+        }
+        const planPlatform: PlatformId =
+          confirmRenderPlan.platform === 'google_play' || confirmRenderPlan.platform === 'harmonyos'
+            ? confirmRenderPlan.platform
+            : platform;
+        const planKind = confirmRenderPlan.targetKind || targetKind;
+        const planAppName = confirmRenderPlan.appName || appName;
+        const planRefs = Array.isArray(confirmRenderPlan.referenceImageUrls)
+          ? confirmRenderPlan.referenceImageUrls
+          : Array.isArray(referenceImageUrls)
+            ? referenceImageUrls
+            : [];
+
+        const rendered = await renderStudioVisualWithNanoBanana3({
+          prompt: confirmRenderPlan.prompt.trim(),
+          platform: planPlatform,
+          targetKind: planKind,
+          appName: planAppName,
+          currentImageUrl: confirmRenderPlan.currentImageUrl ?? currentImageUrl,
+          referenceTemplateImageUrl:
+            confirmRenderPlan.referenceTemplateImageUrl ?? referenceTemplateImageUrl,
+          extraReferenceImageUrls: planRefs,
+          imageSize: planSize,
+        });
+
+        const meteringResult = await buildMeteringResponseFields(
+          billingRecord,
+          'studio_chat_image',
+          planCostCents,
+          planSize
+        );
+        if (!meteringResult.ok) {
+          return res.status(402).json(meteringResult.errorBody);
+        }
+
+        const cleanedPatch: Record<string, string> = {};
+        if (confirmRenderPlan.copyPatch) {
+          for (const [k, v] of Object.entries(confirmRenderPlan.copyPatch)) {
+            if (typeof v === 'string' && v.trim()) cleanedPatch[k] = v.trim();
+          }
+        }
+        const hasCopy = Object.keys(cleanedPatch).length > 0;
+
+        return res.json({
+          action: hasCopy ? 'both' : 'edit_image',
+          reply:
+            locale === 'zh'
+              ? `已按确认方案完成制作（${planSize}，消耗 ${planCostCents} 积分）。如果不满意可以直接点撤销或继续微调。`
+              : `Rendered at ${planSize} (${planCostCents} credits). You can undo anytime or ask for follow-up tweaks.`,
+          newImageUrl: rendered.imageUrl,
+          copyPatch: hasCopy ? cleanedPatch : undefined,
+          choices:
+            locale === 'zh'
+              ? [
+                  { label: '整体更亮更有质感', kind: 'followup', prompt: '在刚生成的画面基础上提亮整体光影并增强高级质感' },
+                  { label: '标题再精简更有冲击力', kind: 'followup', prompt: '只优化当前截图的主副标题文案，让转化率更高（不重绘画面）' },
+                  { label: '换一种配色氛围', kind: 'followup', prompt: '保留当前构图，给我推荐 2 种不同配色氛围的方向' },
+                ]
+              : [
+                  { label: 'Brighter studio lighting', kind: 'followup', prompt: 'Refine the new render with brighter, crisper studio lighting' },
+                  { label: 'Punchier headline (free)', kind: 'followup', prompt: 'Only tighten the headline and subline copy without redrawing the image' },
+                  { label: 'Try another color mood', kind: 'followup', prompt: 'Keep this layout and suggest 2 alternative color mood directions' },
+                ],
+          ...meteringResult.fields,
+          brainEngine: 'dsh-brain-confirmed',
+        });
+      }
 
       const trimmedMsg = String(message || '').trim().slice(0, 1200);
       if (!trimmedMsg) {
@@ -2163,9 +2395,112 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         return;
       }
 
-      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
       const requestedImageSize = parseRequestedImageSize(imageSize);
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
+      const cleanRefUrls = (Array.isArray(referenceImageUrls) ? referenceImageUrls : [])
+        .filter((u): u is string => typeof u === 'string' && u.startsWith('/generated/'))
+        .slice(0, 3);
+
+      // Phase 1: Route Studio Copilot orchestration through dsh-brain (DeepSeek Flash 1214 + LaunchCraft Skill + /api/dsh/mcp)
+      // Hard gate: confirmedRender=false prevents paid rendering before explicit user confirmation.
+      if (DSH_BRAIN_URL && DSH_BRAIN_APP_SECRET) {
+        const verifiedAccount = res.locals.account as
+          | { uid?: string; email?: string; name?: string }
+          | undefined;
+        const resolvedUid =
+          String(verifiedAccount?.uid || billingRecord?.userId || safePackageId(String(ownerId || '')) || 'guest').trim();
+        const userContextJwt = await signDshUserContext(
+          {
+            uid: resolvedUid,
+            email: verifiedAccount?.email || billingRecord?.ownerEmail,
+            name: verifiedAccount?.name,
+            confirmedRender: false,
+          },
+          secrets.authJwtSecret
+        );
+        const safeSessionKey = `lc_${resolvedUid}_${platform}_${targetKind}_${slotIndex}`
+          .replace(/[^a-zA-Z0-9._:-]/g, '_')
+          .slice(0, 120);
+
+        const estimatedCredits = getRemakeVisualCostCents(resolvedImageSize);
+        const estimatedUsd = formatUsdFromCents(estimatedCredits);
+        const balanceCredits = billingRecord?.balanceCents;
+        const balanceUsd =
+          typeof balanceCredits === 'number' ? formatUsdFromCents(balanceCredits) : undefined;
+
+        const brainResult = await callDshBrainStudioChat({
+          brainUrl: DSH_BRAIN_URL,
+          projectId: DSH_BRAIN_PROJECT_ID,
+          appSecret: DSH_BRAIN_APP_SECRET,
+          userContextJwt,
+          userId: resolvedUid,
+          sessionId: safeSessionKey,
+          message: trimmedMsg,
+          context: {
+            appName,
+            platform,
+            targetKind,
+            slotIndex,
+            currentImageUrl: currentImageUrl || '',
+            currentHeadline: currentHeadline || '',
+            currentSubline: currentSubline || '',
+            visualTrack,
+            templateRecipe: templateRecipe || '',
+            referenceTemplateImageUrl: referenceTemplateImageUrl || '',
+            referenceImageUrls: cleanRefUrls,
+            palette: Array.isArray(palette) ? palette : [],
+            locale,
+            imageSize: resolvedImageSize,
+            estimatedCredits,
+            estimatedUsd,
+            balanceCredits,
+            balanceUsd,
+            confirmedRender: false,
+          },
+          timeZone: locale === 'zh' ? 'Asia/Shanghai' : 'UTC',
+        });
+
+        if (brainResult.insufficientCreditsError) {
+          return res.status(402).json({
+            error: brainResult.insufficientCreditsError,
+          });
+        }
+
+        // Attach authoritative server pricing & asset references to renderPlan (never trust LLM price guesses)
+        let authoritativeRenderPlan: StudioRenderPlan | undefined;
+        if (brainResult.renderPlan) {
+          const planSize = normalizeImageSizeTier(brainResult.renderPlan.imageSize || resolvedImageSize);
+          const planCredits = getRemakeVisualCostCents(planSize);
+          authoritativeRenderPlan = {
+            ...brainResult.renderPlan,
+            platform,
+            targetKind,
+            slotIndex,
+            appName,
+            imageSize: planSize,
+            currentImageUrl: currentImageUrl || undefined,
+            referenceTemplateImageUrl: referenceTemplateImageUrl || undefined,
+            referenceImageUrls: cleanRefUrls.length > 0 ? cleanRefUrls : undefined,
+            estimatedCredits: planCredits,
+            estimatedUsd: formatUsdFromCents(planCredits),
+            balanceCredits,
+            balanceUsd,
+          };
+        }
+
+        return res.json({
+          action: brainResult.action,
+          reply:
+            brainResult.reply ||
+            (locale === 'zh' ? '已为你整理好方案。' : 'Here is the proposed plan.'),
+          newImageUrl: brainResult.newImageUrl || undefined,
+          copyPatch: brainResult.copyPatch || undefined,
+          renderPlan: authoritativeRenderPlan,
+          choices: brainResult.choices,
+          ...(brainResult.credits ? { credits: brainResult.credits } : {}),
+          brainEngine: 'dsh-brain',
+        });
+      }
 
       const sourceImg = await resolveImageAnySource(currentImageUrl);
       if (currentImageUrl && !sourceImg) {
@@ -4372,6 +4707,350 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       error: { code: -32601, message: `Unsupported MCP method: ${String(method)}` },
     });
   }
+
+  // Dedicated Internal MCP Server exclusively for dsh.0x2a.top (separate from public user /api/mcp)
+  app.get('/api/dsh/mcp', (req, res) => {
+    if (!DSH_MCP_SHARED_SECRET || !verifySharedSecret(req.get('x-dsh-mcp-secret'), DSH_MCP_SHARED_SECRET)) {
+      return res.status(403).json({ error: 'Forbidden: invalid X-Dsh-Mcp-Secret.' });
+    }
+    res.json({
+      name: 'launchcraft-dsh-internal-mcp',
+      protocolVersion: '2025-03-26',
+      transport: 'streamable-http',
+      tools: DSH_MCP_TOOL_DEFS.map((t) => t.name),
+    });
+  });
+
+  app.post('/api/dsh/mcp', async (req, res) => {
+    const { id = 1, method, params = {} } = (req.body || {}) as {
+      id?: string | number | null;
+      method?: string;
+      params?: Record<string, unknown>;
+    };
+
+    if (!DSH_MCP_SHARED_SECRET || !verifySharedSecret(req.get('x-dsh-mcp-secret'), DSH_MCP_SHARED_SECRET)) {
+      res.status(403).json({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32001, message: 'Forbidden: invalid X-Dsh-Mcp-Secret.' },
+      });
+      return;
+    }
+
+    if (method === 'initialize') {
+      res.json({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'launchcraft-dsh-internal-mcp', version: '1.0.0' },
+        },
+      });
+      return;
+    }
+
+    if (method === 'notifications/initialized') {
+      res.status(202).end();
+      return;
+    }
+
+    if (method === 'tools/list') {
+      res.json({
+        jsonrpc: '2.0',
+        id,
+        result: { tools: DSH_MCP_TOOL_DEFS },
+      });
+      return;
+    }
+
+    if (method === 'tools/call') {
+      const userToken = req.get('x-user-context') || '';
+      let userCtx: { uid: string; email?: string; name?: string; confirmedRender?: boolean };
+      try {
+        userCtx = await verifyDshUserContext(userToken, secrets.authJwtSecret);
+      } catch {
+        res.status(401).json({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32001, message: 'Invalid or missing X-User-Context token.' },
+        });
+        return;
+      }
+
+      const billingRecord = await d1Store.getBillingRecordForAccount(
+        userCtx.uid,
+        userCtx.email || '',
+        userCtx.name || ''
+      );
+      const toolName = String(params.name || '');
+      const args = (params.arguments as Record<string, unknown>) || {};
+      const origin = getTrustedRequestOrigin(req);
+      const allKnownTemplates = [...CURATED_TEMPLATES, ...LIVE_CATALOG_TEMPLATES];
+
+      const toolCostCents =
+        toolName === 'studio_render_visual' || toolName === 'reframe_store_visual'
+          ? getRemakeVisualCostCents(typeof args.imageSize === 'string' ? args.imageSize : undefined)
+          : toolName === 'decompose_visual_layers'
+            ? CREDIT_COSTS_CENTS.layer_decompose
+            : CREDIT_COSTS_CENTS.free_tool;
+
+      // Hard Confirmation Gate: block paid image rendering unless user explicitly confirmed
+      if (toolCostCents > 0 && !userCtx.confirmedRender) {
+        const confirmPayload = {
+          code: 'CONFIRMATION_REQUIRED',
+          tool: toolName,
+          estimatedCredits: toolCostCents,
+          estimatedUsd: formatUsdFromCents(toolCostCents),
+          balanceCredits: billingRecord.balanceCents,
+          balanceUsd: formatUsdFromCents(billingRecord.balanceCents),
+          message:
+            'User confirmation is required before spending credits. Output a <render_plan> JSON tag with summary, prompt, and imageSize so the user can review the credit cost and click Confirm.',
+        };
+        res.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify(confirmPayload, null, 2) }],
+            structuredContent: confirmPayload,
+          },
+        });
+        return;
+      }
+
+      if (toolCostCents > 0 && billingRecord.balanceCents < toolCostCents) {
+        const msg = `Insufficient LaunchCraft credits (${billingRecord.balanceCents} credits remaining; ${toolName} costs ${toolCostCents} credits). Top up in LaunchCraft Studio to continue.`;
+        const errPayload = {
+          code: 'INSUFFICIENT_CREDITS',
+          message: msg,
+          balanceCents: billingRecord.balanceCents,
+          requiredCents: toolCostCents,
+        };
+        res.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify(errPayload, null, 2) }],
+            structuredContent: errPayload,
+          },
+        });
+        return;
+      }
+
+      try {
+        let payload: Record<string, unknown>;
+
+        if (toolName === 'studio_render_visual') {
+          const validKinds = new Set(['screenshot', 'icon', 'feature_graphic', 'header', 'search_banner']);
+          const rawKind = String(args.targetKind || 'screenshot');
+          const targetKind = (validKinds.has(rawKind) ? rawKind : 'screenshot') as
+            | 'screenshot'
+            | 'icon'
+            | 'feature_graphic'
+            | 'header'
+            | 'search_banner';
+          const rawPlatform = String(args.platform || 'apple');
+          const platform: PlatformId =
+            rawPlatform === 'google_play' || rawPlatform === 'harmonyos' ? rawPlatform : 'apple';
+
+          const rendered = await renderStudioVisualWithNanoBanana3({
+            prompt: String(args.prompt || '').trim(),
+            platform,
+            targetKind,
+            appName: String(args.appName || 'App').trim(),
+            currentImageUrl: typeof args.currentImageUrl === 'string' ? args.currentImageUrl : undefined,
+            referenceTemplateImageUrl:
+              typeof args.referenceTemplateImageUrl === 'string'
+                ? args.referenceTemplateImageUrl
+                : undefined,
+            imageSize: parseRequestedImageSize(
+              typeof args.imageSize === 'string' ? args.imageSize : undefined
+            ),
+          });
+          payload = {
+            imageUrl: rendered.imageUrl,
+            fullImageUrl: `${origin}${rendered.imageUrl}`,
+            aspectRatio: rendered.aspectRatio,
+            imageSize: rendered.imageSize,
+          };
+        } else if (toolName === 'search_store_templates') {
+          const q = String(args.query || '').trim().toLowerCase();
+          const sector = String(args.sector || 'all').trim().toLowerCase();
+          const lim = Math.min(20, Math.max(1, Number(args.limit || 6)));
+          let list = allKnownTemplates;
+          if (sector !== 'all') list = list.filter((t) => t.sector === sector);
+          if (q) {
+            list = list.filter(
+              (t) =>
+                t.name.toLowerCase().includes(q) ||
+                t.sourceAppName.toLowerCase().includes(q) ||
+                t.category.toLowerCase().includes(q)
+            );
+          }
+          payload = {
+            total: allKnownTemplates.length,
+            matched: list.length,
+            results: list.slice(0, lim).map((t) => ({
+              id: t.id,
+              name: t.realListing?.trackName || t.name,
+              sector: t.sector,
+              category: t.category,
+              palette: t.palette,
+            })),
+          };
+        } else if (toolName === 'get_template_teardown') {
+          const tplId = String(args.templateId || '').trim();
+          const found = allKnownTemplates.find((t) => t.id === tplId);
+          if (!found) {
+            res.status(404).json({
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32004, message: `Template not found: ${tplId}` },
+            });
+            return;
+          }
+          payload = {
+            id: found.id,
+            name: found.name,
+            sourceAppName: found.sourceAppName,
+            sector: found.sector,
+            palette: found.palette,
+            copyStrategy: found.copyStrategy,
+            slotBlueprints: found.slotBlueprints,
+          };
+        } else if (toolName === 'get_platform_asset_specs') {
+          const pf = String(args.platform || 'apple') as PlatformId;
+          payload = (PLATFORM_SPEC_GUIDE[pf] || PLATFORM_SPEC_GUIDE.apple) as unknown as Record<string, unknown>;
+        } else if (toolName === 'reframe_store_visual') {
+          const reframeResp = await fetch(`http://127.0.0.1:${PORT}/api/ai/reframe`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-internal-mcp-token': INTERNAL_MCP_SECRET },
+            body: JSON.stringify({
+              userImageUrl: String(args.userImageUrl || ''),
+              targetAspectRatio: args.targetAspectRatio || '9:16',
+              imageSize: args.imageSize,
+              appName: String(args.appName || 'App'),
+              platform: String(args.platform || 'apple'),
+              visualTrack: String(args.visualTrack || 'game_popout'),
+            }),
+          });
+          const reframeJson = (await reframeResp.json()) as { imageUrl?: string; error?: string };
+          if (!reframeResp.ok) {
+            throw new Error(reframeJson.error || `reframe failed with HTTP ${reframeResp.status}`);
+          }
+          payload = reframeJson.imageUrl
+            ? { ...reframeJson, fullImageUrl: `${origin}${reframeJson.imageUrl}` }
+            : reframeJson;
+        } else if (toolName === 'decompose_visual_layers') {
+          const decompResp = await fetch(`http://127.0.0.1:${PORT}/api/ai/decompose-layers`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-internal-mcp-token': INTERNAL_MCP_SECRET },
+            body: JSON.stringify({
+              userImageUrl: String(args.userImageUrl || ''),
+              platform: String(args.platform || 'apple'),
+              aspectRatio: args.aspectRatio || '9:16',
+              imageSize: args.imageSize || '1K',
+              mode: args.mode || 'layers',
+            }),
+          });
+          const decompJson = (await decompResp.json()) as { layers?: DecomposedLayer[]; error?: string };
+          if (!decompResp.ok) {
+            throw new Error(decompJson.error || `decompose-layers failed with HTTP ${decompResp.status}`);
+          }
+          payload = decompJson.layers
+            ? {
+                ...decompJson,
+                layers: decompJson.layers.map((layer) => ({
+                  ...layer,
+                  fullImageUrl: `${origin}${layer.imageUrl}`,
+                })),
+              }
+            : decompJson;
+        } else if (toolName === 'get_account_credits') {
+          payload = {
+            ownerEmail: billingRecord.ownerEmail || billingRecord.ownerId,
+            balanceUsd: formatUsdFromCents(billingRecord.balanceCents),
+            balanceCredits: billingRecord.balanceCents,
+            pricing: {
+              studio_render_1k: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_1k),
+              studio_render_2k: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_2k),
+              studio_render_4k: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_4k),
+              layer_decompose: formatUsdFromCents(CREDIT_COSTS_CENTS.layer_decompose),
+              templates_and_specs: '$0.00',
+            },
+          };
+        } else {
+          res.status(400).json({
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32601, message: `Unknown DSH MCP tool: ${toolName}` },
+          });
+          return;
+        }
+
+        let nextBalanceCents = billingRecord.balanceCents;
+        if (toolCostCents > 0) {
+          const charged = await d1Store.chargeCredits({
+            userId: billingRecord.userId,
+            action: `dsh_${toolName}`,
+            costCents: toolCostCents,
+          });
+          if (!charged.ok) {
+            const errPayload = {
+              code: 'INSUFFICIENT_CREDITS',
+              message: `Insufficient LaunchCraft credits (${charged.balanceCents} remaining).`,
+            };
+            res.json({
+              jsonrpc: '2.0',
+              id,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: JSON.stringify(errPayload, null, 2) }],
+                structuredContent: errPayload,
+              },
+            });
+            return;
+          }
+          nextBalanceCents = charged.balanceCents;
+        }
+
+        const finalPayload = {
+          ...payload,
+          credits: {
+            chargedUsd: formatUsdFromCents(toolCostCents),
+            balanceUsd: formatUsdFromCents(nextBalanceCents),
+          },
+        };
+
+        res.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(finalPayload, null, 2) }],
+            structuredContent: finalPayload,
+          },
+        });
+      } catch (err) {
+        res.status(500).json({
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32000,
+            message: err instanceof Error ? err.message : 'DSH MCP tool execution failed',
+          },
+        });
+      }
+      return;
+    }
+
+    res.status(400).json({
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Unsupported MCP method: ${String(method)}` },
+    });
+  });
 
   // Unified Authenticated User MCP Server (requires lc_live_... Bearer key)
   app.get('/api/mcp', (_req, res) => {

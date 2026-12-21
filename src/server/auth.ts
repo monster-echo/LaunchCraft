@@ -244,7 +244,8 @@ export function createCsrfCookieGuard(env: NodeJS.ProcessEnv = process.env): Req
       req.get('authorization') ||
       req.get('x-launchcraft-key') ||
       req.get('x-api-key') ||
-      req.get('x-internal-mcp-token')
+      req.get('x-internal-mcp-token') ||
+      req.get('x-dsh-mcp-secret')
     ) {
       return next();
     }

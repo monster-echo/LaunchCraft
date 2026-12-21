@@ -33,6 +33,10 @@ services:
       SMTP_SECURE: ${SMTP_SECURE:-true}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
+      DSH_BRAIN_URL: ${DSH_BRAIN_URL:-}
+      DSH_BRAIN_PROJECT_ID: ${DSH_BRAIN_PROJECT_ID:-launchcraft}
+      DSH_BRAIN_APP_SECRET: ${DSH_BRAIN_APP_SECRET:-}
+      DSH_MCP_SHARED_SECRET: ${DSH_MCP_SHARED_SECRET:-}
     networks:
       - global_network
 

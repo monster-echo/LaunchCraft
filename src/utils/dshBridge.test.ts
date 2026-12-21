@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  aggregateDshBrainEvents,
+  extractCopyPatchAndCleanReply,
+  parseSseEventsFromText,
+  signDshUserContext,
+  verifyDshUserContext,
+  verifySharedSecret,
+} from '../server/dshBridge';
+
+test('signDshUserContext and verifyDshUserContext roundtrip with confirmedRender flag', async () => {
+  const secret = 'test-jwt-secret-must-be-at-least-32-chars-long';
+  const token = await signDshUserContext(
+    { uid: 'u_123', email: 'echo@example.com', name: 'Echo', confirmedRender: false },
+    secret
+  );
+  const verified = await verifyDshUserContext(token, secret);
+  assert.equal(verified.uid, 'u_123');
+  assert.equal(verified.email, 'echo@example.com');
+  assert.equal(verified.name, 'Echo');
+  assert.equal(verified.confirmedRender, false);
+
+  const confirmedToken = await signDshUserContext({ uid: 'u_123', confirmedRender: true }, secret);
+  const verifiedConfirmed = await verifyDshUserContext(confirmedToken, secret);
+  assert.equal(verifiedConfirmed.confirmedRender, true);
+
+  await assert.rejects(() => verifyDshUserContext(token, 'wrong-secret-at-least-32-characters-long'));
+});
+
+test('verifySharedSecret enforces exact match', () => {
+  assert.equal(verifySharedSecret('abc123', 'abc123'), true);
+  assert.equal(verifySharedSecret('abc124', 'abc123'), false);
+  assert.equal(verifySharedSecret('', 'abc123'), false);
+});
+
+test('extractCopyPatchAndCleanReply parses copy_patch, render_plan, and choices cleanly', () => {
+  const raw = [
+    '已为你整理好暗黑赛博风方案，预计消耗 12 积分。',
+    '<render_plan>{"summary":"暗黑赛博风重绘","prompt":"Cyberpunk store screenshot","imageSize":"2K","copyPatch":{"headline":"霓虹冷萃"}}</render_plan>',
+    '<choices>[{"label":"换明亮治愈风","description":"高明度暖色","kind":"direction","prompt":"换成明亮治愈风"},{"label":"套用游戏模板","kind":"template","templateId":"tpl_1","palette":["#FF6B35","#1D3557"],"prompt":"按模板1制作"}]</choices>',
+  ].join('\n');
+
+  const res = extractCopyPatchAndCleanReply(raw);
+  assert.equal(res.reply, '已为你整理好暗黑赛博风方案，预计消耗 12 积分。');
+  assert.equal(res.renderPlan?.summary, '暗黑赛博风重绘');
+  assert.equal(res.renderPlan?.prompt, 'Cyberpunk store screenshot');
+  assert.equal(res.renderPlan?.imageSize, '2K');
+  assert.deepEqual(res.renderPlan?.copyPatch, { headline: '霓虹冷萃' });
+  assert.equal(res.choices?.length, 2);
+  assert.equal(res.choices?.[1].templateId, 'tpl_1');
+  assert.deepEqual(res.choices?.[1].palette, ['#FF6B35', '#1D3557']);
+});
+
+test('parseSseEventsFromText and aggregateDshBrainEvents produce confirm_render action', () => {
+  const sse = [
+    ': ping',
+    '',
+    'event: text_delta',
+    'data: {"delta":"方案如下，确认后开始制作。\\n<render_plan>{\\"summary\\":\\"极简风海报\\",\\"prompt\\":\\"Minimal poster\\",\\"imageSize\\":\\"1K\\"}</render_plan>"}',
+    '',
+    'event: done',
+    'data: {"session_id":"lc_1","finish_reason":"completed","final_response":"方案如下，确认后开始制作。\\n<render_plan>{\\"summary\\":\\"极简风海报\\",\\"prompt\\":\\"Minimal poster\\",\\"imageSize\\":\\"1K\\"}</render_plan>"}',
+    '',
+  ].join('\n');
+
+  const events = parseSseEventsFromText(sse);
+  const agg = aggregateDshBrainEvents(events);
+  assert.equal(agg.action, 'confirm_render');
+  assert.equal(agg.renderPlan?.prompt, 'Minimal poster');
+  assert.equal(agg.reply, '方案如下，确认后开始制作。');
+});
