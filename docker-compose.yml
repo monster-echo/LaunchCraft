@@ -1,6 +1,6 @@
 services:
   launchcraft:
-    build: .
+    image: ghcr.io/monster-echo/launchcraft:latest
     container_name: launchcraft-studio
     restart: unless-stopped
     ports:

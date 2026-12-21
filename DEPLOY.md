@@ -2,14 +2,22 @@
 
 Recommended stack: **Japan or Singapore VPS** (`docker compose`) + **Cloudflare** (Global CDN, Auto HTTPS, WAF, DDoS protection). Total added infra cost: **$0/mo** on top of your existing VPS.
 
-## 1. Server Setup (Japan / Singapore VPS)
+## 1. Server Setup (Japan / Singapore VPS — Prebuilt GHCR Image)
+
+GitHub Actions (`.github/workflows/docker-publish.yml`) automatically builds and publishes multi-arch (`linux/amd64`, `linux/arm64`) images to `ghcr.io/monster-echo/launchcraft:latest` on every push to `main` or `v*` tag.
+
+On your VPS, you only need `docker-compose.yaml`, `.env`, and `./data/`:
 
 ```bash
-git clone https://github.com/monster-echo/LaunchCraft.git
-cd LaunchCraft
-cp .env.example .env
-# Edit .env: set GEMINI_API_KEY (Firebase Auth & Firestore use firebase-applet-config.json)
-docker compose up -d --build
+mkdir -p LaunchCraft && cd LaunchCraft
+# Place docker-compose.yaml and .env (with GEMINI_API_KEY, etc.)
+docker compose pull && docker compose up -d
+```
+
+To update to a new release later:
+
+```bash
+docker compose pull && docker compose up -d
 ```
 
 Verify health:

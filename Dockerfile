@@ -25,7 +25,7 @@ COPY --from=builder /app/firebase-applet-config.json ./firebase-applet-config.js
 COPY --from=builder /app/src ./src
 COPY --from=builder /app/tsconfig.json ./tsconfig.json
 
-RUN mkdir -p /app/data/generated_assets /app/data/mcp_packages
+RUN mkdir -p /app/data/generated_assets /app/data/mcp_packages /app/data/image_cache /app/data/element_detection_cache
 
 EXPOSE 3000
 
