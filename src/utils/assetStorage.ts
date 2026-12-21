@@ -84,12 +84,13 @@ function readLocalFallback<T>(key: string): T | null {
   }
 }
 
-function writeLocalFallback<T>(key: string, value: T): void {
-  if (typeof window === 'undefined') return;
+function writeLocalFallback<T>(key: string, value: T): boolean {
+  if (typeof window === 'undefined') return false;
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // Graceful no-op when localStorage quota is exceeded in fallback mode
+    return false;
   }
 }
 
@@ -111,33 +112,35 @@ export async function loadStoredProjects(
   return fallback;
 }
 
-export async function saveStoredProjects(projects: ListingProject[]): Promise<void> {
+export async function saveStoredProjects(projects: ListingProject[]): Promise<boolean> {
   const savedToIdb = await idbSet(PROJECTS_STORAGE_KEY, projects);
-  if (!savedToIdb) {
-    writeLocalFallback(PROJECTS_STORAGE_KEY, projects);
-  }
+  return savedToIdb || writeLocalFallback(PROJECTS_STORAGE_KEY, projects);
+}
+
+function templateKey(owner: string) {
+  return owner === 'guest' ? TEMPLATES_STORAGE_KEY : TEMPLATES_STORAGE_KEY + ':' + owner;
 }
 
 export async function loadStoredTemplates(
-  fallback: StoreTemplate[]
+  fallback: StoreTemplate[], owner = 'guest'
 ): Promise<StoreTemplate[]> {
-  const fromIdb = await idbGet<StoreTemplate[]>(TEMPLATES_STORAGE_KEY);
+  const fromIdb = await idbGet<StoreTemplate[]>(templateKey(owner));
   if (Array.isArray(fromIdb)) {
     return fromIdb;
   }
 
-  const fromLocal = readLocalFallback<StoreTemplate[]>(TEMPLATES_STORAGE_KEY);
+  const fromLocal = readLocalFallback<StoreTemplate[]>(templateKey(owner));
   if (Array.isArray(fromLocal)) {
-    await idbSet(TEMPLATES_STORAGE_KEY, fromLocal);
+    await idbSet(templateKey(owner), fromLocal);
     return fromLocal;
   }
 
   return fallback;
 }
 
-export async function saveStoredTemplates(templates: StoreTemplate[]): Promise<void> {
-  const savedToIdb = await idbSet(TEMPLATES_STORAGE_KEY, templates);
+export async function saveStoredTemplates(templates: StoreTemplate[], owner = 'guest'): Promise<void> {
+  const savedToIdb = await idbSet(templateKey(owner), templates);
   if (!savedToIdb) {
-    writeLocalFallback(TEMPLATES_STORAGE_KEY, templates);
+    writeLocalFallback(templateKey(owner), templates);
   }
 }

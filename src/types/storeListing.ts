@@ -56,6 +56,7 @@ export type OverlayPosition = 'top' | 'bottom' | 'center';
 export type OverlayFontFamily = 'display' | 'serif_accent' | 'mono';
 
 export interface SlotOverlayConfig {
+  frameStyle?: import('../utils/frameStyles').FrameStyle;
   enabled: boolean;
   position: OverlayPosition;
   fontFamily: OverlayFontFamily;
@@ -229,6 +230,10 @@ export interface HarmonyOsListingConfig {
 }
 
 export interface ListingProject {
+  /** Local AI outputs are versioned independently of the manually edited artwork. */
+  promoDraft?: {direction:string;language?:'en'|'zh';stores:PlatformId[]; composing?:boolean;reference?:import("../data/visualStyles").VisualStyle|null};
+  promoRuns?: import('../utils/promo').PromoRun[];
+  sourceVersion?: string;
   id: string;
   ownerId: string;
   name: string;

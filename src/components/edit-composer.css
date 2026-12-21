@@ -1,0 +1,169 @@
+.edit-composer {
+  flex-shrink: 0;
+  color: #192b47;
+  font-weight: 450;
+}
+.edit-composer > section {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+.edit-composer > section button {
+  border-radius: 10px;
+  border: 1px solid #e0e6ee;
+  font-size: 12px;
+  padding: 7px 10px;
+  color: #365173;
+}
+.edit-composer > section button:hover {
+  color: #155dfc;
+  background: #f1f6ff;
+}
+.edit-composer .edit-input-box {
+  display: block;
+  border: 1px solid #cfdaea;
+  border-radius: 17px;
+  padding: 12px;
+  background: white;
+  box-shadow: 0 4px 13px -6px #32497922;
+}
+.edit-composer .edit-input-box:focus-within {
+  border-color: #4d84fa;
+  box-shadow: 0 0 0 3px #1d62ef10;
+}
+.edit-composer textarea {
+  font: inherit;
+  font-size: 14px;
+  display: block;
+  width: 100%;
+  line-height: 1.55;
+  resize: none;
+  outline: none;
+}
+.edit-composer .edit-input-box > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 7px;
+}
+.edit-composer small {
+  color: #64758b;
+  font-size: 11px;
+}
+.edit-composer .edit-input-box > span button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  background: #155dfc;
+  color: white;
+  border-radius: 50%;
+}
+.edit-composer .edit-input-box > span button:disabled {
+  opacity: 0.45;
+}
+.editor-chat {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  font-size: 14px;
+}
+.editor-chat header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #4a5b75;
+  font-size: 12px;
+  font-weight: 550;
+}
+.editor-chat header img {
+  width: 25px;
+  height: 36px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+.editor-chat header button {
+  margin-left: auto;
+  color: #155dfc;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  line-height: 1.65;
+  overscroll-behavior: contain;
+}
+.chat-log p {
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0 0 14px;
+}
+.chat-log .chat-request {
+  background: #edf4ff;
+  border-radius: 14px 14px 4px 14px;
+  color: #15366c;
+  padding: 9px 12px;
+  max-width: 90%;
+  width: fit-content;
+  margin-left: auto;
+}
+.chat-log button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #155dfc;
+  padding: 4px 0;
+}
+.chat-log img {
+  max-height: 118px;
+  max-width: 160px;
+  border-radius: 8px;
+  display: block;
+  margin: 8px 0;
+}
+.chat-log h3 {
+  font-size: 19px;
+  letter-spacing: -0.04em;
+  margin: 22px 0 6px;
+  font-weight: 650;
+}
+.chat-log h3 + p {
+  color: #63758d;
+}
+@media (max-width: 1023px) {
+  .edit-composer textarea {
+    font-size: 16px;
+  }
+  .editor-chat {
+    padding: 10px 16px;
+    gap: 8px;
+    overflow: auto;
+  }
+  .editor-chat .chat-log {
+    min-height: 86px;
+  }
+  .chat-log h3 {
+    margin-top: 0;
+    font-size: 16px;
+  }
+  .edit-composer > section {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .edit-composer > section button {
+    white-space: nowrap;
+  }
+}

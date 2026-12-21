@@ -5,7 +5,8 @@ coverage/
 generated_assets/
 generated_assets/*.jpg
 image_cache/
-data/
+element_detection_cache/
+/data/
 mcp_keys.json
 .DS_Store
 *.log

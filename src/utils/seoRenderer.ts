@@ -1,5 +1,12 @@
 import type { StoreTemplate } from '../types/storeListing';
 
+export const BRAND_LINKS = `<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
+  <link rel="icon" href="/favicon-16x16.png" type="image/png" sizes="16x16" />
+  <link rel="icon" href="/favicon-32x32.png" type="image/png" sizes="32x32" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+  <link rel="manifest" href="/site.webmanifest" />`;
+
 export function escapeHtml(raw: string): string {
   return String(raw || '')
     .replace(/&/g, '&amp;')
@@ -63,7 +70,7 @@ header.nav {
   border-bottom: 1px solid var(--lc-dark-border);
 }
 .nav-inner { height: 60px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.brand { font-weight: 700; letter-spacing: -0.02em; font-size: 15px; display: inline-flex; align-items: center; gap: 8px; }
+.brand { display: flex; flex-shrink: 0; }
 .nav-links { display: flex; align-items: center; gap: 18px; font-size: 13px; color: var(--lc-dark-muted); }
 .nav-links a:hover { color: var(--lc-dark-ink); }
 .btn {
@@ -105,9 +112,16 @@ th { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11p
 .section-light th { color: var(--lc-light-muted); }
 footer { padding: 36px 0; font-size: 12px; color: var(--lc-dark-muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
 @media (max-width: 640px) { .nav-links .hide-sm { display: none; } }
+@media (max-width: 530px) {
+  .nav-inner { height: auto; flex-direction: column; gap: 8px; padding-block: 10px; }
+  .nav-links { gap: 10px; font-size: 12px; white-space: nowrap; }
+  .nav-links .btn { font-size: inherit; }
+  .nav-inner.wrap { padding-inline: 10px; }
+}
 `;
 
 function renderPageShell(input: {
+  baseUrl: string;
   title: string;
   description: string;
   canonicalUrl: string;
@@ -123,12 +137,15 @@ function renderPageShell(input: {
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(input.title)}</title>
+  ${BRAND_LINKS}
   <meta name="description" content="${escapeHtml(input.description)}" />
   <link rel="canonical" href="${escapeHtml(input.canonicalUrl)}" />
   <meta property="og:title" content="${escapeHtml(input.title)}" />
   <meta property="og:description" content="${escapeHtml(input.description)}" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="${escapeHtml(input.canonicalUrl)}" />
+  <meta property="og:image" content="${escapeHtml(input.baseUrl)}/launchcraft.jpg" />
+  <meta property="og:image:alt" content="LaunchCraft" />
   <meta name="twitter:card" content="summary_large_image" />
   ${jsonLdScript}
   <style>${SHARED_CSS}</style>
@@ -136,7 +153,7 @@ function renderPageShell(input: {
 <body>
   <header class="nav">
     <div class="wrap nav-inner">
-      <a href="/" class="brand">LaunchCraft Studio</a>
+      <a href="/" class="brand"><img src="/logo-dark.svg" width="147" height="28" alt="LaunchCraft" /></a>
       <nav class="nav-links">
         <a href="/templates">253+ Teardowns</a>
         <a href="/audit">Free Audit</a>
@@ -188,6 +205,7 @@ export function renderTemplatesIndexHtml(
   return renderPageShell({
     title: `${entries.length}+ Real App Store Screenshot Teardowns & Templates | LaunchCraft`,
     description: `Browse ${entries.length}+ real published App Store and Google Play top-chart screenshot teardowns with 5-slot conversion blueprints, headline formulas, and Nano Banana 3 remake guides.`,
+    baseUrl,
     canonicalUrl: `${baseUrl}/templates`,
     jsonLd: {
       '@context': 'https://schema.org',
@@ -263,6 +281,7 @@ export function renderTemplateTeardownHtml(
   return renderPageShell({
     title: `${appName} App Store Screenshot Teardown & 5-Slot Blueprint | LaunchCraft`,
     description: `Analyze ${appName} (${developer}) App Store screenshots: 5-slot composition breakdown, headline formula, and 1-click Nano Banana 3 + 84-locale remake in LaunchCraft Studio.`,
+    baseUrl,
     canonicalUrl: `${baseUrl}/templates/${slug}`,
     jsonLd: {
       '@context': 'https://schema.org',
@@ -332,6 +351,7 @@ export function renderVsAppScreensHtml(baseUrl: string): string {
     title: 'LaunchCraft vs. AppScreens (2026) — AI App Store Screenshot Studio & MCP',
     description:
       'Compare LaunchCraft Studio vs. AppScreens for iOS & Android indie developers: Nano Banana 3 visual remakes, 253+ real top-chart teardowns, 84-locale export, 46-rule compliance audit, and non-expiring $9 credit packs.',
+    baseUrl,
     canonicalUrl: `${baseUrl}/vs/appscreens`,
     bodyHtml: `
       <section class="section">
@@ -376,6 +396,7 @@ export function renderPublicAuditHtml(baseUrl: string): string {
     title: 'Free 46-Rule App Store & Google Play Pre-Flight Compliance Audit | LaunchCraft',
     description:
       'Catch App Store and Google Play rejections before you submit. Check app-ads.txt root domains, 30-char title/subtitle limits, 100-char keyword hygiene, ATT consistency, and Android 16KB page rules instantly.',
+    baseUrl,
     canonicalUrl: `${baseUrl}/audit`,
     bodyHtml: `
       <section class="section">

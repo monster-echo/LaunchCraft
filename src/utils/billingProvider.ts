@@ -102,6 +102,15 @@ export function getActiveBillingProvider(env: NodeJS.ProcessEnv = process.env): 
   return null;
 }
 
+export function checkoutAvailable(sku: BillingSkuId, env: NodeJS.ProcessEnv = process.env) {
+  const provider = getActiveBillingProvider(env);
+  const key = sku.toUpperCase();
+  if (provider === 'creem') return Boolean(env.CREEM_WEBHOOK_SECRET?.trim() && env['CREEM_PRODUCT_' + key]?.trim());
+  if (provider === 'dodo') return Boolean(env.DODO_PAYMENTS_WEBHOOK_SECRET?.trim() && env['DODO_PRODUCT_' + key]?.trim());
+  return provider === 'lemonsqueezy' && Boolean(env.LEMONSQUEEZY_WEBHOOK_SECRET?.trim() &&
+    env.LEMONSQUEEZY_STORE_ID?.trim() && env['LEMONSQUEEZY_VARIANT_' + key]?.trim());
+}
+
 export function verifyHmacHexSignature(
   rawBody: string | Buffer,
   signatureHeader: string | undefined,

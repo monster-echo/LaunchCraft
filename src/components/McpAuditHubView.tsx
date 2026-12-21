@@ -1,3 +1,4 @@
+import { accountFetch } from '../lib/firebase';
 import React, { useEffect, useState } from 'react';
 import {
   Check,
@@ -27,26 +28,30 @@ import { buildAuditManifestJson, buildListingPackageJson } from '../utils/storeV
 
 interface McpAuditHubViewProps {
   project: ListingProject;
+  initialTab?:'audit'|'mcp';
   validation: ValidationSummary;
   user: User | null;
   locale: Locale;
   strings: StudioStrings['mcp'];
+  onOpenPricing: () => void;
   onGoogleSignIn: () => void;
   onUpdateProject: (updater: (prev: ListingProject) => ListingProject) => void;
 }
 
 export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
-  project,
+  project: fullProject,initialTab='audit',
   validation,
   user,
   locale,
   strings,
   onGoogleSignIn,
+  onOpenPricing,
   onUpdateProject,
 }) => {
-  const [subTab, setSubTab] = useState<'audit' | 'mcp'>('audit');
+  const {promoDraft, promoRuns, sourceVersion, ...project} = fullProject;
+  const [subTab, setSubTab] = useState<'audit' | 'mcp'>(initialTab);
   const [platformFilter, setPlatformFilter] = useState<'all' | PlatformId>('all');
-  const [onlyIssues, setOnlyIssues] = useState(false);
+  const [onlyIssues, setOnlyIssues] = useState(true);
 
   // User MCP API Key & $1.00 Credit Balance state
   const [mcpKey, setMcpKey] = useState('');
@@ -76,49 +81,12 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   const [mcpError, setMcpError] = useState('');
 
   // Phase 3: Non-expiring credit top-up (Creem / Lemon Squeezy), Direct Store Upload & Omni 1.2 Flash App Preview Video
-  const [checkoutLoadingSku, setCheckoutLoadingSku] = useState<string | null>(null);
-  const [billingNote, setBillingNote] = useState('');
   const [storePublishLoading, setStorePublishLoading] = useState<'apple' | 'google_play' | null>(null);
   const [storePublishOutput, setStorePublishOutput] = useState('');
   const [videoGenerating, setVideoGenerating] = useState(false);
   const [videoResolution, setVideoResolution] = useState<'720p' | '1080p'>('720p');
   const [generatedVideoUrl, setGeneratedVideoUrl] = useState('');
   const [videoNote, setVideoNote] = useState('');
-
-  const handleCheckoutPack = async (skuId: 'pack_10' | 'pack_30' | 'pack_100') => {
-    if (!user?.uid) {
-      onGoogleSignIn();
-      return;
-    }
-    setCheckoutLoadingSku(skuId);
-    setBillingNote('');
-    try {
-      const resp = await fetch('/api/billing/checkout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          skuId,
-          ownerId: user.uid,
-          ownerEmail: user.email || '',
-        }),
-      });
-      const data = (await resp.json()) as {
-        ok?: boolean;
-        checkoutUrl?: string;
-        message?: string;
-        error?: string;
-      };
-      if (data.ok && data.checkoutUrl) {
-        window.open(data.checkoutUrl, '_blank', 'noopener,noreferrer');
-        return;
-      }
-      setBillingNote(data.message || data.error || 'Checkout provider is not configured yet.');
-    } catch (err) {
-      setBillingNote(err instanceof Error ? err.message : 'Checkout request failed.');
-    } finally {
-      setCheckoutLoadingSku(null);
-    }
-  };
 
   const handleDryRunPublish = async (store: 'apple' | 'google_play') => {
     setStorePublishLoading(store);
@@ -153,7 +121,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
     setVideoGenerating(true);
     setVideoNote('');
     try {
-      const resp = await fetch('/api/ai/generate-preview-video', {
+      const resp = await accountFetch('/api/ai/generate-preview-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -200,7 +168,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
     (async () => {
       setKeyLoading(true);
       try {
-        const resp = await fetch('/api/mcp/keys/issue', {
+        const resp = await accountFetch('/api/mcp/keys/issue', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -210,7 +178,8 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
           }),
         });
         const data = await resp.json();
-        if (!cancelled && resp.ok && data.key) {
+        if (!resp.ok || !data.key) throw new Error();
+        if (!cancelled) {
           setMcpKey(data.key);
           setMaskedMcpKey(data.maskedKey || '');
           setKeyCallCount(Number(data.callCount || 0));
@@ -222,7 +191,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
           }
         }
       } catch {
-        // ignore transient error
+        if (!cancelled) setMcpError(locale === 'zh' ? '无法加载密钥，请重新登录。' : 'Could not load your key. Please sign in again.');
       } finally {
         if (!cancelled) setKeyLoading(false);
       }
@@ -239,14 +208,15 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
     setPublishedAt('');
     setRpcOutput('');
     setMcpError('');
-  }, [project.id, project.mcpPackageId]);
+  }, [project.id]);
 
   const handleRotateKey = async () => {
     if (!user?.uid) return;
+    if (!window.confirm(locale === 'zh' ? '轮换密钥后，旧密钥将立即失效。确定继续吗？' : 'Rotate this key? The previous key will stop working immediately.')) return;
     setKeyLoading(true);
     setMcpError('');
     try {
-      const resp = await fetch('/api/mcp/keys/rotate', {
+      const resp = await accountFetch('/api/mcp/keys/rotate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -285,7 +255,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
     if (platformFilter !== 'all' && item.platform !== platformFilter) return false;
     if (onlyIssues && item.severity === 'PASS') return false;
     return true;
-  });
+  }).sort((a,b)=>['FAIL','WARN','PASS'].indexOf(a.severity)-['FAIL','WARN','PASS'].indexOf(b.severity));
 
   const handleProbeAdsTxt = async () => {
     setProbing(true);
@@ -318,10 +288,12 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   };
 
   const handlePublishMcp = async () => {
+    if (!user) return onGoogleSignIn();
+    if (!window.confirm(locale === 'zh' ? '将当前项目及原图上传到 MCP 服务？持有你的密钥的客户端将可以读取这些资料。' : 'Upload this project and its source images to MCP? Clients with your key can read this package.')) return;
     setPublishing(true);
     setMcpError('');
     try {
-      const resp = await fetch('/api/mcp/publish', {
+      const resp = await accountFetch('/api/mcp/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project }),
@@ -363,6 +335,10 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
   };
 
   const handleCallTool = async (toolName: string) => {
+    if (!mcpKey) {
+      setMcpError(locale === 'zh' ? '请先登录并加载密钥。' : 'Sign in and load your key first.');
+      return;
+    }
     setTestingTool(toolName);
     setMcpError('');
     try {
@@ -383,7 +359,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                 ? { templateId: 'tpl_screw_jam_benchmark' }
                 : { packageId: project.mcpPackageId };
 
-      let resp = await fetch(targetUrl, {
+      const resp = await fetch(targetUrl, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -396,19 +372,6 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
           },
         }),
       });
-      if (resp.status === 404 && !useAuthedEndpoint) {
-        await handlePublishMcp();
-        resp = await fetch(targetUrl, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: Date.now(),
-            method: 'tools/call',
-            params: { name: toolName, arguments: toolArgs },
-          }),
-        });
-      }
       const json = await resp.json();
       if (resp.ok && useAuthedEndpoint) {
         setKeyCallCount((c) => c + 1);
@@ -456,9 +419,9 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--lc-light-text)] font-display">
-            {strings.title}
+            {subTab==='audit'?(locale==='zh'?'上架检查':'Launch checks'):(locale==='zh'?'开发工具':'Developer tools')}
           </h1>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] text-xs font-mono font-semibold text-[var(--lc-light-text)] tabular-nums">
+          {subTab==='audit'&&<span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] text-xs font-mono font-semibold text-[var(--lc-light-text)] tabular-nums">
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 validation.readyToSubmit
@@ -468,12 +431,12 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
               aria-hidden="true"
             />
             {validation.readyToSubmit
-              ? `GO · ${validation.passCount} PASS`
-              : `NO-GO · ${validation.failCount} FAIL`}
-          </span>
+              ? (locale === 'zh' ? '未发现阻塞项' : 'No blocking issues')
+              : (locale === 'zh' ? `${validation.failCount} 项待处理` : `${validation.failCount} issues`)}
+          </span>}
         </div>
 
-        <div className="inline-flex rounded-xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] p-1">
+        <div className="inline-flex flex-wrap rounded-xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] p-1">
           <button
             type="button"
             onClick={() => setSubTab('audit')}
@@ -484,7 +447,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            {strings.auditTitle}
+            {locale==='zh'?'检查清单':'Checklist'}
           </button>
           <button
             type="button"
@@ -496,7 +459,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
             }`}
           >
             <Rocket className="w-3.5 h-3.5" />
-            Web MCP
+            {locale==='zh'?'API 密钥与额度':'API & credits'}
           </button>
         </div>
       </div>
@@ -504,6 +467,77 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
       {/* SUB-VIEW 1: PRE-FLIGHT COMPLIANCE & APP-ADS.TXT */}
       {subTab === 'audit' && (
         <div className="space-y-5">
+          <p className="text-sm text-slate-500">{locale==='zh'?'检查项目中的商店资料和编辑器素材。单独下载的 AI 宣传图需要另行确认文字和界面。':'Checks cover listing details and editor assets. Review exported AI artwork separately.'}</p>
+          {/* Filter Row */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex flex-wrap rounded-xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] p-1">
+              {(
+                [
+                  { id: 'all', label: locale === 'zh' ? '全部平台' : 'All' },
+                  { id: 'apple', label: 'Apple' },
+                  { id: 'google_play', label: 'Google Play' },
+                  { id: 'harmonyos', label: locale === 'zh' ? '鸿蒙' : 'HarmonyOS' },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPlatformFilter(p.id)}
+                  className={`h-7 px-3 rounded-lg text-xs font-medium transition-colors ${
+                    platformFilter === p.id
+                      ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                      : 'text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--lc-light-text-muted)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyIssues}
+                onChange={(e) => setOnlyIssues(e.target.checked)}
+                className="rounded border-[var(--lc-light-border-strong)] accent-[var(--lc-accent)]"
+              />
+              {strings.onlyIssues}
+            </label>
+          </div>
+
+          {/* Clean Monochrome Redline Checklist with 6px Semantic Status Dots */}
+          <div className="bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] divide-y divide-[var(--lc-light-border)]">
+            {!filteredItems.length&&<p className="p-5 text-sm text-slate-600">{locale==='zh'?'当前筛选下没有待处理项。':'No issues match this filter.'}</p>}
+            {filteredItems.map((item) => (
+              <div
+                key={item.id}
+                className="px-4 py-3 flex items-start gap-3 text-xs"
+              >
+                <span
+                  aria-label={item.severity}
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${
+                    item.severity === 'PASS'
+                      ? 'bg-[var(--lc-status-ok)]'
+                      : item.severity === 'WARN'
+                        ? 'bg-[var(--lc-status-warn)]'
+                        : 'bg-[var(--lc-status-err)]'
+                  }`}
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[var(--lc-light-text)]">
+                      {item.rule}
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--lc-light-text-muted)]">
+                      {{FAIL:locale==='zh'?'待处理':'Fix',WARN:locale==='zh'?'请确认':'Review',PASS:locale==='zh'?'通过':'Passed'}[item.severity]} · {{apple:'App Store',google_play:'Google Play',harmonyos:'AppGallery'}[item.platform]}
+                    </span>
+                  </div>
+                  <p className="text-[var(--lc-light-text-muted)] mt-0.5">{item.detail}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+          <details><summary className="cursor-pointer text-sm font-medium text-slate-600">{locale==='zh'?'广告配置检查 · app-ads.txt':'Check app-ads.txt'}</summary>
           {/* Compact app-ads.txt Root Domain Probe Bar */}
           <div className="bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] p-4 flex flex-wrap items-center gap-3">
             <Globe className="w-4 h-4 text-[var(--lc-light-text-muted)] shrink-0" aria-hidden="true" />
@@ -542,74 +576,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
             )}
           </div>
 
-          {/* Filter Row */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex rounded-xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] p-1">
-              {(
-                [
-                  { id: 'all', label: locale === 'zh' ? '全部平台' : 'All' },
-                  { id: 'apple', label: 'Apple' },
-                  { id: 'google_play', label: 'Google Play' },
-                  { id: 'harmonyos', label: locale === 'zh' ? '鸿蒙' : 'HarmonyOS' },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setPlatformFilter(p.id)}
-                  className={`h-7 px-3 rounded-lg text-xs font-medium transition-colors ${
-                    platformFilter === p.id
-                      ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
-                      : 'text-[var(--lc-light-text-muted)] hover:text-[var(--lc-light-text)]'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--lc-light-text-muted)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={onlyIssues}
-                onChange={(e) => setOnlyIssues(e.target.checked)}
-                className="rounded border-[var(--lc-light-border-strong)] accent-[var(--lc-accent)]"
-              />
-              {strings.onlyIssues}
-            </label>
-          </div>
-
-          {/* Clean Monochrome Redline Checklist with 6px Semantic Status Dots */}
-          <div className="bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] divide-y divide-[var(--lc-light-border)]">
-            {filteredItems.map((item) => (
-              <div
-                key={item.id}
-                className="px-4 py-3 flex items-start gap-3 text-xs"
-              >
-                <span
-                  aria-label={item.severity}
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${
-                    item.severity === 'PASS'
-                      ? 'bg-[var(--lc-status-ok)]'
-                      : item.severity === 'WARN'
-                        ? 'bg-[var(--lc-status-warn)]'
-                        : 'bg-[var(--lc-status-err)]'
-                  }`}
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-[var(--lc-light-text)]">
-                      {item.rule}
-                    </span>
-                    <span className="font-mono text-[11px] text-[var(--lc-light-text-muted)]">
-                      {item.severity} · {item.platform} · {item.category}
-                    </span>
-                  </div>
-                  <p className="text-[var(--lc-light-text-muted)] mt-0.5">{item.detail}</p>
-                </div>
-              </div>
-            ))}
-          </div>
+          </details>
         </div>
       )}
 
@@ -753,7 +720,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                     ) : (
                       <Rocket className="w-3.5 h-3.5" />
                     )}
-                    {strings.publishCta}
+                    {user ? strings.publishCta : locale === 'zh' ? '登录后发布' : 'Sign in to publish'}
                   </button>
                   <button
                     type="button"
@@ -807,10 +774,11 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
 
               <div className="relative">
                 <pre className="p-4 rounded-xl bg-[var(--lc-dark-bg)] border border-[var(--lc-dark-border)] text-[var(--lc-dark-text)] text-xs font-mono overflow-x-auto leading-relaxed">
-                  {ideConfigJson}
+                  {revealKey || !mcpKey ? ideConfigJson : ideConfigJson.replace(mcpKey, maskedMcpKey)}
                 </pre>
                 <button
                   type="button"
+                  disabled={!mcpKey}
                   onClick={() => void handleCopyConfig()}
                   className="absolute top-3 right-3 h-7 px-2.5 rounded-md bg-[var(--lc-dark-surface)] hover:bg-[var(--lc-dark-surface-hover)] border border-[var(--lc-dark-border)] text-[var(--lc-dark-text)] text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
                 >
@@ -859,55 +827,10 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
             </div>
           </div>
 
-          {/* Phase 3: Non-Expiring Credit Packs (Creem / Lemon Squeezy) */}
-          <div className="rounded-2xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Wallet className="w-4 h-4 text-[var(--lc-light-text)]" />
-                <h4 className="text-sm font-bold text-[var(--lc-light-text)]">
-                  {locale === 'zh'
-                    ? '永不过期算力点数包（Creem 安全结算）'
-                    : 'Non-Expiring Credit Packs (Powered by Creem)'}
-                </h4>
-              </div>
-              <span className="text-[11px] font-mono text-[var(--lc-light-text-muted)]">
-                {locale === 'zh' ? '无需订阅 · 永久有效' : 'No subscription · Never expires'}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {(
-                [
-                  { id: 'pack_10', title: 'Indie Pack', pay: '$9', credit: '$10.00 credit', sub: '~125 Banana 3 renders' },
-                  { id: 'pack_30', title: 'Launch Pack', pay: '$25', credit: '$30.00 credit', sub: '~375 renders + videos' },
-                  { id: 'pack_100', title: 'Studio Pack', pay: '$79', credit: '$100.00 credit', sub: 'Multi-app studio scale' },
-                ] as const
-              ).map((pack) => (
-                <button
-                  key={pack.id}
-                  type="button"
-                  disabled={checkoutLoadingSku !== null}
-                  onClick={() => void handleCheckoutPack(pack.id)}
-                  className="text-left p-3.5 rounded-xl border border-[var(--lc-light-border)] bg-[var(--lc-light-bg)] hover:border-[var(--lc-accent)] transition-colors space-y-1"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[var(--lc-light-text)]">{pack.title}</span>
-                    <span className="text-sm font-mono font-bold text-[var(--lc-light-text)]">
-                      {checkoutLoadingSku === pack.id ? '...' : pack.pay}
-                    </span>
-                  </div>
-                  <div className="text-xs font-mono text-[var(--lc-light-text)]">{pack.credit}</div>
-                  <div className="text-[11px] text-[var(--lc-light-text-muted)]">{pack.sub}</div>
-                </button>
-              ))}
-            </div>
-
-            {billingNote && (
-              <p className="text-xs font-mono p-3 rounded-xl bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] text-[var(--lc-light-text-muted)]">
-                {billingNote}
-              </p>
-            )}
-          </div>
+          <button type="button" onClick={onOpenPricing}
+            className="inline-flex items-center gap-2 rounded-xl border border-white/15 py-3 px-4 text-sm hover:bg-white/5">
+            <Wallet size={16}/>{locale === 'zh' ? '查看额度包与订阅价格' : 'View credit packs and subscriptions'}
+          </button>
 
           {/* Phase 3: Direct Store Upload (MCP #12) + Omni 1.2 Flash App Preview Video (MCP #13) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

@@ -1,3 +1,4 @@
+import { frameStyles, frameStyleKeys } from './frameStyles';
 import type {
   DerivedSizePreset,
   DeviceBezelKind,
@@ -71,8 +72,7 @@ export function getDefaultSlotOverlay(
   // Google Play and HarmonyOS must NEVER default to an iPhone Dynamic Island bezel.
   // Keeping enabled=false & deviceBezel='none' preserves clean raw/remade exports until
   // the creator explicitly enables deterministic typography or device framing.
-  const deviceBezel: DeviceBezelKind =
-    platform === 'apple' ? 'none' : 'none';
+  const deviceBezel: DeviceBezelKind = platform === 'apple' ? 'none' : 'none';
   return {
     enabled: false,
     position: 'top',
@@ -114,6 +114,7 @@ export function resolveOverlayForSlot(
     textColor: raw.textColor || defaults.textColor,
     scrimOpacity: scrim,
     deviceBezel: raw.deviceBezel || defaults.deviceBezel,
+    ...(raw.frameStyle && frameStyleKeys.includes(raw.frameStyle) ? { frameStyle: raw.frameStyle } : {}),
   };
 }
 
@@ -126,13 +127,14 @@ export function computeOverlayGeometry(
   height: number,
   overlay: SlotOverlayConfig,
   dir: 'ltr' | 'rtl' = 'ltr',
-  fontScaleMultiplier = 1
+  fontScaleMultiplier = 1,
+  sourceAspect?: number,
+  reservedHeight?: number
 ): OverlayGeometry {
   const canvasWidth = safePositiveDim(width);
   const canvasHeight = safePositiveDim(height);
   const rawScale =
-    typeof overlay.headlineSizeScale === 'number' &&
-    Number.isFinite(overlay.headlineSizeScale)
+    typeof overlay.headlineSizeScale === 'number' && Number.isFinite(overlay.headlineSizeScale)
       ? overlay.headlineSizeScale
       : 1;
   const rawMult =
@@ -149,22 +151,13 @@ export function computeOverlayGeometry(
   const lineHeightHeadline = Math.round(headlinePx * 1.18);
   const lineHeightSubline = Math.round(sublinePx * 1.32);
 
-  const paddingX = Math.min(
-    Math.floor(canvasWidth / 4),
-    Math.round(canvasWidth * 0.075)
-  );
+  const paddingX = Math.min(Math.floor(canvasWidth / 4), Math.round(canvasWidth * 0.075));
   const textWidth = Math.max(1, canvasWidth - paddingX * 2);
-  const rawBlockHeight = Math.max(
-    1,
-    Math.round(lineHeightHeadline * 2.3 + lineHeightSubline * 2.2)
-  );
+  const rawBlockHeight = Math.max(1, Math.round(lineHeightHeadline * 2.3 + lineHeightSubline * 2.2));
   const blockHeight = Math.min(canvasHeight, rawBlockHeight);
 
   let textY = Math.min(canvasHeight - 1, Math.round(canvasHeight * 0.055));
-  const defaultScrimH = Math.min(
-    canvasHeight,
-    Math.max(1, Math.round(canvasHeight * 0.34))
-  );
+  const defaultScrimH = Math.min(canvasHeight, Math.max(1, Math.round(canvasHeight * 0.34)));
   let scrimRect: OverlayGeometry['scrimRect'] = {
     x: 0,
     y: 0,
@@ -175,14 +168,8 @@ export function computeOverlayGeometry(
 
   if (overlay.position === 'bottom') {
     const bottomMargin = Math.round(canvasHeight * 0.055);
-    textY = Math.max(
-      0,
-      Math.min(canvasHeight - 1, canvasHeight - blockHeight - bottomMargin)
-    );
-    const scrimH = Math.min(
-      canvasHeight,
-      Math.max(1, Math.round(canvasHeight * 0.36))
-    );
+    textY = Math.max(0, Math.min(canvasHeight - 1, canvasHeight - blockHeight - bottomMargin));
+    const scrimH = Math.min(canvasHeight, Math.max(1, Math.round(canvasHeight * 0.36)));
     scrimRect = {
       x: 0,
       y: Math.max(0, canvasHeight - scrimH),
@@ -192,10 +179,7 @@ export function computeOverlayGeometry(
     };
   } else if (overlay.position === 'center') {
     textY = Math.max(0, Math.round((canvasHeight - blockHeight) / 2));
-    const scrimH = Math.min(
-      canvasHeight,
-      Math.max(1, Math.round(blockHeight + canvasHeight * 0.14))
-    );
+    const scrimH = Math.min(canvasHeight, Math.max(1, Math.round(blockHeight + canvasHeight * 0.14)));
     scrimRect = {
       x: 0,
       y: Math.max(0, Math.round((canvasHeight - scrimH) / 2)),
@@ -225,33 +209,32 @@ export function computeOverlayGeometry(
   if (overlay.deviceBezel !== 'none') {
     const marginX = Math.min(
       Math.floor(canvasWidth / 4),
-      overlay.deviceBezel === 'ipad_13'
-        ? Math.round(canvasWidth * 0.06)
-        : Math.round(canvasWidth * 0.08)
+      overlay.deviceBezel === 'ipad_13' ? Math.round(canvasWidth * 0.06) : Math.round(canvasWidth * 0.08)
     );
     const topReserve = Math.min(
-      Math.floor(canvasHeight / 3),
+      Math.floor(canvasHeight * 0.45),
       overlay.enabled && overlay.position === 'top'
-        ? Math.round(canvasHeight * 0.19)
+        ? (reservedHeight ?? Math.round(canvasHeight * 0.19))
         : Math.round(canvasHeight * 0.06)
     );
     const bottomReserve = Math.min(
-      Math.floor(canvasHeight / 3),
+      Math.floor(canvasHeight * 0.45),
       overlay.enabled && overlay.position === 'bottom'
-        ? Math.round(canvasHeight * 0.19)
+        ? (reservedHeight ?? Math.round(canvasHeight * 0.19))
         : Math.round(canvasHeight * 0.06)
     );
 
-    const outerW = Math.max(1, canvasWidth - marginX * 2);
-    const outerH = Math.max(1, canvasHeight - topReserve - bottomReserve);
-    const outerRect: PixelRect = {
-      x: marginX,
-      y: topReserve,
-      w: outerW,
-      h: outerH,
-    };
+    const maxW = Math.max(1, canvasWidth - marginX * 2);
+    const maxH = Math.max(1, canvasHeight - topReserve - bottomReserve);
+    // Fit the device to the source, avoiding cropped status bars or side strips.
+    const aspect =
+      sourceAspect && Number.isFinite(sourceAspect) && sourceAspect > 0 ? sourceAspect : null;
+    let outerW = aspect ? Math.max(1, Math.min(maxW, Math.round(maxH * aspect))) : maxW;
+    let outerH = maxH;
 
-    const maxThickness = Math.floor(Math.min(outerW, outerH) / 3);
+    const maxThickness = Math.floor(
+      Math.min(outerW, aspect ? Math.min(maxH, outerW / aspect) : maxH) / 3
+    );
     const rawThickness =
       overlay.deviceBezel === 'ipad_13'
         ? Math.max(outerW >= 60 ? 8 : 0, Math.round(outerW * 0.034))
@@ -260,6 +243,17 @@ export function computeOverlayGeometry(
           : Math.max(outerW >= 60 ? 6 : 0, Math.round(outerW * 0.028));
     const bezelThickness = Math.max(0, Math.min(maxThickness, rawThickness));
 
+    if (aspect) {
+      const trim = 2 * bezelThickness;
+      outerW = Math.min(maxW, Math.max(1, Math.round((maxH - trim) * aspect)) + trim);
+      outerH = Math.min(maxH, Math.max(1, Math.round((outerW - trim) / aspect)) + trim);
+    }
+    const outerRect: PixelRect = {
+      x: marginX + Math.round((maxW - outerW) / 2),
+      y: topReserve + Math.round((maxH - outerH) / 2),
+      w: outerW,
+      h: outerH,
+    };
     const outerRadius =
       overlay.deviceBezel === 'ipad_13'
         ? Math.round(outerW * 0.055)
@@ -283,10 +277,7 @@ export function computeOverlayGeometry(
               screenRect.h,
               Math.max(1, Math.round(Math.max(screenRect.h >= 60 ? 10 : 1, screenRect.h * 0.022)))
             );
-            const diX = Math.max(
-              screenRect.x,
-              Math.round(screenRect.x + screenRect.w / 2 - diW / 2)
-            );
+            const diX = Math.max(screenRect.x, Math.round(screenRect.x + screenRect.w / 2 - diW / 2));
             const diY = Math.min(
               screenRect.y + screenRect.h - diH,
               Math.round(screenRect.y + Math.max(screenRect.h >= 60 ? 8 : 0, bezelThickness * 0.75))
@@ -377,12 +368,7 @@ export function computeMaskRectPixels(
 }
 
 function boxesOverlap(a: NormalizedRegionBox, b: NormalizedRegionBox): boolean {
-  return (
-    a.x <= b.x + b.w &&
-    a.x + a.w >= b.x &&
-    a.y <= b.y + b.h &&
-    a.y + a.h >= b.y
-  );
+  return a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.h && a.y + a.h >= b.y;
 }
 
 /**
@@ -391,9 +377,7 @@ function boxesOverlap(a: NormalizedRegionBox, b: NormalizedRegionBox): boolean {
  * pixels between them stay preserved (#000000).
  */
 export function mergeMaskBoxes(boxes: NormalizedRegionBox[]): NormalizedRegionBox[] {
-  const normalized = boxes
-    .map(clampBox)
-    .filter((b) => b.w > 0 && b.h > 0);
+  const normalized = boxes.map(clampBox).filter((b) => b.w > 0 && b.h > 0);
   const merged: NormalizedRegionBox[] = [];
 
   for (const box of normalized) {
@@ -426,9 +410,7 @@ export function mergeMaskBoxes(boxes: NormalizedRegionBox[]): NormalizedRegionBo
   return merged;
 }
 
-export function computeBoundingMaskBox(
-  boxes: NormalizedRegionBox[]
-): NormalizedRegionBox | null {
+export function computeBoundingMaskBox(boxes: NormalizedRegionBox[]): NormalizedRegionBox | null {
   const valid = boxes.map(clampBox).filter((b) => b.w > 0 && b.h > 0);
   if (valid.length === 0) return null;
   const minX = Math.min(...valid.map((b) => b.x));
@@ -459,9 +441,7 @@ export function renderMaskRgbaBuffer(
     buf[i * 4 + 3] = 255;
   }
 
-  const rects = mergeMaskBoxes(boxes).map((box) =>
-    computeMaskRectPixels(safeW, safeH, box)
-  );
+  const rects = mergeMaskBoxes(boxes).map((box) => computeMaskRectPixels(safeW, safeH, box));
   for (const rect of rects) {
     if (rect.w <= 0 || rect.h <= 0) continue;
     for (let py = rect.y; py < rect.y + rect.h; py++) {
@@ -654,26 +634,14 @@ function drawCoverImage(
     const scale = rect.h / Math.max(1, imgH);
     const drawW = imgW * scale;
     const drawH = rect.h;
-    ctx.drawImage(
-      img,
-      rect.x + (rect.w - drawW) / 2,
-      rect.y,
-      drawW,
-      drawH
-    );
+    ctx.drawImage(img, rect.x + (rect.w - drawW) / 2, rect.y, drawW, drawH);
     return;
   }
 
   const scale = Math.max(rect.w / Math.max(1, imgW), rect.h / Math.max(1, imgH));
   const drawW = imgW * scale;
   const drawH = imgH * scale;
-  ctx.drawImage(
-    img,
-    rect.x + (rect.w - drawW) / 2,
-    rect.y + (rect.h - drawH) / 2,
-    drawW,
-    drawH
-  );
+  ctx.drawImage(img, rect.x + (rect.w - drawW) / 2, rect.y + (rect.h - drawH) / 2, drawW, drawH);
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -705,11 +673,14 @@ function isLightHex(hex: string): boolean {
   return luminance > 0.65;
 }
 
-export async function renderCompositeSlotPngBlob(
-  options: RenderCompositeSlotOptions
-): Promise<Blob> {
+// Draw at export coordinates even for small previews, so wrapping and rounding match the PNG.
+export function drawCompositeSlot(
+  surface: HTMLCanvasElement,
+  img: HTMLImageElement,
+  options: RenderCompositeSlotOptions,
+  maxPreviewWidth = Infinity
+): void {
   const {
-    imageUrl,
     width,
     height,
     headline = '',
@@ -720,30 +691,53 @@ export async function renderCompositeSlotPngBlob(
     fontScaleMultiplier = 1,
   } = options;
 
-  if (typeof document === 'undefined') {
-    throw new Error('Canvas unavailable outside browser environment');
-  }
-
-  const img = await loadCanvasImage(imageUrl);
-  const canvas = document.createElement('canvas');
-  canvas.width = safePositiveDim(width);
-  canvas.height = safePositiveDim(height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Canvas unavailable');
-  }
+  const canvas = { width: safePositiveDim(width), height: safePositiveDim(height) };
+  const scale = Math.min(1, maxPreviewWidth / canvas.width);
+  surface.width = Math.round(canvas.width * scale);
+  surface.height = Math.round(canvas.height * scale);
+  const ctx = surface.getContext('2d');
+  if (!ctx) throw new Error('Canvas unavailable');
+  ctx.scale(surface.width / canvas.width, surface.height / canvas.height);
 
   // Always start with an opaque 24-bit background fill (zero alpha output)
-  ctx.fillStyle = bgFill;
+  if (overlay.deviceBezel !== 'none' && overlay.frameStyle) {
+    const colors = frameStyles[overlay.frameStyle];
+    const fill = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+    fill.addColorStop(0, colors.from);
+    fill.addColorStop(1, colors.to);
+    ctx.fillStyle = fill;
+  } else {
+    ctx.fillStyle = bgFill;
+  }
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const geom = computeOverlayGeometry(
-    canvas.width,
-    canvas.height,
-    overlay,
-    dir,
-    fontScaleMultiplier
-  );
+  const trimmedHeadline = headline.trim();
+  const trimmedSubline = subline.trim();
+  const fontStack = resolveFontStack(overlay.fontFamily);
+  const layout = computeOverlayGeometry(canvas.width, canvas.height, overlay, dir, fontScaleMultiplier);
+  ctx.font = `${overlay.fontWeight} ${layout.headlinePx}px ${fontStack}`;
+  const headlineLines = wrapTextLines(ctx, trimmedHeadline, layout.textBlockRect.w, 2);
+  ctx.font = `500 ${layout.sublinePx}px ${fontStack}`;
+  const subLines = wrapTextLines(ctx, trimmedSubline, layout.textBlockRect.w, 2);
+  const textHeight =
+    headlineLines.length * layout.lineHeightHeadline +
+    subLines.length * layout.lineHeightSubline +
+    (subLines.length ? Math.round(layout.sublinePx * 0.35) : 0);
+  const reserve = textHeight
+    ? Math.round(canvas.height * 0.1) + textHeight
+    : Math.round(canvas.height * 0.06);
+  const geom =
+    overlay.deviceBezel === 'none'
+      ? layout
+      : computeOverlayGeometry(
+          canvas.width,
+          canvas.height,
+          overlay,
+          dir,
+          fontScaleMultiplier,
+          img.naturalWidth / img.naturalHeight,
+          reserve
+        );
 
   if (overlay.deviceBezel !== 'none') {
     const { outerRect, screenRect, outerRadius, screenRadius } = geom.bezel;
@@ -760,14 +754,7 @@ export async function renderCompositeSlotPngBlob(
 
     // Screen clip + screenshot image
     ctx.save();
-    traceRoundedRect(
-      ctx,
-      screenRect.x,
-      screenRect.y,
-      screenRect.w,
-      screenRect.h,
-      screenRadius
-    );
+    traceRoundedRect(ctx, screenRect.x, screenRect.y, screenRect.w, screenRect.h, screenRadius);
     ctx.clip();
     drawCoverImage(ctx, img, screenRect, true);
 
@@ -788,8 +775,6 @@ export async function renderCompositeSlotPngBlob(
     drawCoverImage(ctx, img, { x: 0, y: 0, w: canvas.width, h: canvas.height }, true);
   }
 
-  const trimmedHeadline = headline.trim();
-  const trimmedSubline = subline.trim();
   if (overlay.enabled && (trimmedHeadline || trimmedSubline)) {
     const scrimBaseHex = isLightHex(overlay.textColor) ? '#0E0E10' : '#FFFFFF';
     const scrimAlpha = Math.min(0.95, Math.max(0, overlay.scrimOpacity));
@@ -820,7 +805,6 @@ export async function renderCompositeSlotPngBlob(
       }
     }
 
-    const fontStack = resolveFontStack(overlay.fontFamily);
     ctx.save();
     if ('direction' in ctx) {
       (ctx as CanvasRenderingContext2D & { direction: string }).direction = dir;
@@ -836,27 +820,15 @@ export async function renderCompositeSlotPngBlob(
           ? geom.textBlockRect.x + geom.textBlockRect.w
           : geom.textBlockRect.x;
 
-    let cursorY = geom.textBlockRect.y;
+    let cursorY =
+      overlay.position === 'bottom'
+        ? Math.max(0, canvas.height - Math.round(canvas.height * 0.055) - textHeight)
+        : overlay.position === 'center'
+          ? Math.max(0, Math.round((canvas.height - textHeight) / 2))
+          : geom.textBlockRect.y;
 
     if (trimmedHeadline) {
       ctx.font = `${overlay.fontWeight} ${geom.headlinePx}px ${fontStack}`;
-      const headlineLines = wrapTextLines(
-        ctx,
-        trimmedHeadline,
-        geom.textBlockRect.w,
-        2
-      );
-      if (overlay.position === 'bottom') {
-        // Anchor bottom typography comfortably from bottom edge upward
-        const subLinesCount = trimmedSubline ? 2 : 0;
-        const totalTextHeight =
-          headlineLines.length * geom.lineHeightHeadline +
-          (subLinesCount > 0 ? geom.lineHeightSubline * 1.6 + 8 : 0);
-        cursorY = Math.max(
-          16,
-          canvas.height - Math.round(canvas.height * 0.055) - totalTextHeight
-        );
-      }
       for (const line of headlineLines) {
         ctx.fillText(line, anchorX, cursorY, geom.textBlockRect.w);
         cursorY += geom.lineHeightHeadline;
@@ -867,7 +839,7 @@ export async function renderCompositeSlotPngBlob(
       cursorY += Math.round(geom.sublinePx * 0.35);
       ctx.font = `500 ${geom.sublinePx}px ${fontStack}`;
       ctx.globalAlpha = 0.88;
-      const subLines = wrapTextLines(ctx, trimmedSubline, geom.textBlockRect.w, 2);
+
       for (const line of subLines) {
         ctx.fillText(line, anchorX, cursorY, geom.textBlockRect.w);
         cursorY += geom.lineHeightSubline;
@@ -875,7 +847,13 @@ export async function renderCompositeSlotPngBlob(
     }
     ctx.restore();
   }
+}
 
+export async function renderCompositeSlotPngBlob(options: RenderCompositeSlotOptions): Promise<Blob> {
+  if (typeof document === 'undefined') throw new Error('Canvas unavailable outside browser environment');
+  const img = await loadCanvasImage(options.imageUrl);
+  const canvas = document.createElement('canvas');
+  drawCompositeSlot(canvas, img, options);
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (!blob) {
@@ -887,9 +865,7 @@ export async function renderCompositeSlotPngBlob(
   });
 }
 
-export async function renderDerivedSizePngBlob(
-  options: RenderDerivedSizeOptions
-): Promise<Blob> {
+export async function renderDerivedSizePngBlob(options: RenderDerivedSizeOptions): Promise<Blob> {
   const {
     imageUrl,
     targetPreset,

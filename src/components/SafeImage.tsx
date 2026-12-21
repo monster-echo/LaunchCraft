@@ -6,11 +6,16 @@ interface SafeImageProps {
   alt: string;
   className?: string;
   fallbackLabel?: string;
+  fallback?: React.ReactNode;
   /** Target thumbnail width for cached App Store / Play CDN proxy (0 = original full-res) */
   cacheWidth?: number;
 }
 
 function toCachedStoreProxyUrl(rawUrl: string, cacheWidth: number): string {
+  // Local sample thumbnails are display-only. Keep original URLs in the project and PNG renderer.
+  if (cacheWidth && cacheWidth <= 600 && /^\/demo\/screwout\/(icon|feature_graphic|slot_0[1-5]|slot_01_remake)\.(png|jpg)$/.test(rawUrl)) {
+    return rawUrl.replace('/screwout/', '/screwout/thumb/').replace(/\.(png|jpg)$/, '.webp');
+  }
   if (!rawUrl || !/^https:\/\//i.test(rawUrl)) return rawUrl;
   try {
     const host = new URL(rawUrl).hostname.toLowerCase();
@@ -30,7 +35,7 @@ export function SafeImage({
   src,
   alt,
   className = '',
-  fallbackLabel,
+  fallbackLabel,fallback,
   cacheWidth = 540,
 }: SafeImageProps) {
   const proxied = toCachedStoreProxyUrl(src, cacheWidth);
@@ -42,6 +47,10 @@ export function SafeImage({
     setFailed(false);
   }, [src, cacheWidth]);
 
+  if ((!src||failed) && fallback) return <>{fallback}</>;
+  if (!src && className.includes('w-full') && className.includes('h-full')) {
+    return <span role="img" aria-label={alt} className="flex w-full h-full items-center justify-center text-[var(--lc-studio-muted)]"><ImageIcon size={21}/></span>;
+  }
   if (!src || failed) {
     return (
       <div

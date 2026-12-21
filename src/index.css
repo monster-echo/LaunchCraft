@@ -1,11 +1,13 @@
 @import "tailwindcss";
+@import "@fontsource-variable/dm-sans";
+@import "@fontsource/instrument-serif/latin-italic.css";
 
 @layer base {
   :root {
     /* Typography Tokens */
-    --font-display: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: "DM Sans Variable", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
     --font-serif-accent: "Instrument Serif", Georgia, serif;
-    --font-body: "DM Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: "DM Sans Variable", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
     /* =======================================================
@@ -51,19 +53,29 @@
     --lc-status-err: #EF4444;
   }
 
-  /* Scoped Obsidian Dark surface remap inside Studio so every child view stays 100% cohesive */
   .lc-studio-theme {
-    --lc-light-bg: #0A0A0C;
-    --lc-light-surface: #121215;
-    --lc-light-surface-subtle: #1A1A1F;
-    --lc-light-border: rgba(255, 255, 255, 0.08);
-    --lc-light-border-strong: rgba(255, 255, 255, 0.18);
-    --lc-light-text: #F5F5F7;
-    --lc-light-text-muted: #8E8E93;
-    --lc-accent: #F5F5F7;
-    --lc-accent-contrast: #0A0A0C;
-    --lc-accent-subtle-bg: #1E1E24;
-    color-scheme: dark;
+    --lc-studio-bg:#f5f7fb;
+    --lc-studio-surface:#fff;
+    --lc-studio-surface-2:#eef3fb;
+    --lc-studio-border:#e3e8f0;
+    --lc-studio-border-strong:#c9d3e2;
+    --lc-studio-ink:#101c33;
+    --lc-studio-muted:#596982;
+    --lc-light-bg:var(--lc-studio-bg);
+    --lc-light-surface:var(--lc-studio-surface);
+    --lc-light-surface-subtle:var(--lc-studio-surface-2);
+    --lc-light-border:var(--lc-studio-border);
+    --lc-light-border-strong:var(--lc-studio-border-strong);
+    --lc-light-text:var(--lc-studio-ink);
+    --lc-light-text-muted:var(--lc-studio-muted);
+    --lc-accent:#155dfc;
+    --lc-accent-contrast:white;
+    --lc-accent-subtle-bg:#eaf2ff;
+    --lc-status-err:#cc3045;
+    --lc-status-ok:#108553;
+    --lc-status-warn:#b85a04;
+    color-scheme:light;
+    -webkit-font-smoothing:antialiased;
   }
 
   html {
@@ -210,3 +222,51 @@
     transition: none !important;
   }
 }
+
+button:not(:disabled), select { cursor: pointer; }
+:focus-visible { outline: 3px solid #639eff; outline-offset: 3px; }
+.lc-dialog { margin:auto; width:min(calc(100vw - 32px), 470px); padding:clamp(20px,4vw,32px); border-radius:24px; background:white; color:#101828; color-scheme:light; box-shadow:0 18px 90px #04133633; animation:fadeSlideUp .28s ease-out; }
+.lc-dialog::backdrop { background:#0a16275e; backdrop-filter:blur(7px); }
+body:has(dialog[open]) { overflow:hidden }
+.lc-primary { display:inline-flex; align-items:center; justify-content:center; gap:10px; background:#155dfc; color:white; border-radius:100px; font-weight:650; font-size:15px; padding:0 24px; min-height:50px; box-shadow:inset 0 2px 2px #ffffff32,0 4px 10px #155dfc24; transition:transform .25s, background .25s }
+.lc-primary:hover:not(:disabled) { background:#104de3; transform:translateY(-2px) }
+.lc-primary:disabled { opacity:.55 }
+.lc-drop { display:flex; flex-direction:column; border:1px dashed #94a3b899; background:#98b3d80d; font-size:14px; align-items:center; padding:26px 10px; font-weight:600; gap:6px; width:100%; border-radius:14px }
+.lc-drop svg { color:#4783ff }
+.lc-drop small { font-weight:400; opacity:.68 }
+.lc-drop:hover, .lc-drop[data-over=true] { border-color:#4783ff; background:#4783ff10 }
+@media (prefers-reduced-motion:reduce) {
+  html { scroll-behavior:auto }
+  *, *::before, *::after { animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; scroll-behavior:auto !important }
+}
+.lc-studio-theme button:disabled { cursor:not-allowed; opacity:.48 }
+
+.lc-studio-theme > aside nav {padding:16px 10px}
+.lc-studio-theme > aside nav button {font-size:13px;height:38px;border-radius:9px}
+.lc-studio-theme > aside nav button[aria-current=page],.lc-studio-theme [aria-current=page] > span {color:var(--lc-accent);background:#edf4ff}
+.lc-studio-theme > aside nav button[aria-current=page] > span {background:none}
+.lc-studio-theme > aside > div:first-child > button:first-child:not(:only-child) {font-size:17px;letter-spacing:-.055em}
+.lc-studio-theme .project-header > div:first-child {max-width:min(22vw,265px)}
+.lc-studio-theme .project-header [aria-pressed=true] {background:white;box-shadow:0 1px 4px #193c741e;color:var(--lc-accent)}
+.lc-studio-theme .project-header [aria-pressed] {padding:0 14px}
+.lc-studio-theme > aside .project-item {height:40px;font-size:13px}
+.lc-studio-theme > aside .project-item img {width:24px;height:24px;border-radius:7px}
+.lc-studio-theme > aside .project-item>button:first-child {display:flex;gap:9px;align-items:center;min-width:0;height:100%}
+.lc-studio-theme > aside .project-item>button:first-child>span {overflow:hidden;text-overflow:ellipsis}
+@media(max-width:1023px) {
+ .lc-studio-theme .project-header [aria-pressed]{padding:0 8px}
+ .lc-studio-theme .project-header>div:first-child{max-width:16vw}
+}
+@media(max-width:767px) {
+ .lc-studio-theme .project-header>div:first-child{max-width:45vw}
+ .lc-studio-theme .project-header {padding:6px 10px;gap:5px}
+ .lc-studio-theme .project-header [aria-pressed]{flex:1}
+}
+.lc-tools {position:relative;z-index:45;font-size:13px;color:#243853}
+.lc-tools summary,.lc-tools button {display:flex;align-items:center;gap:7px;padding:8px;border-radius:8px;cursor:pointer;list-style:none;white-space:nowrap}
+.lc-tools summary::-webkit-details-marker {display:none}
+.lc-tools summary:hover,.lc-tools[open] summary,.lc-tools button:hover{background:#edf4ff;color:#155dfc}
+.lc-tools>div{position:absolute;top:calc(100% + 8px);right:0;background:white;min-width:202px;max-width:min(265px,90vw);max-height:65dvh;overflow:auto;border-radius:15px;padding:7px;border:1px solid #e1e7f0;box-shadow:0 12px 38px #24385322}
+.lc-tools button{width:100%;text-align:left;overflow:hidden}
+.lc-tools strong{display:block;font-size:11px;color:#687790;margin:8px;border-top:1px solid #e5eaf4;padding-top:9px}
+@media(max-width:767px){.lc-tools>div{position:fixed;right:10px;top:52px}}

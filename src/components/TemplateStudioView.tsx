@@ -43,7 +43,8 @@ interface TemplateStudioViewProps {
   onRefreshStoreListings: () => void;
   onUpdateProject: (updater: (prev: ListingProject) => ListingProject) => void;
   onAddCustomTemplate: (tpl: StoreTemplate) => Promise<void>;
-  onApplied?: () => void;
+  onCreateFromTemplate?: (template: StoreTemplate) => void;
+  onApplied?: (template:StoreTemplate) => void;
 }
 
 function readAsDataUrl(file: File): Promise<string> {
@@ -187,11 +188,14 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
   onRefreshStoreListings,
   onUpdateProject,
   onAddCustomTemplate,
+  onCreateFromTemplate,
   onApplied,
 }) => {
   const [sector, setSector] = useState<'all' | 'game' | 'productivity' | 'consumer'>('all');
   const [libraryFilter, setLibraryFilter] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(24);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
   const [inspectId, setInspectId] = useState<string>(
     project.selectedTemplateId || templates[0]?.id || ''
   );
@@ -256,14 +260,42 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
     [visibleTemplates, visibleLimit]
   );
 
+  const hasMoreTemplates = visibleLimit < visibleTemplates.length;
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    if (!hasMoreTemplates || !sentinel) return;
+    let root: HTMLElement | null = sentinel.parentElement;
+    while (root) {
+      const oy = getComputedStyle(root).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && root.scrollHeight > root.clientHeight) break;
+      root = root.parentElement;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleLimit((n) => Math.min(n + 24, visibleTemplates.length));
+        }
+      },
+      { root, rootMargin: '420px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreTemplates, visibleLimit, visibleTemplates.length]);
+
   const inspected = useMemo(
     () => templates.find((t) => t.id === inspectId) || visibleTemplates[0] || templates[0],
     [templates, visibleTemplates, inspectId]
   );
 
   const handleApplyTemplate = (tpl: StoreTemplate) => {
+    if (onCreateFromTemplate) return onCreateFromTemplate(tpl);
+    const hasHeadlines = [project.apple, project.googlePlay, project.harmonyOs]
+      .some(store => store.screenshots.some(slot => slot.headline.trim()));
+    if (tpl.slotBlueprints?.length && hasHeadlines && !window.confirm(locale === 'zh'
+      ? `将模板应用到「${project.name}」？三个商店的截图标题会被替换，图片将保留。`
+      : `Apply this template to “${project.name}”? This replaces screenshot headlines across all three stores. Your images are kept.`)) return;
     onUpdateProject((prev) => applyTemplateBlueprintToProject(prev, tpl, locale));
-    onApplied?.();
+    onApplied?.(tpl);
   };
 
   const handleImportRealListing = async (
@@ -289,11 +321,10 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
       const tpl: StoreTemplate = data.template;
       await onAddCustomTemplate(tpl);
       setInspectId(tpl.id);
-      onUpdateProject((prev) => applyTemplateBlueprintToProject(prev, tpl, locale));
       setStoreNotice(
         locale === 'zh'
-          ? `已导入「${tpl.realListing?.trackName || tpl.name}」真实上架信息（${tpl.realListing?.screenshots.length || 0} 张实拍商店截图）并设为当前参考模板。`
-          : `Imported live listing for "${tpl.realListing?.trackName || tpl.name}" (${tpl.realListing?.screenshots.length || 0} screenshots) and applied to Studio.`
+          ? `已导入「${tpl.realListing?.trackName || tpl.name}」真实上架信息（${tpl.realListing?.screenshots.length || 0} 张实拍商店截图），可预览后再应用。`
+          : `Imported live listing for "${tpl.realListing?.trackName || tpl.name}" (${tpl.realListing?.screenshots.length || 0} screenshots) for review.`
       );
       setSearchResults([]);
       setStoreQuery('');
@@ -380,7 +411,6 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
       const tpl: StoreTemplate = data.template;
       await onAddCustomTemplate(tpl);
       setInspectId(tpl.id);
-      onUpdateProject((prev) => applyTemplateBlueprintToProject(prev, tpl, locale));
       setSourceAppName('');
       setRefPreview('');
     } catch (err) {
@@ -506,8 +536,8 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
             <Sparkles className="w-3.5 h-3.5 text-[var(--lc-light-text)]" />
             <span className="text-xs font-semibold text-[var(--lc-light-text)]">
               {locale === 'zh'
-                ? '抓取任意真实上架 App 作为模板（App Store / Google Play）'
-                : 'Import Any Live Published App as a Template (App Store / Google Play)'}
+                ? '从商店链接或截图导入模板'
+                : 'Import a listing or screenshot'}
             </span>
           </div>
 
@@ -743,7 +773,7 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
 
       {/* Compact Selected Template Visual Strip + Expandable 5-Slot Blueprint Drawer */}
       {inspected && (
-        <div className="rounded-2xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] p-3.5 sm:p-4 space-y-3">
+        <div ref={previewRef} className="rounded-2xl border border-[var(--lc-light-border)] bg-[var(--lc-light-surface)] p-3.5 sm:p-4 space-y-3">
           {/* Compact Single-Row App Header + Actions */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -833,7 +863,7 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
                 onClick={() => handleApplyTemplate(inspected)}
                 className="h-8 px-3.5 rounded-xl bg-[var(--lc-accent)] hover:bg-[var(--lc-dark-surface-hover)] text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
               >
-                {strings.useInStudio}
+                {onCreateFromTemplate ? (locale === 'zh' ? '用此模板新建' : 'Create from template') : strings.useInStudio}
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -1011,7 +1041,7 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                 <div className="lg:col-span-7 rounded-xl bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] p-3.5 space-y-2.5">
                   <div className="text-xs font-bold text-[var(--lc-light-text)]">
-                    {locale === 'zh' ? '真实上架介绍文案（原汁原味参考）' : 'Real Published Store Description'}
+                    {locale === 'zh' ? '商店介绍' : 'Real Published Store Description'}
                   </div>
                   <p className="text-xs text-[var(--lc-light-text-muted)] leading-relaxed whitespace-pre-line line-clamp-5">
                     {inspectedListing?.description || inspected.layoutNotes}
@@ -1020,7 +1050,7 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
                     <div className="pt-2.5 border-t border-[var(--lc-light-border)] space-y-1.5 text-[11px]">
                       <div className="font-bold text-[var(--lc-light-text)] inline-flex items-center gap-1">
                         <Lightbulb className="w-3.5 h-3.5 text-[var(--lc-light-text-muted)]" />
-                        {locale === 'zh' ? '为什么他这样写商店文案？' : 'Why This Store Copy Works'}
+                        {locale === 'zh' ? '文案思路' : 'Why This Store Copy Works'}
                       </div>
                       <p className="text-[var(--lc-light-text-muted)] leading-relaxed">
                         <span className="font-semibold text-[var(--lc-light-text)]">
@@ -1109,7 +1139,7 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {pagedTemplates.map((tpl) => {
           const isInspected = inspected?.id === tpl.id;
-          const isApplied = project.selectedTemplateId === tpl.id;
+          const isApplied = !onCreateFromTemplate && project.selectedTemplateId === tpl.id;
           const realShots = tpl.realListing?.screenshots || [];
           const bgCss =
             tpl.backdropCss ||
@@ -1120,7 +1150,11 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
           return (
             <div
               key={tpl.id}
-              onClick={() => setInspectId(tpl.id)}
+              onClick={() => {
+                setInspectId(tpl.id);
+                setSelectedSlotNum(1);
+                previewRef.current?.scrollIntoView({block: 'nearest'});
+              }}
               className={`group cursor-pointer rounded-2xl border p-3.5 text-left transition-all bg-[var(--lc-studio-surface)] space-y-3 ${
                 isInspected
                   ? 'border-[var(--lc-accent)] ring-1 ring-[var(--lc-accent)]'
@@ -1231,15 +1265,16 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
       </div>
 
       {visibleLimit < visibleTemplates.length && (
-        <div className="flex justify-center pt-2">
+        <div ref={loadMoreRef} className="flex justify-center pt-2" role="status">
           <button
             type="button"
-            onClick={() => setVisibleLimit((n) => n + 24)}
-            className="h-10 px-6 rounded-xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border-strong)] hover:bg-[var(--lc-accent)] hover:text-[var(--lc-accent-contrast)] hover:border-[var(--lc-accent)] text-xs font-semibold text-[var(--lc-light-text)] transition-colors"
+            onClick={() => setVisibleLimit((n) => Math.min(n + 24, visibleTemplates.length))}
+            className="h-10 px-6 rounded-xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border-strong)] hover:bg-[var(--lc-accent)] hover:text-[var(--lc-accent-contrast)] hover:border-[var(--lc-accent)] text-xs font-semibold text-[var(--lc-light-text)] transition-colors inline-flex items-center gap-2"
           >
+            <Loader2 size={14} className="animate-spin" />
             {locale === 'zh'
-              ? `加载更多真实模板（剩余 ${visibleTemplates.length - visibleLimit} 款）`
-              : `Load More Live Templates (${visibleTemplates.length - visibleLimit} remaining)`}
+              ? `正在加载更多真实模板（已显示 ${visibleLimit} / ${visibleTemplates.length}）`
+              : `Loading more templates (${visibleLimit} / ${visibleTemplates.length})`}
           </button>
         </div>
       )}

@@ -1,0 +1,107 @@
+import { resolveOverlayForSlot } from './canvasOverlayRenderer';
+import { styleNewProject, frameStyleKeys } from './frameStyles';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createProjectDraft, mergeCloudProject, setSources } from './projectDraft';
+import { validateListingProject } from './storeValidator';
+import { applyStudioChatPatch } from './studioHelpers';
+
+test('fresh app has unique IDs and no inherited content or approval claims', () => {
+  const project = createProjectDraft('  山间步道  ', 'app');
+  assert.notEqual(project.id, createProjectDraft(project.name, 'app').id);
+  assert.equal(project.apple.title, '山间步道');
+  assert.equal(project.googlePlay.title, project.apple.title);
+  assert.equal(project.harmonyOs.appName, project.apple.title);
+  assert.equal(project.harmonyOs.icpRegisteredForHarmony, false);
+  assert.equal(project.contact.supportEmail, '');
+  assert.equal(project.apple.hasPrivacyManifest, false);
+  assert.equal(project.selectedTemplateId, '');
+  assert.equal(project.uploadedRawScreenshots.length, 0);
+  assert.throws(() => createProjectDraft('  ', 'game'));
+  const failures = validateListingProject(project).items.filter((i) => i.severity === 'FAIL');
+  for (const rule of [
+    'apple_icon',
+    'apple_screenshots',
+    'play_screenshots',
+    'play_feature_graphic',
+    'apple_desc',
+    'play_full_desc',
+  ]) {
+    assert.ok(
+      failures.some((item) => item.id === rule),
+      rule
+    );
+  }
+  assert.ok(failures.some((item) => item.field === 'harmonyOs.screenshots'));
+});
+
+test('source imports fill all stores while preserving individually edited art', () => {
+  const draft = createProjectDraft('Song', 'app');
+  const project = setSources(draft, ['first', 'second']);
+  const edited = applyStudioChatPatch(
+    project,
+    { kind: 'screenshot', platform: 'apple', slotIndex: 2 },
+    'edited'
+  );
+  const result = setSources(edited, ['second']);
+  for (const store of [result.apple, result.googlePlay, result.harmonyOs]) {
+    assert.equal(store.screenshots[0].imageUrl, 'second');
+  }
+  assert.equal(result.apple.screenshots[1].imageUrl, 'edited');
+  assert.equal(result.googlePlay.screenshots[1].imageUrl, '');
+  assert.equal(draft.apple.screenshots[0].imageUrl, '');
+});
+
+test('a headline can be fully cleared without losing its subline', () => {
+  for (const platform of ['apple', 'google_play', 'harmonyos'] as const) {
+    const target = { kind: 'screenshot' as const, platform, slotIndex: 1 };
+    const original = applyStudioChatPatch(createProjectDraft('Trail', 'app'), target, 'image', {
+      headline: 'Test',
+      subline: 'Keep',
+    });
+    const updated = applyStudioChatPatch(original, target, undefined, { headline: '' });
+    const slot = (
+      platform === 'apple'
+        ? updated.apple
+        : platform === 'harmonyos'
+          ? updated.harmonyOs
+          : updated.googlePlay
+    ).screenshots[0];
+    assert.equal(slot.headline, '');
+    assert.equal(slot.subline, 'Keep');
+  }
+});
+
+test('cloud metadata keeps local-only files for matching owners', () => {
+  const remote = createProjectDraft('Trail', 'app', 'alice');
+  const local = setSources(remote, ['data:image/png;base64,local']);
+  remote.updatedAtIso = '2099-01-01';
+  remote.apple.title = 'Edited remotely';
+  const merged = mergeCloudProject(remote, local);
+  assert.equal(merged.apple.title, 'Edited remotely');
+  assert.equal(merged.apple.screenshots[0].imageUrl, local.uploadedRawScreenshots[0]);
+  assert.deepEqual(merged.uploadedRawScreenshots, local.uploadedRawScreenshots);
+  assert.equal(mergeCloudProject(remote, { ...local, ownerId: 'bob' }), remote);
+});
+
+test('workflow styles carry over to new artwork without importing sample content', () => {
+  const plain = createProjectDraft('Trails', 'app');
+  for (const style of frameStyleKeys) {
+    const styled = setSources(styleNewProject(plain, style), ['photo']);
+    for (const [platform, slots] of [
+      ['apple', styled.apple.screenshots],
+      ['google_play', styled.googlePlay.screenshots],
+      ['harmonyos', styled.harmonyOs.screenshots],
+    ] as const) {
+      assert.equal(slots[0].imageUrl, 'photo');
+      assert.equal(slots[1].imageUrl, '');
+      for (const slot of slots) {
+        const overlay = resolveOverlayForSlot(slot, platform);
+        assert.equal(overlay.deviceBezel, platform === 'apple' ? 'iphone_16_pro' : 'android_modern');
+        assert.equal(overlay.frameStyle, style);
+        assert.equal(slot.headline, '');
+      }
+    }
+  }
+  assert.equal(plain.apple.screenshots[0].overlay, undefined);
+});

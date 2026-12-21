@@ -92,17 +92,15 @@ test('computeOverlayGeometry handles top/bottom/center positions and RTL text al
   const rtlLeft = computeOverlayGeometry(1080, 1920, baseOverlay, 'rtl');
   assert.equal(rtlLeft.textAlign, 'right');
 
-  const rtlCenter = computeOverlayGeometry(
-    1080,
-    1920,
-    { ...baseOverlay, textAlign: 'center' },
-    'rtl'
-  );
+  const rtlCenter = computeOverlayGeometry(1080, 1920, { ...baseOverlay, textAlign: 'center' }, 'rtl');
   assert.equal(rtlCenter.textAlign, 'center');
 });
 
 test('computeOverlayGeometry computes deterministic bezel insets for iphone_16_pro, ipad_13, android_modern, and none', () => {
-  const mkOverlay = (deviceBezel: SlotOverlayConfig['deviceBezel'], enabled = true): SlotOverlayConfig => ({
+  const mkOverlay = (
+    deviceBezel: SlotOverlayConfig['deviceBezel'],
+    enabled = true
+  ): SlotOverlayConfig => ({
     enabled,
     position: 'top',
     fontFamily: 'display',
@@ -148,7 +146,7 @@ test('computeOverlayGeometry computes deterministic bezel insets for iphone_16_p
 
 test('computeMaskRectPixels and renderMaskRgbaBuffer mark fromBox/toBox > 127 white and outside 0 black', () => {
   const fromBox = { x: 10, y: 10, w: 20, h: 20 }; // on 100x100 -> [10..30, 10..30)
-  const toBox = { x: 60, y: 60, w: 20, h: 20 };   // on 100x100 -> [60..80, 60..80)
+  const toBox = { x: 60, y: 60, w: 20, h: 20 }; // on 100x100 -> [60..80, 60..80)
 
   const fromRect = computeMaskRectPixels(100, 100, fromBox);
   assert.deepEqual(fromRect, { x: 10, y: 10, w: 20, h: 20 });
@@ -217,7 +215,12 @@ test('regression: computeOverlayGeometry, computeMaskRectPixels, and renderMaskR
     assert.ok(Number.isFinite(geom.canvasWidth) && geom.canvasWidth >= 1);
     assert.ok(Number.isFinite(geom.canvasHeight) && geom.canvasHeight >= 1);
 
-    for (const rect of [geom.textBlockRect, geom.scrimRect, geom.bezel.outerRect, geom.bezel.screenRect]) {
+    for (const rect of [
+      geom.textBlockRect,
+      geom.scrimRect,
+      geom.bezel.outerRect,
+      geom.bezel.screenRect,
+    ]) {
       assert.ok(Number.isFinite(rect.x) && rect.x >= 0 && rect.x <= geom.canvasWidth);
       assert.ok(Number.isFinite(rect.y) && rect.y >= 0 && rect.y <= geom.canvasHeight);
       assert.ok(Number.isFinite(rect.w) && rect.w >= 0 && rect.x + rect.w <= geom.canvasWidth);
@@ -235,4 +238,22 @@ test('regression: computeOverlayGeometry, computeMaskRectPixels, and renderMaskR
   const maskBuf = renderMaskRgbaBuffer(NaN, NaN, [box]);
   assert.ok(maskBuf.length >= 4);
   assert.equal(maskBuf.length % 4, 0);
+});
+
+test('portrait device retains the screenshot aspect and reserves the measured headline height', () => {
+  const aspect = 1206 / 2622;
+  for (const position of ['top', 'bottom'] as const) {
+    const config: SlotOverlayConfig = {
+      ...getDefaultSlotOverlay('google_play'),
+      enabled: true,
+      position,
+      deviceBezel: 'android_modern',
+    };
+    const { bezel } = computeOverlayGeometry(1080, 1920, config, 'ltr', 1, aspect, 496);
+    const { screenRect, outerRect } = bezel;
+    assert.ok(Math.abs(screenRect.w - screenRect.h * aspect) <= 1);
+    assert.ok(Math.abs(outerRect.x * 2 + outerRect.w - 1080) <= 1);
+    if (position === 'top') assert.ok(outerRect.y >= 496);
+    else assert.ok(outerRect.y + outerRect.h <= 1920 - 496);
+  }
 });

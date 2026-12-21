@@ -1,0 +1,188 @@
+import type { ListingProject, ProductType, ScreenshotSlot } from '../types/storeListing';
+
+export function createProjectDraft(
+  name: string,
+  productType: ProductType,
+  ownerId = 'guest'
+): ListingProject {
+  const title = name.trim();
+  if (!title) throw new Error('Missing app name');
+  const id = crypto.randomUUID();
+  const slug =
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'app-' + id.slice(0, 8);
+  const app = productType === 'app';
+  const screenshots = (prefix: string): ScreenshotSlot[] =>
+    Array.from({ length: 5 }, (_, i) => ({
+      id: prefix + (i + 1),
+      slotIndex: i + 1,
+      funnelRole: '',
+      headline: '',
+      subline: '',
+      imageUrl: '',
+      width: prefix === 'a' ? 1206 : 1080,
+      height: prefix === 'a' ? 2622 : 1920,
+      hasAlpha: false,
+      hasCompetitorFrame: false,
+      hasBakedStoreChrome: false,
+      deviceCoveragePercent: 0,
+    }));
+  return {
+    id: 'proj_' + id,
+    ownerId,
+    name: title,
+    slug,
+    productType,
+    repoUrl: '',
+    mcpPackageId: 'pkg-' + id,
+    visualTrack: app ? 'app_editorial' : 'game_popout',
+    selectedTemplateId: '',
+    sellingPoints: [],
+    uploadedRawScreenshots: [],
+    updatedAtIso: new Date().toISOString(),
+    contact: {
+      developerName: '',
+      supportEmail: '',
+      marketingUrl: '',
+      supportUrl: '',
+      privacyPolicyUrl: '',
+      appAdsTxtVerified: false,
+      appAdsTxtContent: '',
+    },
+    monetization: {
+      model: 'free_no_ads',
+      hasIap: false,
+      usesAdMob: false,
+      attEnabled: false,
+      appPrivacyTracksUser: false,
+    },
+    apple: {
+      title,
+      subtitle: '',
+      promotionalText: '',
+      keywords: '',
+      description: '',
+      whatsNew: '',
+      category: '',
+      ageRating: '',
+      excludeChinaMainland: false,
+      hasUIScene: false,
+      hasPrivacyManifest: false,
+      iconUrl: '',
+      iconHasAlpha: false,
+      iconPreRounded: false,
+      iconPromoBadges: false,
+      headerUrl: '',
+      searchBannerUrl: '',
+      supportsIpad: false,
+      previewVideoEnabled: false,
+      previewVideoWidth: 0,
+      previewVideoHeight: 0,
+      previewVideoDurationSec: 0,
+      posterTimestampSec: 0,
+      screenshots: screenshots('a'),
+    },
+    googlePlay: {
+      title,
+      shortDescription: '',
+      fullDescription: '',
+      whatsNew: '',
+      category: '',
+      iconUrl: '',
+      adaptiveForegroundRatio: 0,
+      featureGraphicUrl: '',
+      featureGraphicWidth: 1024,
+      featureGraphicHeight: 500,
+      featureGraphicHasAlpha: false,
+      featureGraphicHasDeviceMockup: false,
+      supports16kbPageSize: false,
+      hasExtractNativeLibsTrue: false,
+      targetApiLevel: 0,
+      adIdDeclared: false,
+      dataSafetyAligned: false,
+      youtubePromoUrl: '',
+      youtubeAdsDisabled: false,
+      screenshots: screenshots('g'),
+    },
+    harmonyOs: {
+      enabled: true,
+      region: 'zh-CN',
+      appName: title,
+      briefIntro: '',
+      fullDescription: '',
+      whatsNew: '',
+      iconUrl: '',
+      iconAnimated: false,
+      iconPromoBadges: false,
+      bundleName: '',
+      icpRegisteredForHarmony: false,
+      icpNumber: '',
+      copyrightMatched: false,
+      copyrightFinishDateValid: false,
+      isChinaGame: !app,
+      hasGameIsbn: false,
+      hasHealthSplash: false,
+      hasAntiAddiction: false,
+      equalWeightPrivacyDialog: false,
+      zeroPreConsentSdk: false,
+      screenshots: screenshots('h'),
+    },
+  };
+}
+
+// A source can seed empty slots, but it must never replace an edited canvas.
+export function setSources(project: ListingProject, images: string[]): ListingProject {
+  const fill = (slots: ScreenshotSlot[]) =>
+    slots.map((slot, i) =>
+      slot.imageUrl && slot.imageUrl !== project.uploadedRawScreenshots[i]
+        ? slot
+        : { ...slot, imageUrl: images[i] || '' }
+    );
+  return {
+    ...project,
+    uploadedRawScreenshots: images,
+    apple: { ...project.apple, screenshots: fill(project.apple.screenshots) },
+    googlePlay: { ...project.googlePlay, screenshots: fill(project.googlePlay.screenshots) },
+    harmonyOs: { ...project.harmonyOs, screenshots: fill(project.harmonyOs.screenshots) },
+    updatedAtIso: new Date().toISOString(),
+  };
+}
+
+// Firestore compacts data URLs out of metadata. Keep these originals on this device.
+export function mergeCloudProject(cloud: ListingProject, local?: ListingProject): ListingProject {
+  if (!local || local.ownerId !== cloud.ownerId) return cloud;
+  if (local.updatedAtIso > cloud.updatedAtIso) return local;
+  const restore = (url: string, previous?: string) =>
+    !url && previous?.startsWith('data:') ? previous : url;
+  const withLocalAssets = <T extends ListingProject['apple' | 'googlePlay' | 'harmonyOs']>(
+    fresh: T,
+    cached: T
+  ) => ({
+    ...fresh,
+    iconUrl: restore(fresh.iconUrl, cached.iconUrl),
+    screenshots: fresh.screenshots.map((s) => ({
+      ...s,
+      imageUrl: restore(s.imageUrl, cached.screenshots.find((old) => old.id === s.id)?.imageUrl),
+    })),
+  });
+  return {
+    ...cloud,
+    uploadedRawScreenshots: local.uploadedRawScreenshots,
+    sourceVersion:local.sourceVersion,
+    promoRuns:local.promoRuns,
+    promoDraft:local.promoDraft,
+    sellingPoints: cloud.sellingPoints.length ? cloud.sellingPoints : local.sellingPoints,
+    brandIngredients: local.brandIngredients ?? cloud.brandIngredients,
+    apple: {
+      ...withLocalAssets(cloud.apple, local.apple),
+      headerUrl: restore(cloud.apple.headerUrl, local.apple.headerUrl),
+    },
+    googlePlay: {
+      ...withLocalAssets(cloud.googlePlay, local.googlePlay),
+      featureGraphicUrl: restore(cloud.googlePlay.featureGraphicUrl, local.googlePlay.featureGraphicUrl),
+    },
+    harmonyOs: withLocalAssets(cloud.harmonyOs, local.harmonyOs),
+  };
+}

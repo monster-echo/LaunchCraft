@@ -1,3 +1,4 @@
+import { accountFetch } from '../lib/firebase';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -13,7 +14,6 @@ import {
   Layers,
   Loader2,
   Lock,
-  MessageSquare,
   Move,
   Palette,
   Plus,
@@ -53,8 +53,8 @@ export interface BatchRemakeProgress {
 }
 
 export interface WorkbenchTabProps extends WorkbenchPhase2Props {
-  activeTab: 'compare' | 'layers' | 'chat';
-  onChangeTab: (tab: 'compare' | 'layers' | 'chat') => void;
+  activeTab: 'compare' | 'layers';
+  onChangeTab: (tab: 'compare' | 'layers') => void;
   locale: Locale;
   platform: PlatformId;
   appName: string;
@@ -62,6 +62,7 @@ export interface WorkbenchTabProps extends WorkbenchPhase2Props {
   targetLabel: string;
   targetWidth?: number;
   targetHeight?: number;
+  onPickTemplate: () => void;
   currentImageUrl: string;
   activeTemplate?: StoreTemplate;
   activeSlotBlueprint?: TemplateSlotSpec;
@@ -71,7 +72,6 @@ export interface WorkbenchTabProps extends WorkbenchPhase2Props {
   onApplyImageAndCopy: (newImageUrl?: string, copyPatch?: StudioCopyPatch) => void;
   batchProgress?: BatchRemakeProgress;
   onBatchRemakeAll?: () => void;
-  chatContent: React.ReactNode;
 }
 
 interface AssetAspectMeta {
@@ -250,6 +250,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
   targetLabel,
   targetWidth,
   targetHeight,
+  onPickTemplate,
   currentImageUrl,
   activeTemplate,
   activeSlotBlueprint,
@@ -259,7 +260,6 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
   onApplyImageAndCopy,
   batchProgress,
   onBatchRemakeAll,
-  chatContent,
   brandIngredients,
   onUpdateBrandIngredients,
   decomposedLayers,
@@ -422,7 +422,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     setActiveOperation('diagnose');
     onBusyChange(true);
     try {
-      const resp = await fetch('/api/ai/compare-diagnose', {
+      const resp = await accountFetch('/api/ai/compare-diagnose', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -491,7 +491,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
         maskDataUrl = maskResult.maskDataUrl;
       }
 
-      const resp = await fetch('/api/ai/remake-visual', {
+      const resp = await accountFetch('/api/ai/remake-visual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -502,8 +502,10 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
           platform,
           targetKind: target.kind,
           slotIndex: target.kind === 'screenshot' ? target.slotIndex : 1,
-          remakePrompt: promptToUse,
-          headline:
+          remakePrompt: workbenchMode==='simple' && simplePrompt.trim()
+            ? 'Follow this editing request: ' + simplePrompt.trim()
+            : promptToUse,
+          headline: workbenchMode==='simple' && simplePrompt.trim() ? '' :
             diagnosis?.recommendedHeadline ||
             activeSlotBlueprint?.headlineFormula[locale] ||
             '',
@@ -573,7 +575,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
         maskDataUrl = maskResult.maskDataUrl;
       }
 
-      const resp = await fetch('/api/ai/remake-visual', {
+      const resp = await accountFetch('/api/ai/remake-visual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -631,7 +633,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     setActiveOperation('detect');
     onBusyChange(true);
     try {
-      const resp = await fetch('/api/ai/detect-elements', {
+      const resp = await accountFetch('/api/ai/detect-elements', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -677,7 +679,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
             ? '2K'
             : '1K';
 
-      const resp = await fetch('/api/ai/decompose-layers', {
+      const resp = await accountFetch('/api/ai/decompose-layers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -718,7 +720,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
     setActiveOperation('reframe');
     onBusyChange(true);
     try {
-      const resp = await fetch('/api/ai/reframe', {
+      const resp = await accountFetch('/api/ai/reframe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1230,7 +1232,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
 
   return (
     <aside className="w-full lg:w-[340px] xl:w-[360px] shrink-0 bg-[var(--lc-studio-surface)] border-t lg:border-t-0 lg:border-l border-[var(--lc-studio-border)] flex flex-col lg:h-full overflow-hidden">
-      {/* Top Suno-Style Simple | Advanced Header */}
+      {/* Image tools */}
       <div className="p-3.5 border-b border-[var(--lc-studio-border)] space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
           <div className="inline-flex rounded-full bg-[var(--lc-studio-bg)] p-0.5 border border-[var(--lc-studio-border)]">
@@ -1260,7 +1262,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
         </div>
 
         {workbenchMode === 'advanced' && (
-          <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--lc-studio-bg)] p-1 border border-[var(--lc-studio-border)]">
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--lc-studio-bg)] p-1 border border-[var(--lc-studio-border)]">
             {(
               [
                 {
@@ -1272,11 +1274,6 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                   id: 'layers',
                   icon: Layers,
                   label: locale === 'zh' ? '分层' : 'Layers',
-                },
-                {
-                  id: 'chat',
-                  icon: MessageSquare,
-                  label: locale === 'zh' ? '对话' : 'Chat',
                 },
               ] as const
             ).map((tab) => {
@@ -1301,7 +1298,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
         )}
       </div>
 
-      {/* SIMPLE MODE (Suno + Jimeng Distraction-Free Creation) */}
+      {/* Quick edits */}
       {workbenchMode === 'simple' && (
         <div className="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3.5">
           {isWorking && (
@@ -1330,7 +1327,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
           {/* Compact Visual Pair (Image > Text) */}
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded-xl overflow-hidden border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] p-1.5">
-              <div className="aspect-[9/16] rounded-lg overflow-hidden bg-[var(--lc-dark-bg)]">
+              <div className="aspect-[9/16] rounded-lg overflow-hidden bg-[var(--lc-studio-bg)]">
                 <SafeImage
                   src={currentImageUrl}
                   alt="Current"
@@ -1342,20 +1339,20 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
               </div>
             </div>
             <div className="rounded-xl overflow-hidden border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] p-1.5">
-              <div className="aspect-[9/16] rounded-lg overflow-hidden bg-[var(--lc-dark-bg)]">
-                <SafeImage
-                  src={referenceImageUrl || currentImageUrl}
+              <div className="aspect-[9/16] rounded-lg overflow-hidden bg-[var(--lc-studio-bg)]">
+                {referenceImageUrl ? <SafeImage
+                  src={referenceImageUrl}
                   alt="Reference"
                   className="w-full h-full object-cover object-top"
-                />
+                /> : <button onClick={onPickTemplate} className="w-full h-full text-xs text-blue-700 bg-blue-50 hover:bg-blue-100 border border-dashed border-blue-200 rounded-lg flex flex-col gap-2 items-center justify-center"><Plus size={18}/>{locale === 'zh' ? '选择模板' : 'Choose template'}</button>}
               </div>
               <div className="mt-1.5 text-[10px] font-mono text-center text-[var(--lc-studio-muted)] truncate">
-                {activeTemplate?.sourceAppName || (locale === 'zh' ? '参考标杆' : 'Benchmark')}
+                {activeTemplate?.sourceAppName || (locale === 'zh' ? '参考图' : 'Reference')}
               </div>
             </div>
           </div>
 
-          {/* Jimeng-Style Minimal Prompt Box */}
+          {/* Edit instructions */}
           <div className="rounded-2xl border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] p-3 space-y-2.5">
             <textarea
               rows={3}
@@ -1363,8 +1360,8 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
               onChange={(e) => setSimplePrompt(e.target.value)}
               placeholder={
                 locale === 'zh'
-                  ? '描述你想优化的方向（留空则自动按标杆构图重绘）...'
-                  : 'Describe style or edits (leave blank to auto-match benchmark)...'
+                  ? '描述你想调整的地方…'
+                  : 'Describe the changes you want…'
               }
               className="w-full bg-transparent text-xs text-[var(--lc-studio-ink)] placeholder:text-[var(--lc-studio-muted)] resize-none focus:outline-none"
             />
@@ -1386,7 +1383,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
             </div>
           </div>
 
-          {/* Single Bold Primary CTA (Suno Rule) */}
+          {/* Generate */}
           <button
             type="button"
             disabled={isWorking}
@@ -1398,19 +1395,19 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
             ) : (
               <Sparkles className="w-4 h-4" />
             )}
-            <span>{locale === 'zh' ? '用 Banana 3 重绘' : 'Remake with Banana 3'}</span>
+            <span>{locale === 'zh' ? '重新生成图片' : 'Generate new version'}{ownerId && ' · ' + (RESOLUTION_OPTIONS.find(option => option.tier === effectiveImageSize)?.cost || '$0.45')}</span>
           </button>
 
           {/* Compact Secondary Actions */}
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              disabled={isWorking}
+              disabled={isWorking || !referenceImageUrl}
               onClick={() => void handleRunCompareDiagnosis()}
               className="h-9 rounded-xl border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] hover:bg-[var(--lc-studio-surface-2)] text-[11px] font-medium text-[var(--lc-studio-ink)] inline-flex items-center justify-center gap-1.5"
             >
               <ScanSearch className="w-3.5 h-3.5 text-[var(--lc-studio-muted)]" />
-              <span>{locale === 'zh' ? 'AI 打分' : 'Score ($0.02)'}</span>
+              <span>{locale === 'zh' ? '对比 ($0.02)' : 'Score ($0.02)'}</span>
             </button>
             {onBatchRemakeAll && (
               <button
@@ -1420,7 +1417,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                 className="h-9 rounded-xl border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] hover:bg-[var(--lc-studio-surface-2)] text-[11px] font-medium text-[var(--lc-studio-ink)] inline-flex items-center justify-center gap-1.5"
               >
                 <Layers className="w-3.5 h-3.5 text-[var(--lc-studio-muted)]" />
-                <span>{locale === 'zh' ? '批量 5 屏' : 'Batch All 5'}</span>
+                <span>{locale === 'zh' ? '批量重绘' : 'Batch remake'}</span>
               </button>
             )}
           </div>
@@ -1439,7 +1436,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       )}
 
       {/* ADVANCED MODE: Restrained Monochrome Scanning Progress Indicator */}
-      {workbenchMode === 'advanced' && isWorking && activeTab !== 'chat' && (
+      {workbenchMode === 'advanced' && isWorking && (
         <div className="px-3.5 pt-2.5">
           <div className="relative overflow-hidden rounded-xl border border-[var(--lc-light-border-strong)] bg-[var(--lc-light-surface-subtle)] px-3 py-2">
             <div className="pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-[var(--lc-accent)]/12 to-transparent animate-scan-sweep" />
@@ -1459,7 +1456,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       )}
 
       {/* Global Error / Status Strip */}
-      {workbenchMode === 'advanced' && (panelError || panelStatus) && activeTab !== 'chat' && !isWorking && (
+      {workbenchMode === 'advanced' && (panelError || panelStatus) && !isWorking && (
         <div className="px-3.5 pt-2.5">
           {panelError && (
             <div
@@ -1513,7 +1510,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span className="truncate">
-                  {locale === 'zh' ? 'Banana 3 重做' : 'Remake Banana 3'}
+                  {locale === 'zh' ? '重新生成图片' : 'Generate new version'}
                 </span>
               </button>
             </div>
@@ -1535,11 +1532,11 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                   )}
                   {batchProgress?.active
                     ? locale === 'zh'
-                      ? `批量重做全部 5 张中 (${batchProgress.current}/${batchProgress.total})`
-                      : `Batch Remaking All 5 (${batchProgress.current}/${batchProgress.total})`
+                      ? `批量重绘中 (${batchProgress.current}/${batchProgress.total})`
+                      : `Remaking (${batchProgress.current}/${batchProgress.total})`
                     : locale === 'zh'
-                      ? '批量一键重做全部 5 张截图'
-                      : 'Batch Remake All 5 Slots'}
+                      ? '批量重绘截图'
+                      : 'Batch remake screenshots'}
                 </span>
                 <span className="font-mono text-[10px] text-[var(--lc-light-text-muted)] tabular-nums">
                   {batchProgress?.active
@@ -1588,7 +1585,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[var(--lc-light-text)] uppercase tracking-wide">
                 <span className="truncate">
-                  {activeTemplate?.realListing?.trackName || activeTemplate?.name || 'Benchmark'}
+                  {activeTemplate?.realListing?.trackName || activeTemplate?.name || 'Reference'}
                 </span>
                 {activeTemplate?.realListing?.storeUrl && (
                   <a
@@ -2368,9 +2365,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
       )}
 
       {/* TAB 3: FREE CONVERSATIONAL GEMINI COPILOT */}
-      {workbenchMode === 'advanced' && activeTab === 'chat' && (
-        <div className="flex-1 flex flex-col min-h-0">{chatContent}</div>
-      )}
+
     </aside>
   );
 };

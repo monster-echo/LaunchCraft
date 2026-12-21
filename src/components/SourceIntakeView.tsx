@@ -1,43 +1,31 @@
-import React, { useEffect, useRef, useState } from 'react';
-import {
-  ArrowRight,
-  FolderGit2,
-  ImagePlus,
-  Loader2,
-  Plus,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowRight, FolderGit2, Loader2, Plus } from 'lucide-react';
+import { setSources } from '../utils/projectDraft';
+import { ImagePicker } from './ProjectDialog';
 import type { ListingProject } from '../types/storeListing';
 import type { Locale, StudioStrings } from '../i18n/dictionary';
-import { SafeImage } from './SafeImage';
 
 interface SourceIntakeViewProps {
   project: ListingProject;
+  sample?: boolean;
   projects: ListingProject[];
   locale: Locale;
   strings: StudioStrings['intake'];
+  onDeleteProject?: () => void;
   onSelectProject: (id: string) => void;
   onCreateBlankProject: () => void;
   onUpdateProject: (updater: (prev: ListingProject) => ListingProject) => void;
   onGoToStudio: () => void;
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.readAsDataURL(file);
-  });
-}
-
 export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
   project,
+  sample,
   projects,
   locale,
   strings,
   onSelectProject,
+  onDeleteProject,
   onCreateBlankProject,
   onUpdateProject,
   onGoToStudio,
@@ -47,42 +35,33 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
   const [analyzing, setAnalyzing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    setRepoInput(project.repoUrl);
-    setErrorMsg('');
-    setStatusMsg('');
-  }, [project.id, project.repoUrl]);
-
-  const handleUploadFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    setErrorMsg('');
-    const picked = Array.from(files).slice(0, 6);
-    try {
-      const urls = await Promise.all(picked.map(readFileAsDataUrl));
-      onUpdateProject((prev) => ({
-        ...prev,
-        uploadedRawScreenshots: [...prev.uploadedRawScreenshots, ...urls].slice(0, 6),
-        updatedAtIso: new Date().toISOString(),
-      }));
-    } catch {
-      setErrorMsg(
-        locale === 'zh'
-          ? '无法读取该图片，请上传 PNG / JPG / WebP 文件。'
-          : 'Could not read image. Please upload PNG, JPG, or WebP.'
-      );
-    }
-  };
+  const [reading, setReading] = useState(false);
+  const zh = locale === 'zh';
+  const busy = analyzing || reading;
+  const canAnalyze = Boolean(
+    repoInput.trim() ||
+    appIdea.trim() ||
+    project.uploadedRawScreenshots.some((src) => src.startsWith('data:image/'))
+  );
 
   const handleAnalyze = async () => {
+    if (!canAnalyze || busy) return;
+    if (
+      (project.apple.description ||
+        project.googlePlay.fullDescription ||
+        project.harmonyOs.fullDescription) &&
+      !confirm(
+        zh
+          ? '重新分析将覆盖已有的商店文案。继续吗？'
+          : 'Replace the existing store copy with a new draft?'
+      )
+    )
+      return;
     setErrorMsg('');
     setStatusMsg('');
     setAnalyzing(true);
     try {
-      const uploadedDataUrls = project.uploadedRawScreenshots.filter((u) =>
-        u.startsWith('data:image/')
-      );
+      const uploadedDataUrls = project.uploadedRawScreenshots.filter((u) => u.startsWith('data:image/'));
       const resp = await fetch('/api/github/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -98,12 +77,8 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
       }
 
       const a = data.analysis;
-      const discovered: string[] = Array.isArray(data.discoveredImages)
-        ? data.discoveredImages
-        : [];
-      const slotHeadlines: { headline: string; subline: string }[] = Array.isArray(
-        a.slotHeadlines
-      )
+      const discovered: string[] = Array.isArray(data.discoveredImages) ? data.discoveredImages : [];
+      const slotHeadlines: { headline: string; subline: string }[] = Array.isArray(a.slotHeadlines)
         ? a.slotHeadlines
         : [];
 
@@ -111,21 +86,14 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
         const mergedRaw = [
           ...prev.uploadedRawScreenshots,
           ...discovered.filter((u) => !prev.uploadedRawScreenshots.includes(u)),
-        ].slice(0, 6);
+        ].slice(0, Math.max(5, prev.uploadedRawScreenshots.length));
 
-        const applyHeadlines = (
-          slots: ListingProject['apple']['screenshots'],
-          fallbackImg?: string
-        ) =>
+        const applyHeadlines = (slots: ListingProject['apple']['screenshots']) =>
           slots.map((slot, idx) => ({
             ...slot,
             headline: slotHeadlines[idx]?.headline || slot.headline,
             subline: slotHeadlines[idx]?.subline || slot.subline,
-            imageUrl:
-              discovered[idx] ||
-              uploadedDataUrls[idx] ||
-              fallbackImg ||
-              slot.imageUrl,
+            imageUrl: slot.imageUrl || mergedRaw[idx] || '',
           }));
 
         return {
@@ -134,12 +102,8 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
           slug: a.slug || prev.slug,
           repoUrl: repoInput.trim(),
           productType: a.productType === 'app' ? 'app' : 'game',
-          visualTrack:
-            a.visualTrack === 'app_editorial' ? 'app_editorial' : 'game_popout',
-          selectedTemplateId:
-            a.visualTrack === 'app_editorial'
-              ? 'tpl_editorial_glass'
-              : 'tpl_game_popout_vfx',
+          visualTrack: a.visualTrack === 'app_editorial' ? 'app_editorial' : 'game_popout',
+          selectedTemplateId: prev.selectedTemplateId,
           mcpPackageId: `pkg-${(a.slug || prev.slug).slice(0, 32)}`,
           sellingPoints:
             Array.isArray(a.sellingPoints) && a.sellingPoints.length > 0
@@ -160,10 +124,8 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
           googlePlay: {
             ...prev.googlePlay,
             title: a.googlePlay?.title || prev.googlePlay.title,
-            shortDescription:
-              a.googlePlay?.shortDescription || prev.googlePlay.shortDescription,
-            fullDescription:
-              a.googlePlay?.fullDescription || prev.googlePlay.fullDescription,
+            shortDescription: a.googlePlay?.shortDescription || prev.googlePlay.shortDescription,
+            fullDescription: a.googlePlay?.fullDescription || prev.googlePlay.fullDescription,
             whatsNew: a.googlePlay?.whatsNew || prev.googlePlay.whatsNew,
             category: a.googlePlay?.category || prev.googlePlay.category,
             screenshots: applyHeadlines(prev.googlePlay.screenshots),
@@ -171,12 +133,8 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
           harmonyOs: {
             ...prev.harmonyOs,
             appName: a.harmonyOs?.appName || prev.harmonyOs.appName,
-            briefIntro: (a.harmonyOs?.briefIntro || prev.harmonyOs.briefIntro).slice(
-              0,
-              17
-            ),
-            fullDescription:
-              a.harmonyOs?.fullDescription || prev.harmonyOs.fullDescription,
+            briefIntro: (a.harmonyOs?.briefIntro || prev.harmonyOs.briefIntro).slice(0, 17),
+            fullDescription: a.harmonyOs?.fullDescription || prev.harmonyOs.fullDescription,
             whatsNew: a.harmonyOs?.whatsNew || prev.harmonyOs.whatsNew,
             screenshots: applyHeadlines(prev.harmonyOs.screenshots),
           },
@@ -190,328 +148,139 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
           : `Extracted 3-platform kit for ${a.name}. Ready in Visual Studio.`
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Analysis failed');
+      setErrorMsg(
+        zh
+          ? '暂时无法生成文案。请检查仓库地址或素材后重试，也可以直接进入工作台编辑。'
+          : 'Could not create a draft. Check the repository or images and retry, or open the studio to edit manually.'
+      );
     } finally {
       setAnalyzing(false);
     }
   };
 
-  const appleHero = project.apple.screenshots[0]?.imageUrl;
-  const playFeature = project.googlePlay.featureGraphicUrl;
-  const harmonyHero = project.harmonyOs.screenshots[1]?.imageUrl || project.harmonyOs.screenshots[0]?.imageUrl;
-
+  const inputClass = 'w-full block mt-2 border border-slate-200 rounded-lg p-3 text-sm bg-slate-50';
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center py-2 sm:py-4">
-      {/* Left 5 Columns: Single-Responsibility Focused Intake */}
-      <div className="lg:col-span-5 space-y-6 animate-fade-up">
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-[11px] font-mono uppercase tracking-[0.14em] text-[var(--lc-light-text-muted)]">
-              {strings.eyebrow}
-            </span>
-            <div className="flex items-center gap-2">
-              <select
-                aria-label="Project Switcher"
-                value={project.id}
-                onChange={(e) => {
-                  onSelectProject(e.target.value);
-                  const found = projects.find((p) => p.id === e.target.value);
-                  if (found) setRepoInput(found.repoUrl);
-                }}
-                className="h-8 px-2.5 text-xs font-medium bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] rounded-lg text-[var(--lc-light-text)] focus:outline-none focus:border-[var(--lc-accent)] transition-colors"
-              >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={onCreateBlankProject}
-                className="h-8 px-2.5 text-xs font-medium bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] rounded-lg text-[var(--lc-light-text)] hover:bg-[var(--lc-light-surface-subtle)] hover:border-[var(--lc-light-border-strong)] transition-colors inline-flex items-center gap-1 shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                {strings.newProject}
-              </button>
-            </div>
-          </div>
-
-          <h1 className="text-3xl sm:text-[40px] font-bold tracking-tight text-[var(--lc-light-text)] leading-[1.12] font-display">
-            {strings.headline}
-          </h1>
-        </div>
-
-        {/* Clean Single-Purpose Intake Surface */}
-        <div className="bg-[var(--lc-light-surface)] rounded-2xl border border-[var(--lc-light-border)] p-5 space-y-4">
-          <div className="relative">
-            <FolderGit2
-              className="w-4 h-4 text-[var(--lc-light-text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2"
-              aria-hidden="true"
-            />
-            <input
-              type="url"
-              value={repoInput}
-              onChange={(e) => setRepoInput(e.target.value)}
-              placeholder={strings.repoPlaceholder}
-              className="w-full h-11 pl-10 pr-3.5 text-sm bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded-xl text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:bg-[var(--lc-light-surface)] focus:outline-none focus:border-[var(--lc-accent)] transition-colors"
-            />
-          </div>
-
-          <input
-            type="text"
-            value={appIdea}
-            onChange={(e) => setAppIdea(e.target.value)}
-            placeholder={strings.ideaPlaceholder}
-            className="w-full h-10 px-3.5 text-sm bg-[var(--lc-light-bg)] border border-[var(--lc-light-border)] rounded-xl text-[var(--lc-light-text)] placeholder:text-[var(--lc-light-text-muted)] focus:bg-[var(--lc-light-surface)] focus:outline-none focus:border-[var(--lc-accent)] transition-colors"
-          />
-
-          {/* Compact Visual Dropzone + Thumbnail Filmstrip */}
-          <div className="space-y-3">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              multiple
-              className="hidden"
-              onChange={(e) => void handleUploadFiles(e.target.files)}
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="w-full py-4 px-4 rounded-xl border border-dashed border-[var(--lc-light-border-strong)] bg-[var(--lc-light-bg)] hover:bg-[var(--lc-light-surface-subtle)] hover:border-[var(--lc-accent)] transition-colors flex items-center justify-center gap-2.5 text-xs font-medium text-[var(--lc-light-text)]"
-            >
-              <ImagePlus className="w-4 h-4 text-[var(--lc-light-text)]" aria-hidden="true" />
-              <span>{strings.uploadTitle}</span>
-              <span className="font-mono text-[var(--lc-light-text-muted)] tabular-nums">
-                ({project.uploadedRawScreenshots.length}/6)
-              </span>
-            </button>
-
-            {project.uploadedRawScreenshots.length > 0 && (
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                {project.uploadedRawScreenshots.map((src, idx) => (
-                  <div
-                    key={`${src.slice(0, 24)}_${idx}`}
-                    className="relative group w-12 h-20 rounded-lg overflow-hidden border border-[var(--lc-light-border)] bg-[var(--lc-light-surface-subtle)] shrink-0"
-                  >
-                    <SafeImage
-                      src={src}
-                      alt={`Raw screen ${idx + 1}`}
-                      className="w-full h-full object-cover"
-                    />
-                    <button
-                      type="button"
-                      aria-label="Remove screenshot"
-                      onClick={() =>
-                        onUpdateProject((prev) => ({
-                          ...prev,
-                          uploadedRawScreenshots: prev.uploadedRawScreenshots.filter(
-                            (_, i) => i !== idx
-                          ),
-                        }))
-                      }
-                      className="absolute top-1 right-1 w-5 h-5 rounded-full bg-[var(--lc-dark-bg)]/80 text-[var(--lc-dark-text)] opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center"
-                    >
-                      <Trash2 className="w-2.5 h-2.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {errorMsg && (
-            <div
-              role="alert"
-              className="p-2.5 rounded-lg bg-[var(--lc-light-surface-subtle)] border border-[var(--lc-light-border-strong)] text-xs text-[var(--lc-light-text)] flex items-center gap-2"
-            >
-              <span
-                className="w-1.5 h-1.5 rounded-full bg-[var(--lc-status-err)] shrink-0"
-                aria-hidden="true"
-              />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {statusMsg && (
-            <div className="p-2.5 rounded-lg bg-[var(--lc-light-surface-subtle)] border border-[var(--lc-light-border)] text-xs text-[var(--lc-light-text)] flex items-center gap-2">
-              <span
-                className="w-1.5 h-1.5 rounded-full bg-[var(--lc-status-ok)] shrink-0"
-                aria-hidden="true"
-              />
-              <span>{statusMsg}</span>
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2.5 pt-1">
-            <button
-              type="button"
-              disabled={analyzing}
-              onClick={handleAnalyze}
-              className="flex-1 h-11 px-4 rounded-xl bg-[var(--lc-accent)] hover:bg-[var(--lc-dark-surface-hover)] disabled:opacity-60 text-[var(--lc-accent-contrast)] text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2"
-            >
-              {analyzing ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  {strings.analyzingCta}
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4" aria-hidden="true" />
-                  {strings.analyzeCta}
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onGoToStudio}
-              className="h-11 px-4 rounded-xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border-strong)] hover:bg-[var(--lc-light-surface-subtle)] text-[var(--lc-light-text)] text-sm font-medium transition-colors inline-flex items-center gap-1.5 shrink-0"
-            >
-              {strings.openStudio}
-              <ArrowRight className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Right 7 Columns: Matte Architectural Dark Stage (Motion > Image > Icon > Text) */}
-      <div className="lg:col-span-7">
-        <div
-          onClick={onGoToStudio}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onGoToStudio();
-            }
-          }}
-          className="relative rounded-3xl border border-[var(--lc-dark-border)] bg-[var(--lc-dark-bg)] p-6 sm:p-8 overflow-hidden cursor-pointer group min-h-[470px] flex flex-col justify-between transition-colors hover:border-[var(--lc-dark-border-strong)]"
+    <div className="max-w-[740px] mx-auto sm:py-6 animate-fade-up space-y-6">
+      <div className="flex flex-wrap gap-3 justify-between items-center">
+        <select
+          disabled={busy}
+          aria-label={zh ? '切换项目' : 'Switch project'}
+          value={project.id}
+          onChange={(e) => onSelectProject(e.target.value)}
+          className="max-w-[60%] text-lg font-semibold bg-transparent py-2 truncate"
         >
-          {/* Subtle monochrome architectural scanline motion */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-28 animate-scan-sweep"
-            style={{
-              background:
-                'linear-gradient(to bottom, color-mix(in srgb, var(--lc-dark-text) 4%, transparent), transparent)',
-            }}
-          />
-
-          {/* Top Bar inside Stage: App Icon + Title + Interactive Arrow */}
-          <div className="relative z-10 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-[12px] overflow-hidden border border-[var(--lc-dark-border-strong)] shrink-0 bg-[var(--lc-dark-surface)]">
-                <SafeImage
-                  src={project.apple.iconUrl}
-                  alt={project.apple.title}
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div>
-                <div className="text-sm font-bold text-[var(--lc-dark-text)] leading-tight">
-                  {project.apple.title}
-                </div>
-                <div className="text-xs text-[var(--lc-dark-text-muted)] mt-0.5">
-                  {project.apple.subtitle}
-                </div>
-              </div>
-            </div>
-            <span
-              aria-hidden="true"
-              className="w-9 h-9 rounded-full bg-[var(--lc-dark-surface)] group-hover:bg-[var(--lc-dark-surface-hover)] border border-[var(--lc-dark-border)] text-[var(--lc-dark-text)] inline-flex items-center justify-center transition-colors"
-            >
-              <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
-            </span>
-          </div>
-
-          {/* Animated Floating 3-Platform Composition */}
-          <div className="relative z-10 grid grid-cols-12 gap-4 items-end mt-6">
-            {/* Apple 6.3" Dynamic Island Frame (Floating) */}
-            <div className="col-span-5 animate-float-slow">
-              <div className="relative rounded-[22px] overflow-hidden border border-[var(--lc-dark-border-strong)] bg-[var(--lc-dark-surface)] aspect-[9/16]">
-                <div className="absolute top-2 left-1/2 -translate-x-1/2 z-10 w-14 h-3.5 rounded-full bg-[var(--lc-dark-bg)]/90" />
-                <SafeImage
-                  src={appleHero}
-                  alt="Apple 6.3 preview"
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-[var(--lc-dark-bg)]/85 via-[var(--lc-dark-bg)]/35 to-transparent">
-                  <div className="text-xs font-bold text-[var(--lc-dark-text)] leading-tight line-clamp-1">
-                    {project.apple.screenshots[0]?.headline}
-                  </div>
-                  <div className="text-[10px] text-[var(--lc-dark-text-muted)] font-mono mt-0.5">
-                    {strings.stageApple}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Right Stack: Google Play 1024x500 Feature Graphic + HarmonyOS Card */}
-            <div className="col-span-7 space-y-4">
-              {/* Google Play 1024x500 Feature Graphic */}
-              <div className="animate-float-delayed rounded-2xl overflow-hidden border border-[var(--lc-dark-border-strong)] bg-[var(--lc-dark-surface)] relative aspect-[1024/500]">
-                <SafeImage
-                  src={playFeature}
-                  alt="Google Play Feature Graphic"
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div className="w-9 h-9 rounded-full bg-[var(--lc-dark-bg)]/60 border border-[var(--lc-dark-border-strong)] backdrop-blur-sm flex items-center justify-center text-[var(--lc-dark-text)] text-xs pl-0.5">
-                    ▶
-                  </div>
-                </div>
-                <div className="absolute inset-x-0 bottom-0 px-3 py-1.5 bg-gradient-to-t from-[var(--lc-dark-bg)]/80 to-transparent flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-[var(--lc-dark-text)]">
-                    Google Play
-                  </span>
-                  <span className="text-[10px] font-mono text-[var(--lc-dark-text-muted)]">
-                    {strings.stagePlay}
-                  </span>
-                </div>
-              </div>
-
-              {/* HarmonyOS AppGallery + Interactive Studio Cue */}
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-xl overflow-hidden border border-[var(--lc-dark-border)] bg-[var(--lc-dark-surface)] relative aspect-[4/3]">
-                  <SafeImage
-                    src={harmonyHero}
-                    alt="HarmonyOS AppGallery preview"
-                    className="w-full h-full object-cover"
-                  />
-                  <div className="absolute inset-x-0 bottom-0 px-2.5 py-1.5 bg-gradient-to-t from-[var(--lc-dark-bg)]/85 to-transparent">
-                    <div className="text-[11px] font-semibold text-[var(--lc-dark-text)] truncate">
-                      {project.harmonyOs.appName}
-                    </div>
-                    <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)] truncate">
-                      {strings.stageHarmony}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-[var(--lc-dark-border)] bg-[var(--lc-dark-surface)] p-3 flex flex-col justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--lc-dark-text)]">
-                    <Sparkles className="w-3.5 h-3.5 text-[var(--lc-dark-text-muted)]" aria-hidden="true" />
-                    <span>Gemini + Banana 3</span>
-                  </div>
-                  <div className="space-y-1.5 mt-2">
-                    <div className="h-1 w-4/5 rounded-full bg-[var(--lc-dark-border)] overflow-hidden">
-                      <div className="h-full w-3/4 bg-[var(--lc-dark-text)] rounded-full" />
-                    </div>
-                    <div className="text-[11px] text-[var(--lc-dark-text-muted)] leading-snug">
-                      {locale === 'zh'
-                        ? '点击画布进入 Gemini 对话改图'
-                        : 'Click to edit frames with Gemini chat'}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        <button
+          disabled={busy}
+          className="flex gap-2 items-center text-sm"
+          onClick={onCreateBlankProject}
+        >
+          <Plus size={16} />
+          {strings.newProject}
+        </button>
       </div>
+      {sample ? (
+        <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+          <p>
+            {zh
+              ? '当前是示例项目。新建项目后，可以用公开仓库或产品介绍生成商店文案。'
+              : 'This is a sample. Start a project to draft a listing from a repository or product notes.'}
+          </p>
+          <button onClick={onGoToStudio} className="text-blue-600 font-semibold text-sm">
+            {zh ? '只制作宣传图，直接上传截图' : 'Upload screenshots for artwork'}
+          </button>
+        </section>
+      ) : (
+        <>
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 space-y-4">
+            <h2 className="flex items-center gap-2 text-base font-semibold">
+              <FolderGit2 size={18} />
+              {zh ? '从项目资料生成文案' : 'Draft a listing from your project'}
+            </h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {zh
+                ? '使用 GitHub 仓库、产品说明或截图生成初稿。开始时，相关内容将发送到服务端分析。'
+                : 'Use a GitHub repository, product notes or uploaded images. Generating a draft sends these materials to the server for analysis.'}
+            </p>
+            <label className="block text-sm">
+              {zh ? '公开仓库' : 'Public repository'}
+              <input
+                type="url"
+                value={repoInput}
+                disabled={busy}
+                placeholder={strings.repoPlaceholder}
+                className={inputClass}
+                onChange={(e) => setRepoInput(e.target.value)}
+              />
+            </label>
+            <label className="block text-sm">
+              {zh ? '产品说明' : 'Product notes'}
+              <textarea
+                rows={3}
+                value={appIdea}
+                disabled={busy}
+                placeholder={strings.ideaPlaceholder}
+                className={inputClass}
+                onChange={(e) => setAppIdea(e.target.value)}
+              />
+            </label>
+            <button
+              disabled={busy || !canAnalyze}
+              onClick={handleAnalyze}
+              className="border border-slate-200 disabled:opacity-45 rounded-xl px-4 py-2.5 inline-flex gap-2 items-center font-medium text-sm hover:bg-white/5"
+            >
+              {analyzing && <Loader2 className="animate-spin" size={16} />}
+              {analyzing ? strings.analyzingCta : strings.analyzeCta}
+            </button>
+            {errorMsg && (
+              <p role="alert" className="text-sm text-red-700">
+                {errorMsg}
+              </p>
+            )}
+            {statusMsg && (
+              <p role="status" className="text-sm text-green-700">
+                {statusMsg}
+              </p>
+            )}
+          </section>
+          <details className="rounded-2xl border border-slate-200 bg-white p-5">
+            <summary className="cursor-pointer text-sm font-medium">
+              {zh ? '管理原始截图' : 'Manage source screenshots'} ·{' '}
+              {project.uploadedRawScreenshots.length}
+            </summary>
+            <p className="text-sm text-slate-600 my-3">
+              {zh
+                ? '更新原图会保留已单独编辑的图片。'
+                : 'Edited artwork stays in place when sources change.'}
+            </p>
+            <ImagePicker
+              zh={zh}
+              busy={busy}
+              setBusy={setReading}
+              images={project.uploadedRawScreenshots}
+              onChange={(images) => onUpdateProject((prev) => setSources(prev, images))}
+            />
+          </details>
+          <button
+            className="inline-flex items-center gap-2 text-blue-600 text-sm font-semibold"
+            disabled={busy}
+            onClick={onGoToStudio}
+          >
+            {zh ? '继续制作宣传图' : 'Continue to artwork'}
+            <ArrowRight size={16} />
+          </button>
+        </>
+      )}
+      {onDeleteProject && (
+        <button disabled={busy} onClick={onDeleteProject} className="md:hidden text-red-700 text-sm">
+          {zh ? '删除当前项目' : 'Delete this project'}
+        </button>
+      )}
     </div>
   );
 };

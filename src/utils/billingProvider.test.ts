@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   BILLING_SKUS,
+  checkoutAvailable,
   getActiveBillingProvider,
   parseCreemWebhook,
   parseDodoWebhook,
@@ -140,4 +141,12 @@ test('McpKeyStore.topUpCredits credits balance idempotently without double-count
   } finally {
     if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
   }
+});
+
+test('checkout needs both a webhook secret and an exact product mapping', () => {
+  const env = { CREEM_API_KEY: 'test', CREEM_PRODUCT_PACK_10: 'indie' };
+  assert.equal(checkoutAvailable('pack_10', env), false);
+  const ready = { ...env, CREEM_WEBHOOK_SECRET: 'test' };
+  assert.equal(checkoutAvailable('pack_10', ready), true);
+  assert.equal(checkoutAvailable('pack_30', ready), false);
 });

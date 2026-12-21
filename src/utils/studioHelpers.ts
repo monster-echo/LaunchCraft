@@ -240,13 +240,13 @@ export function applyStudioChatPatch(
           title: copyPatch.title ? copyPatch.title.slice(0, 30) : next.apple.title,
           subtitle: copyPatch.subtitle ? copyPatch.subtitle.slice(0, 30) : next.apple.subtitle,
           screenshots:
-            target.kind === 'screenshot' && (copyPatch.headline || copyPatch.subline)
+            target.kind === 'screenshot' && (copyPatch.headline !== undefined || copyPatch.subline !== undefined)
               ? next.apple.screenshots.map((s) =>
                   s.slotIndex === target.slotIndex
                     ? {
                         ...s,
-                        headline: copyPatch.headline || s.headline,
-                        subline: copyPatch.subline || s.subline,
+                        headline: copyPatch.headline ?? s.headline,
+                        subline: copyPatch.subline ?? s.subline,
                       }
                     : s
                 )
@@ -263,13 +263,13 @@ export function applyStudioChatPatch(
             ? copyPatch.shortDescription.slice(0, 80)
             : next.googlePlay.shortDescription,
           screenshots:
-            target.kind === 'screenshot' && (copyPatch.headline || copyPatch.subline)
+            target.kind === 'screenshot' && (copyPatch.headline !== undefined || copyPatch.subline !== undefined)
               ? next.googlePlay.screenshots.map((s) =>
                   s.slotIndex === target.slotIndex
                     ? {
                         ...s,
-                        headline: copyPatch.headline || s.headline,
-                        subline: copyPatch.subline || s.subline,
+                        headline: copyPatch.headline ?? s.headline,
+                        subline: copyPatch.subline ?? s.subline,
                       }
                     : s
                 )
@@ -286,13 +286,13 @@ export function applyStudioChatPatch(
             ? copyPatch.briefIntro.slice(0, 17)
             : next.harmonyOs.briefIntro,
           screenshots:
-            target.kind === 'screenshot' && (copyPatch.headline || copyPatch.subline)
+            target.kind === 'screenshot' && (copyPatch.headline !== undefined || copyPatch.subline !== undefined)
               ? next.harmonyOs.screenshots.map((s) =>
                   s.slotIndex === target.slotIndex
                     ? {
                         ...s,
-                        headline: copyPatch.headline || s.headline,
-                        subline: copyPatch.subline || s.subline,
+                        headline: copyPatch.headline ?? s.headline,
+                        subline: copyPatch.subline ?? s.subline,
                       }
                     : s
                 )

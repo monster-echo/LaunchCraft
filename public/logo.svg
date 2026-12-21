@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1048 200">
+  <title>LaunchCraft</title>
+  <g transform="scale(1.5625)">
+  <defs>
+    <linearGradient id="wing" x1="38" y1="6" x2="77" y2="73" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#28E1FA"/>
+      <stop offset="1" stop-color="#00A9FF"/>
+    </linearGradient>
+    <linearGradient id="body" x1="110" y1="39" x2="27" y2="115" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#087CFF"/>
+      <stop offset=".56" stop-color="#155DFC"/>
+      <stop offset="1" stop-color="#103EDB"/>
+    </linearGradient>
+  </defs>
+  <path fill="#1239B6" d="M27 49 8 51C1 52 0 58 5 64L24 85Q25.5 87 28 86L46 77Z"/>
+  <path fill="#155DFC" d="M53 32 22 26C14 25 11 32 15 39L40 80.2 61 70.4Z"/>
+  <path fill="url(#wing)" d="M54 73.7 35 19C32 9 38 4 47 7Q67 13 85 21C91 24 93 28 91 35L82 61.5Q69 66.5 54 73.7Z"/>
+  <path fill="url(#body)" d="M82 61.5C98 39 102 37 126 42 94 52 121 81 81 92 55 99 36 106 15 122L40 88Q41.5 86 44 85L71 74 51 98 98 57Q90 58.5 82 61.5Z"/>
+  </g>
+  <g transform="translate(230 47)" fill="#0B1830" fill-rule="evenodd">
+  <path d="M0 5H23V85H66L58 105H0Z"/>
+  <path id="a" d="M101 29Q116 29 123 40V31H145V105H123V96Q116 107 101 107C80 107 67 90 67 68S80 29 101 29ZM106 48C96 48 89 56 89 68S96 88 106 88 124 80 124 68 116 48 106 48Z"/>
+  <path d="M156 31H178V73Q178 88 191 88C200 88 206 81 206 70V31H228V105H207V95Q199 107 183 107Q156 107 156 76Z"/>
+  <path d="M240 31H261V41Q269 29 285 29Q312 29 312 60V105H290V63Q290 48 277 48C268 48 262 55 262 66V105H240Z"/>
+  <path d="M393 55 373 61C371 53 366 48 357 48 347 48 341 56 341 68S347 88 357 88C366 88 371 83 373 75L393 81C389 97 376 107 357 107 334 107 319 91 319 68S334 29 357 29C376 29 389 39 393 55Z"/>
+  <path d="M401 2H423V41Q430 29 446 29Q473 29 473 60V105H451V63Q451 48 438 48C429 48 423 55 423 66V105H401Z"/>
+  <path d="M578 34 557 42C553 31 544 24 531 24 514 24 504 37 504 55S514 86 531 86C544 86 553 79 557 68L578 76C571 95 554 107 531 107 501 107 480 85 480 55S501 3 531 3C554 3 571 15 578 34Z"/>
+  <path d="M586 31H607V44Q614 28 633 30V52C616 50 608 57 608 74V105H586Z"/>
+  <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#a" x="569"/>
+  <path d="M731 105V49H720V31H731V29Q731 0 761 0H770V19H764Q753 19 753 30V31H777V15L799 6V31H817V49H799V78Q799 87 808 87H817V105Q812 106 804 106Q777 106 777 80V49H753V105Z"/>
+  </g>
+</svg>

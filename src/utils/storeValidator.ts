@@ -243,14 +243,14 @@ export function validateListingProject(project: ListingProject): ValidationSumma
     `${a.description} ${a.whatsNew}`,
     APPLE_CROSS_STORE_WORDS
   );
-  if (a.description.length > 4000) {
+  if (!a.description.trim() || a.description.length > 4000) {
     push(
       'apple_desc',
       'apple',
       'metadata',
       'FAIL',
       'Apple 完整介绍 ≤ 4000 字符',
-      `当前 ${a.description.length}/4000 字符`,
+      a.description.trim() ? `当前 ${a.description.length}/4000 字符` : '请填写应用描述',
       'apple.description'
     );
   } else if (appleCrossMatches.length > 0) {
@@ -276,8 +276,9 @@ export function validateListingProject(project: ListingProject): ValidationSumma
   }
 
   // Apple Icon & Assets
-  if (a.iconHasAlpha || a.iconPreRounded || a.iconPromoBadges) {
+  if (!a.iconUrl || a.iconHasAlpha || a.iconPreRounded || a.iconPromoBadges) {
     const reasons: string[] = [];
+    if (!a.iconUrl) reasons.push('请添加应用图标');
     if (a.iconHasAlpha) reasons.push('包含 Alpha 透明通道');
     if (a.iconPreRounded) reasons.push('手动预裁圆角');
     if (a.iconPromoBadges) reasons.push('包含促销角标/假五星');
@@ -303,7 +304,7 @@ export function validateListingProject(project: ListingProject): ValidationSumma
   }
 
   // Apple 6.3" Dynamic Island Screenshots
-  const aShots = a.screenshots;
+  const aShots = a.screenshots.filter(s => s.imageUrl);
   const hasValid63 = aShots.length >= 1 && aShots.every((s) => {
     const isP = APPLE_6_3_VALID_PORTRAIT.some((d) => d.w === s.width && d.h === s.height);
     const isL = APPLE_6_3_VALID_LANDSCAPE.some((d) => d.w === s.width && d.h === s.height);
@@ -315,7 +316,8 @@ export function validateListingProject(project: ListingProject): ValidationSumma
 
   if (!hasValid63 || appleShotAlpha || appleBakedUi) {
     const reasons: string[] = [];
-    if (!hasValid63) reasons.push('未全部匹配 6.3" 灵动岛像素（1206×2622 或 1179×2556）');
+    if (!aShots.length) reasons.push('请添加应用截图');
+    else if (!hasValid63) reasons.push('未全部匹配 6.3" 灵动岛像素（1206×2622 或 1179×2556）');
     if (appleShotAlpha) reasons.push('截图含 Alpha 透明通道');
     if (appleBakedUi) reasons.push('烤死假商店 UI/假五星角标');
     push(
@@ -540,14 +542,14 @@ export function validateListingProject(project: ListingProject): ValidationSumma
     );
   }
 
-  if (gp.fullDescription.length > 4000) {
+  if (!gp.fullDescription.trim() || gp.fullDescription.length > 4000) {
     push(
       'play_full_desc',
       'google_play',
       'metadata',
       'FAIL',
       'Google Play 完整说明 ≤ 4000 字符',
-      `当前 ${gp.fullDescription.length}/4000 字符`,
+      gp.fullDescription.trim() ? `当前 ${gp.fullDescription.length}/4000 字符` : '请填写应用描述',
       'googlePlay.fullDescription'
     );
   } else {
@@ -564,8 +566,9 @@ export function validateListingProject(project: ListingProject): ValidationSumma
 
   // Feature Graphic 1024x500
   const fgValidSize = gp.featureGraphicWidth === 1024 && gp.featureGraphicHeight === 500;
-  if (!fgValidSize || gp.featureGraphicHasAlpha || gp.featureGraphicHasDeviceMockup) {
+  if (!gp.featureGraphicUrl || !fgValidSize || gp.featureGraphicHasAlpha || gp.featureGraphicHasDeviceMockup) {
     const reasons: string[] = [];
+    if (!gp.featureGraphicUrl) reasons.push('请添加置顶大图');
     if (!fgValidSize) reasons.push(`尺寸 ${gp.featureGraphicWidth}×${gp.featureGraphicHeight} 必须为 1024×500`);
     if (gp.featureGraphicHasAlpha) reasons.push('含 Alpha 透明通道');
     if (gp.featureGraphicHasDeviceMockup) reasons.push('包含手机壳模型（no_device_mockups: true）');
@@ -591,7 +594,7 @@ export function validateListingProject(project: ListingProject): ValidationSumma
   }
 
   // Google Play Phone Screenshots
-  const gpShots = gp.screenshots;
+  const gpShots = gp.screenshots.filter(s => s.imageUrl);
   const gpHasCompetitorFrame = gpShots.some((s) => s.hasCompetitorFrame);
   const gpHasAlpha = gpShots.some((s) => s.hasAlpha);
   const gpBadRatio = gpShots.some((s) => {
@@ -628,7 +631,9 @@ export function validateListingProject(project: ListingProject): ValidationSumma
   }
 
   // Adaptive Icon Foreground
-  if (gp.adaptiveForegroundRatio < 58 || gp.adaptiveForegroundRatio > 66) {
+  if (!gp.iconUrl) {
+    push('play_adaptive_icon', 'google_play', 'assets', 'FAIL', 'Google Play 应用图标', '请添加应用图标', 'googlePlay.iconUrl');
+  } else if (gp.adaptiveForegroundRatio < 58 || gp.adaptiveForegroundRatio > 66) {
     push(
       'play_adaptive_icon',
       'google_play',
@@ -862,6 +867,9 @@ export function validateListingProject(project: ListingProject): ValidationSumma
     const foundSuperlatives = findMatchesCaseInsensitive(hmAllCopy, HARMONY_BANNED_SUPERLATIVES);
     const foundCrossStore = findMatchesCaseInsensitive(hmAllCopy, CROSS_STORE_WORDS);
 
+    if (!hm.fullDescription.trim()) {
+      push('harmony_description', 'harmonyos', 'metadata', 'FAIL', '鸿蒙完整介绍', '请填写应用描述', 'harmonyOs.fullDescription');
+    }
     if (foundSuperlatives.length > 0 || foundCrossStore.length > 0) {
       const msgs: string[] = [];
       if (foundSuperlatives.length > 0) msgs.push(`违禁极限词：${foundSuperlatives.join('、')}`);
@@ -888,10 +896,12 @@ export function validateListingProject(project: ListingProject): ValidationSumma
     }
 
     // HarmonyOS Assets
-    const hmCompetitor = hm.screenshots.some((s) => s.hasCompetitorFrame);
-    if (hm.screenshots.length < 3 || hm.screenshots.length > 10 || hmCompetitor || hm.iconAnimated || hm.iconPromoBadges) {
+    const hmShots = hm.screenshots.filter(s => s.imageUrl);
+    const hmCompetitor = hmShots.some((s) => s.hasCompetitorFrame);
+    if (!hm.iconUrl || hmShots.length < 3 || hmShots.length > 10 || hmCompetitor || hm.iconAnimated || hm.iconPromoBadges) {
       const reasons: string[] = [];
-      if (hm.screenshots.length < 3 || hm.screenshots.length > 10) reasons.push(`需 3–10 张截图（当前 ${hm.screenshots.length} 张）`);
+      if (hmShots.length < 3 || hmShots.length > 10) reasons.push(`需 3–10 张截图（当前 ${hmShots.length} 张）`);
+      if (!hm.iconUrl) reasons.push('请添加应用图标');
       if (hmCompetitor) reasons.push('截图含 iPhone 灵动岛等竞品外框');
       if (hm.iconAnimated) reasons.push('图标必须为静态图');
       if (hm.iconPromoBadges) reasons.push('图标含红点/VIP/Hot 等诱导角标');
@@ -911,7 +921,7 @@ export function validateListingProject(project: ListingProject): ValidationSumma
         'assets',
         'PASS',
         '鸿蒙图标与截图素材规范',
-        `${hm.screenshots.length} 张 1080×1920 静态截图，无竞品外框与诱导角标`,
+        `${hmShots.length} 张 1080×1920 静态截图，无竞品外框与诱导角标`,
         'harmonyOs.screenshots'
       );
     }
@@ -1050,7 +1060,7 @@ export function buildListingPackageJson(project: ListingProject, baseOrigin = ''
             height: 2950,
             has_alpha: false,
           },
-          iphone_6_3_medium: project.apple.screenshots.map((s) => ({
+          iphone_6_3_medium: project.apple.screenshots.filter(s => s.imageUrl).map((s) => ({
             slot: s.slotIndex,
             funnel_role: s.funnelRole,
             headline: s.headline,
@@ -1098,7 +1108,7 @@ export function buildListingPackageJson(project: ListingProject, baseOrigin = ''
             has_alpha: project.googlePlay.featureGraphicHasAlpha,
             no_device_mockups: !project.googlePlay.featureGraphicHasDeviceMockup,
           },
-          phone_screenshots: project.googlePlay.screenshots.map((s) => ({
+          phone_screenshots: project.googlePlay.screenshots.filter(s => s.imageUrl).map((s) => ({
             slot: s.slotIndex,
             headline: s.headline,
             path: `google_play/phone/slot_${s.slotIndex}_${s.width}x${s.height}.png`,
@@ -1136,7 +1146,7 @@ export function buildListingPackageJson(project: ListingProject, baseOrigin = ''
                 animated: project.harmonyOs.iconAnimated,
                 promo_badges: project.harmonyOs.iconPromoBadges,
               },
-              phone_screenshots: project.harmonyOs.screenshots.map((s) => ({
+              phone_screenshots: project.harmonyOs.screenshots.filter(s => s.imageUrl).map((s) => ({
                 slot: s.slotIndex,
                 headline: s.headline,
                 path: `harmonyos/phone/slot_${s.slotIndex}_${s.width}x${s.height}.png`,

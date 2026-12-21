@@ -1,820 +1,408 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { showcaseStyles, type VisualStyle } from '../data/visualStyles';
+import type { FrameStyle } from '../utils/frameStyles';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
-  Check,
-  Copy,
+  ChevronDown,
   Globe,
-  Layers,
-  Mail,
-  MoveHorizontal,
-  ScanSearch,
-  Terminal,
+  LayoutGrid,
+  Menu,
+  Pause,
+  Play,
+  X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { Locale, StudioStrings } from '../i18n/dictionary';
-import type { StoreTemplate } from '../types/storeListing';
-import { CURATED_TEMPLATES, SCREWOUT_REAL_ASSETS } from '../data/presets';
-import type { PlanId } from '../utils/studioHelpers';
-import { SafeImage } from './SafeImage';
+import type { Locale } from '../i18n/dictionary';
 import { PricingView } from './PricingView';
+import './landing.css';
+import { Workflow } from './Workflow';
 
 interface LandingPageProps {
   user: User | null;
   authLoading: boolean;
   authError: string;
   locale: Locale;
-  activePlan: PlanId | null;
-  templates?: StoreTemplate[];
-  pricingStrings: StudioStrings['pricing'];
   onToggleLocale: () => void;
   onGoogleSignIn: () => void;
-  onEnterStudio: (templateId?: string) => void;
-  onBrowseTemplates?: () => void;
-  onSelectPlan: (planId: PlanId) => void;
+  onPricingSignIn: () => void;
+  onEnterStudio: () => void;
+  onStyle:(reference:VisualStyle)=>void;
+  onBrowseTemplates: () => void;
+  onNew: () => void;
+  onUseFrame: (style: FrameStyle) => void;
   onDismissError: () => void;
+  returning: boolean;
 }
 
-const INDIE_CONTACT_EMAIL = 'rwecho@live.com';
-const INDIE_GITHUB_URL = 'https://github.com/monster-echo/LaunchCraft';
-const HERO_BEFORE_IMG = SCREWOUT_REAL_ASSETS.slot1;
-const HERO_AFTER_IMG = SCREWOUT_REAL_ASSETS.slot1Remake;
+const posters = [
+  ['travel', 'Explore the Alps', '探索阿尔卑斯山'],
+  ['run', 'Run your world', '运动跑步'],
+  ['cook', 'Cook with what you have', '食谱'],
+  ['calm', 'A moment to pause', '正念冥想'],
+  ['music', 'Feel every beat', '音乐播放器'],
+  ['finance', 'Money in motion', '个人财务'],
+];
 
-const CATEGORY_EN_MAP: Record<string, string> = {
-  '休闲益智游戏': 'Puzzle Games',
-  '社交棋盘游戏': 'Board Games',
-  '动作竞技游戏': 'Action Games',
-  '策略生存 SLG': 'Strategy SLG',
-  '休闲跑酷游戏': 'Arcade Runner',
-  '学习与习惯养成': 'Education & Habit',
-  '效率与 AI 工具': 'Productivity & AI',
-  '金融与运动健康': 'Finance & Fitness',
-  '视频与创作工具': 'Photo & Video',
-  '健康与生活方式': 'Health & Lifestyle',
-};
-
-function formatTemplateCategory(tpl: StoreTemplate, locale: Locale): string {
-  if (locale === 'zh') return tpl.category;
-  if (tpl.realListing?.primaryGenre && !/[\u4e00-\u9fff]/.test(tpl.realListing.primaryGenre)) {
-    return tpl.realListing.primaryGenre;
+function Showcase({ zh,onStyle }: { zh: boolean;onStyle:LandingPageProps['onStyle'] }) {
+  const [center, setCenter] = useState(0);
+  const [paused, setPaused] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [over, setOver] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const stage = useRef<HTMLDivElement>(null);
+  const drag = useRef<number | null>(null);
+  const moved = useRef(false);
+  const n = posters.length;
+  function move(step: number) {
+    setPaused(true);
+    setCenter((i) => i + step);
   }
-  const mapped = CATEGORY_EN_MAP[tpl.category];
-  if (mapped) return mapped;
-  if (/[\u4e00-\u9fff]/.test(tpl.category)) {
-    return tpl.sector === 'game' ? 'Games' : 'Apps';
-  }
-  return tpl.category;
-}
-
-interface HeroCompareStageProps {
-  beforeTag: string;
-  afterTag: string;
-  dragHint: string;
-}
-
-const HeroCompareStage: React.FC<HeroCompareStageProps> = React.memo(
-  ({ beforeTag, afterTag, dragHint }) => {
-    const stageRef = useRef<HTMLDivElement | null>(null);
-    const draggingRef = useRef(false);
-
-    useEffect(() => {
-      const el = stageRef.current;
-      if (!el) return;
-      el.style.setProperty('--split-pos', '52%');
-
-      const mediaQuery =
-        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-          ? window.matchMedia('(prefers-reduced-motion: reduce)')
-          : null;
-      if (mediaQuery?.matches) return;
-
-      let raf = 0;
-      const start = performance.now();
-      const tick = (now: number) => {
-        if (!draggingRef.current && stageRef.current) {
-          const elapsed = (now - start) / 1000;
-          const next = 50 + Math.sin(elapsed * 0.75) * 22;
-          stageRef.current.style.setProperty('--split-pos', `${next.toFixed(2)}%`);
-        }
-        raf = requestAnimationFrame(tick);
-      };
-      raf = requestAnimationFrame(tick);
-      return () => cancelAnimationFrame(raf);
-    }, []);
-
-    const updateSplitFromPointer = (clientX: number) => {
-      const el = stageRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0) return;
-      const pct = Math.max(8, Math.min(92, ((clientX - rect.left) / rect.width) * 100));
-      el.style.setProperty('--split-pos', `${pct.toFixed(2)}%`);
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(stage.current!);
+    const mq = matchMedia('(prefers-reduced-motion: reduce)');
+    const reduce = () => {
+      if (mq.matches) setPaused(true);
     };
-
-    return (
-      <div className="relative w-full max-w-[420px]">
-        <div
-          ref={stageRef}
-          style={{ '--split-pos': '52%' } as React.CSSProperties}
-          onPointerDown={(e) => {
-            e.currentTarget.setPointerCapture(e.pointerId);
-            draggingRef.current = true;
-            updateSplitFromPointer(e.clientX);
-          }}
-          onPointerMove={(e) => {
-            if (!draggingRef.current) return;
-            updateSplitFromPointer(e.clientX);
-          }}
-          onPointerUp={() => {
-            draggingRef.current = false;
-          }}
-          onPointerCancel={() => {
-            draggingRef.current = false;
-          }}
-          className="relative mx-auto w-[270px] sm:w-[296px] max-w-full aspect-[9/16] rounded-[24px] overflow-hidden border border-[var(--lc-dark-border-strong)] bg-[var(--lc-dark-surface)] select-none cursor-ew-resize touch-none"
-        >
-          <SafeImage
-            src={HERO_AFTER_IMG}
-            alt="LaunchCraft Banana 3 Commercial Remake"
-            className="absolute inset-0 w-full h-full object-cover pointer-events-none"
-          />
-
-          <div
-            className="absolute inset-0 overflow-hidden pointer-events-none"
-            style={{ clipPath: 'inset(0 calc(100% - var(--split-pos, 52%)) 0 0)' }}
-          >
-            <SafeImage
-              src={HERO_BEFORE_IMG}
-              alt="Original Raw App Screenshot"
-              className="w-full h-full object-cover"
-            />
-          </div>
-
-          {/* Crisp 1px Monochrome Divider */}
-          <div
-            className="absolute inset-y-0 w-px bg-[var(--lc-accent-on-dark)] pointer-events-none"
-            style={{ left: 'var(--split-pos, 52%)' }}
-          >
-            <div className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-[var(--lc-accent-on-dark)] text-[var(--lc-dark-bg)] shadow-lg flex items-center justify-center">
-              <MoveHorizontal className="w-4 h-4" />
-            </div>
-          </div>
-
-          <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-[var(--lc-dark-bg)]/80 backdrop-blur-sm border border-[var(--lc-dark-border)] text-[10px] font-mono text-[var(--lc-dark-text)] pointer-events-none">
-            {beforeTag}
-          </span>
-          <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-[var(--lc-accent-on-dark)] text-[var(--lc-dark-bg)] text-[10px] font-mono font-bold pointer-events-none">
-            {afterTag}
-          </span>
-          <span className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[var(--lc-dark-bg)]/80 backdrop-blur-sm border border-[var(--lc-dark-border)] text-[10px] text-[var(--lc-dark-text)] whitespace-nowrap pointer-events-none">
-            {dragHint}
-          </span>
-        </div>
-
-        {/* Minimal Monochrome Floating Spec Pills */}
-        <div className="hidden sm:block animate-float-slow absolute -left-8 top-16 px-3.5 py-2.5 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)]">
-          <div className="text-[11px] font-semibold text-[var(--lc-dark-text)]">
-            Nano Banana 3
-          </div>
-          <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)]">
-            9:16 · 3:4 · 16:9
-          </div>
-        </div>
-
-        <div className="hidden sm:block animate-float-delayed absolute -right-6 bottom-16 px-3.5 py-2.5 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)]">
-          <div className="text-[11px] font-semibold text-[var(--lc-dark-text)]">
-            11 MCP Tools
-          </div>
-          <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)]">
-            $1.00 Welcome Credit
-          </div>
-        </div>
-      </div>
-    );
-  }
-);
-HeroCompareStage.displayName = 'HeroCompareStage';
-
-const GoogleGIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
-  <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
-    <path
-      fill="currentColor"
-      d="M21.35 11.1H12v2.92h5.35c-.24 1.48-1.67 4.34-5.35 4.34-3.22 0-5.85-2.67-5.85-5.96S8.78 6.44 12 6.44c1.84 0 3.07.78 3.77 1.45l2.57-2.48C16.69 3.88 14.55 3 12 3 6.98 3 2.9 7.03 2.9 12s4.08 9 9.1 9c5.25 0 8.73-3.69 8.73-8.89 0-.6-.06-1.01-.15-1.01z"
-    />
-  </svg>
-);
-
-export const LandingPage: React.FC<LandingPageProps> = ({
-  user,
-  authLoading,
-  authError,
-  locale,
-  activePlan,
-  templates = CURATED_TEMPLATES,
-  pricingStrings,
-  onToggleLocale,
-  onGoogleSignIn,
-  onEnterStudio,
-  onBrowseTemplates,
-  onSelectPlan,
-  onDismissError,
-}) => {
-  const [copiedEmail, setCopiedEmail] = useState(false);
-
-  const handleCopyEmail = async () => {
-    try {
-      await navigator.clipboard.writeText(INDIE_CONTACT_EMAIL);
-      setCopiedEmail(true);
-      setTimeout(() => setCopiedEmail(false), 1800);
-    } catch {
-      // ignore clipboard denial
-    }
-  };
-
-  const liveTemplates = templates
-    .filter((t) => Boolean(t.realListing?.screenshots?.[0]))
-    .slice(0, 12);
-  const marqueeItems = liveTemplates.length > 0 ? [...liveTemplates, ...liveTemplates] : [];
-
-  const copy =
-    locale === 'zh'
-      ? {
-          navCraft: '工艺',
-          navGallery: '真实模板',
-          navPricing: '定价',
-          navContact: '联系',
-          openStudio: '进入 Studio',
-          googleCta: 'Google 登录 · 赠 $1.00',
-          signingIn: '正在连接...',
-          tryDemo: '浏览演示',
-          eyebrow: '253+ 真实模板 · Banana 3 · MCP',
-          heroLine1: '把你的截图，做成',
-          heroAccent: '畅销榜级海报',
-          heroSub: '对标真实爆款构图，一键生成三端合规宣传图与上架文案。',
-          beforeTag: '原版',
-          afterTag: '重做',
-          dragHint: '左右拖动对比',
-          marqueeEyebrow: 'LIVE STOREFRONT GALLERY',
-          marqueeTitle: '253+ 真实上架标杆，点选即复刻',
-          marqueeCta: '查看全部模板',
-          workflowEyebrow: 'WORKFLOW',
-          workflowTitle: '三步，完成从实机图到三端上架',
-          steps: [
-            {
-              num: '01',
-              icon: ScanSearch,
-              title: '双图对比诊断',
-              desc: '对照 253 款真实榜单图，秒出优缺点与构图评分。',
-            },
-            {
-              num: '02',
-              icon: Layers,
-              title: '分层与局部精修',
-              desc: '保留你的画风，用 Banana 3 重绘并框选局部微调。',
-            },
-            {
-              num: '03',
-              icon: Terminal,
-              title: '专属 Key 接入 MCP',
-              desc: '注册即赠 $1.00 额度，IDE 内直接调用全部工具。',
-            },
-          ],
-          ctaTitle: '让你的下一款应用，第一眼就足够体面',
-          ctaSub: '注册即赠 $1.00 体验额度 · 253 款模板与三端校验永久免费',
-          footerMaker: '独立开发者个人作品 · 专注 Apple / Google Play / 鸿蒙上架图片与文案资料',
-          contactLabel: '联系邮箱',
-          copyEmail: '复制邮箱',
-          copied: '已复制',
-        }
-      : {
-          navCraft: 'Craft',
-          navGallery: 'Templates',
-          navPricing: 'Pricing',
-          navContact: 'Contact',
-          openStudio: 'Open Studio',
-          googleCta: 'Sign in · $1.00 Credit',
-          signingIn: 'Connecting...',
-          tryDemo: 'Explore Demo',
-          eyebrow: '253+ Templates · Banana 3',
-          heroLine1: 'Turn raw screenshots into',
-          heroAccent: 'store-ready craft',
-          heroSub:
-            'Benchmark against 253 real published apps. Generate visuals, copy & MCP kits in minutes.',
-          beforeTag: 'Before',
-          afterTag: 'After',
-          dragHint: 'Drag to compare',
-          marqueeEyebrow: 'LIVE STOREFRONT GALLERY',
-          marqueeTitle: '253+ real published apps, ready to replicate',
-          marqueeCta: 'Browse full library',
-          workflowEyebrow: 'WORKFLOW',
-          workflowTitle: 'Three focused steps to ship store assets',
-          steps: [
-            {
-              num: '01',
-              icon: ScanSearch,
-              title: 'Compare & Diagnose',
-              desc: 'Side-by-side Gemini audit against real top-grossing frames.',
-            },
-            {
-              num: '02',
-              icon: Layers,
-              title: 'Layered Banana 3 Remake',
-              desc: 'Preserve your art style. Refine any layer or masked region.',
-            },
-            {
-              num: '03',
-              icon: Terminal,
-              title: 'Ship via Personal MCP',
-              desc: '$1.00 free credit on sign-up. Run all 11 tools in Cursor.',
-            },
-          ],
-          ctaTitle: 'Give your next release a quiet, unmistakable edge',
-          ctaSub: '$1.00 free AI credit on sign-up · 253 templates & 46-rule audits free',
-          footerMaker:
-            'Independent maker service — focused solely on store visuals, copy, and live MCP.',
-          contactLabel: 'Email',
-          copyEmail: 'Copy',
-          copied: 'Copied',
-        };
-
+    mq.addEventListener('change', reduce);
+    return () => {
+      observer.disconnect();
+      mq.removeEventListener('change', reduce);
+    };
+  }, []);
+  useEffect(() => {
+    if (!visible || paused || over) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !document.querySelector('dialog[open]')) setCenter((i) => i + 1);
+    }, 5400);
+    return () => clearInterval(timer);
+  }, [paused, over, visible]);
   return (
     <div
-      id="top"
-      className="min-h-screen bg-[var(--lc-light-bg)] text-[var(--lc-light-text)] flex flex-col overflow-x-hidden"
+      className="showcase"
+      data-paused={paused}
+      aria-label={zh ? '应用海报示例' : 'Example app screenshots'}
+      role="region"
+      ref={stage}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          move(e.key === 'ArrowRight' ? 1 : -1);
+        }
+      }}
     >
-      {/* ============================================================
-          ARCHITECTURAL TOP BAR (Strict 3-Zone, Token-Only)
-      ============================================================ */}
-      <header className="fixed top-0 inset-x-0 z-40 bg-[var(--lc-dark-bg)]/90 backdrop-blur-md border-b border-[var(--lc-dark-border)]">
-        <div className="max-w-[1240px] mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
-          <a
-            href="#top"
-            className="text-base sm:text-lg font-bold tracking-tight text-[var(--lc-dark-text)] font-display shrink-0"
-          >
-            LaunchCraft
-          </a>
-
-          <nav
-            aria-label="Landing Navigation"
-            className="hidden md:flex items-center gap-8 text-xs font-medium text-[var(--lc-dark-text-muted)]"
-          >
-            <a href="#craft" className="hover:text-[var(--lc-dark-text)] transition-colors">
-              {copy.navCraft}
-            </a>
-            <a href="#templates" className="hover:text-[var(--lc-dark-text)] transition-colors">
-              {copy.navGallery}
-            </a>
-            <a href="#pricing" className="hover:text-[var(--lc-dark-text)] transition-colors">
-              {copy.navPricing}
-            </a>
-            <a href="#contact" className="hover:text-[var(--lc-dark-text)] transition-colors">
-              {copy.navContact}
-            </a>
-          </nav>
-
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={onToggleLocale}
-              className="h-8 px-2.5 rounded-full text-xs font-medium text-[var(--lc-dark-text-muted)] hover:text-[var(--lc-dark-text)] inline-flex items-center gap-1.5 transition-colors"
-            >
-              <Globe className="w-3.5 h-3.5" />
-              <span>{locale === 'en' ? '中文' : 'EN'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onEnterStudio()}
-              className="h-9 px-4 rounded-full bg-[var(--lc-accent-on-dark)] hover:opacity-90 text-[var(--lc-dark-bg)] text-xs font-semibold inline-flex items-center gap-1.5 transition-opacity"
-            >
-              <span>{copy.openStudio}</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* ============================================================
-          SECTION 1: MATTE OBSIDIAN HERO (ZERO AI AURORA GRADIENTS)
-          Real artwork provides the ONLY color on stage
-      ============================================================ */}
-      <section className="bg-[var(--lc-dark-bg)] text-[var(--lc-dark-text)] pt-28 sm:pt-36 pb-20 sm:pb-28">
-        <div className="max-w-[1240px] mx-auto px-5 sm:px-8">
-          {authError && (
+      <div
+        className="poster-stage"
+        onPointerMove={(event) => {
+          if (event.pointerType === 'mouse' && !paused) {
+            event.currentTarget.style.setProperty(
+              '--hover-x',
+              (event.clientX / window.innerWidth - 0.5) * -26 + 'px'
+            );
+          }
+        }}
+        onMouseEnter={() => setOver(true)}
+        onMouseLeave={(event) => {
+          setOver(false);
+          event.currentTarget.style.removeProperty('--hover-x');
+        }}
+        onPointerDown={(e) => {
+          drag.current = e.clientX;
+          moved.current = false;
+        }}
+        onPointerCancel={() => {
+          drag.current = null;
+        }}
+        onPointerUp={(e) => {
+          if (drag.current !== null && Math.abs(e.clientX - drag.current) > 30) {
+            moved.current = true;
+            move(e.clientX < drag.current ? 1 : -1);
+          }
+          drag.current = null;
+        }}
+      >
+        {Array.from({ length: 9 }, (_, i) => {
+          const d = i - 4;
+          const [file, en, cn] = posters[(((center + d) % n) + n) % n];
+          return (
             <div
-              role="alert"
-              className="mb-6 p-3 rounded-xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border-strong)] text-xs text-[var(--lc-dark-text)] flex items-center justify-between gap-4"
+              className="poster"
+              key={center + d}
+              style={
+                {
+                  '--offset': d,
+                  '--depth': d * d,
+                  '--delay': Math.abs(d) * 75 + 'ms',
+                } as CSSProperties
+              }
             >
-              <span>{authError}</span>
               <button
-                type="button"
-                onClick={onDismissError}
-                className="font-semibold hover:underline shrink-0"
+                onClick={(e) => {
+                  if (!e.detail || !moved.current) move(d);
+                }}
+                tabIndex={-1}
+                aria-hidden={Math.abs(d) > 2}
+                aria-pressed={!d}
+                aria-label={zh ? cn : en}
               >
-                ×
+                <img
+                  draggable={false}
+                  src={'/showcase/' + file + '.webp'}
+                  width="508"
+                  height="1024"
+                  alt={zh ? cn : en}
+                />
               </button>
             </div>
-          )}
+          );
+        })}
+      </div>
+      <div className="showcase-controls">
+        <button aria-label={zh ? '上一张' : 'Previous design'} onClick={() => move(-1)}>
+          <ArrowLeft size={18} />
+        </button>
+        <button
+          aria-label={paused ? (zh ? '播放' : 'Play slideshow') : zh ? '暂停' : 'Pause slideshow'}
+          onClick={() => setPaused(!paused)}
+        >
+          {paused ? <Play size={14} fill="currentColor" /> : <Pause size={14} fill="currentColor" />}
+        </button>
+        <button aria-label={zh ? '下一张' : 'Next design'} onClick={() => move(1)}>
+          <ArrowRight size={18} />
+        </button>
+        <button className="take-style" onClick={()=>{
+          const id=posters[((center%n)+n)%n][0];
+          onStyle(showcaseStyles.find(item=>item.id===id)!);
+        }}>{zh?'用这个风格':'Use this style'} <ArrowRight size={14}/></button>
+      </div>
+    </div>
+  );
+}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
-            {/* Left 6 Cols: Calm Editorial Typography */}
-            <div className="lg:col-span-6 min-w-0 space-y-7 animate-fade-up">
-              <div className="inline-flex items-center max-w-full px-3.5 py-1.5 rounded-full bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] text-[11px] font-mono text-[var(--lc-dark-text-muted)]">
-                <span className="truncate">{copy.eyebrow}</span>
-              </div>
+function Flight() {
+  return (
+    <svg className="flight" viewBox="0 0 265 134" aria-hidden="true">
+      <defs>
+        <path id="flight-line" d="M6 110C68 125 162 81 146 52C130 22 94 94 154 89Q200 86 239 27" />
+        <mask id="trail">
+          <use href="#flight-line" className="draw" strokeWidth="5" stroke="white" fill="none" />
+        </mask>
+      </defs>
+      <use
+        href="#flight-line"
+        stroke="#488bec"
+        strokeWidth="1.7"
+        strokeDasharray="4 7"
+        strokeLinecap="round"
+        mask="url(#trail)"
+        fill="none"
+      />
+      <g className="flier">
+        <image href="/mark.svg" x="-24" y="-24" width="48" height="48" />
+      </g>
+    </svg>
+  );
+}
 
-              <h1 className="text-4xl sm:text-5xl lg:text-[58px] font-bold tracking-[-0.035em] leading-[1.06] text-balance font-display">
-                {copy.heroLine1}{' '}
-                <span className="font-serif-accent italic font-normal">
-                  {copy.heroAccent}
-                </span>
-              </h1>
-
-              <p className="text-sm sm:text-base text-[var(--lc-dark-text-muted)] max-w-lg leading-relaxed">
-                {copy.heroSub}
-              </p>
-
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                {user ? (
-                  <button
-                    type="button"
-                    onClick={() => onEnterStudio()}
-                    className="h-12 px-6 rounded-full bg-[var(--lc-accent-on-dark)] hover:opacity-90 text-[var(--lc-dark-bg)] text-sm font-semibold inline-flex items-center gap-2 transition-all hover:-translate-y-0.5"
-                  >
-                    <span>{copy.openStudio}</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={authLoading}
-                    onClick={onGoogleSignIn}
-                    className="h-12 px-6 rounded-full bg-[var(--lc-accent-on-dark)] hover:opacity-90 disabled:opacity-60 text-[var(--lc-dark-bg)] text-sm font-semibold inline-flex items-center gap-2.5 transition-all hover:-translate-y-0.5"
-                  >
-                    <GoogleGIcon className="w-4 h-4" />
-                    <span>{authLoading ? copy.signingIn : copy.googleCta}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => onEnterStudio()}
-                  className="h-12 px-6 rounded-full bg-[var(--lc-dark-surface)] hover:bg-[var(--lc-dark-surface-hover)] border border-[var(--lc-dark-border)] text-[var(--lc-dark-text)] text-sm font-medium inline-flex items-center gap-2 transition-colors"
-                >
-                  <span>{copy.tryDemo}</span>
-                  <ArrowRight className="w-4 h-4 text-[var(--lc-dark-text-muted)]" />
+export function LandingPage(props: LandingPageProps) {
+  const { locale, onNew, onEnterStudio, onBrowseTemplates, onGoogleSignIn, user, returning } = props;
+  const zh = locale === 'zh';
+  const [menu, setMenu] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const anchor = window.location.hash.slice(1);
+    if (['pricing', 'faq', 'workflow'].includes(anchor))
+      document.getElementById(anchor)?.scrollIntoView({ behavior: 'instant' });
+    const observer = new IntersectionObserver(
+      (entries) =>
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('arrived');
+            observer.unobserve(entry.target);
+          }
+        }),
+      { rootMargin: '0px 0px -4%' }
+    );
+    root.current?.querySelectorAll('[data-reveal]').forEach((el) => observer.observe(el));
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenu(false);
+    };
+    window.addEventListener('keydown', escape);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('keydown', escape);
+    };
+  }, []);
+  const brand = (
+    <a href="#top" className="lc-brand">
+      <img src="/logo.svg" alt="LaunchCraft" width="183" height="35" />
+    </a>
+  );
+  const links = (
+    <>
+      <a href="#workflow">{zh ? '工作流程' : 'How it works'}</a>
+      <button onClick={onBrowseTemplates}>{zh ? '模板库' : 'Templates'}</button>
+      <a href="#pricing">{zh ? '定价' : 'Pricing'}</a>
+      <a href="#faq">{zh ? '常见问题' : 'FAQ'}</a>
+    </>
+  );
+  const start = (
+    <button className="lc-primary" onClick={onEnterStudio}>
+      {returning
+        ? zh
+          ? '继续设计'
+          : 'Continue designing'
+        : zh
+          ? '上传截图开始'
+          : 'Start with screenshots'}{' '}
+      <ArrowRight size={18} />
+    </button>
+  );
+  return (
+    <div className="lc-home" id="top" ref={root}>
+      <main>
+        <div className="sky">
+          <header className="home-header">
+            {brand}
+            <nav data-open={menu} onClick={() => setMenu(false)}>
+              {links}
+              {!user && (
+                <button className="mobile-login" onClick={onGoogleSignIn}>
+                  {zh ? '登录' : 'Sign in'}
                 </button>
-              </div>
+              )}
+            </nav>
+            <div className="nav-actions">
+              <button className="language" onClick={props.onToggleLocale}>
+                <Globe size={16} />
+                {zh ? 'EN' : '中文'}
+              </button>
+              {!user && (
+                <button disabled={props.authLoading} onClick={onGoogleSignIn} className="login">
+                  {props.authLoading ? '…' : zh ? '登录' : 'Sign in'}
+                </button>
+              )}
+              <button className="studio-link" onClick={onEnterStudio}>
+                {zh ? '进入工作台' : 'Open studio'}
+                <ArrowUpRight size={16} />
+              </button>
+              <button
+                className="menu-button"
+                onClick={() => setMenu(!menu)}
+                aria-label={zh ? '导航菜单' : 'Navigation menu'}
+                aria-expanded={menu}
+              >
+                {menu ? <X /> : <Menu />}
+              </button>
             </div>
-
-            {/* Right 6 Cols: Clean Interactive Before/After Stage */}
-            <div className="lg:col-span-6 min-w-0 flex justify-center lg:justify-end">
-              <HeroCompareStage
-                beforeTag={copy.beforeTag}
-                afterTag={copy.afterTag}
-                dragHint={copy.dragHint}
-              />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ============================================================
-          SECTION 2: CONTINUOUS REAL-APP MARQUEE GALLERY
-          (Pure matte frame, real App Store art carries all color)
-      ============================================================ */}
-      <section
-        id="templates"
-        className="bg-[var(--lc-dark-bg)] text-[var(--lc-dark-text)] pb-20 sm:pb-24 border-b border-[var(--lc-dark-border)]"
-      >
-        <div className="max-w-[1240px] mx-auto px-5 sm:px-8 mb-8 flex flex-wrap items-end justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-mono tracking-widest text-[var(--lc-dark-text-muted)] uppercase">
-              {copy.marqueeEyebrow}
-            </div>
-            <h2 className="text-2xl sm:text-3xl font-bold tracking-tight font-display">
-              {copy.marqueeTitle}
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={() => (onBrowseTemplates ? onBrowseTemplates() : onEnterStudio())}
-            className="text-xs font-medium text-[var(--lc-dark-text-muted)] hover:text-[var(--lc-dark-text)] inline-flex items-center gap-1.5 transition-colors"
-          >
-            <span>{copy.marqueeCta}</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="marquee-mask overflow-hidden">
-          {marqueeItems.length === 0 ? (
-            <div className="flex gap-4 px-4 overflow-hidden">
-              {Array.from({ length: 8 }).map((_, idx) => (
-                <div
-                  key={`skeleton_${idx}`}
-                  className="w-[196px] sm:w-[214px] shrink-0 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] p-2"
-                >
-                  <div className="aspect-[9/16] rounded-xl bg-[var(--lc-dark-bg)] animate-pulse" />
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="animate-marquee gap-4 px-4">
-              {marqueeItems.map((tpl, idx) => {
-                const previewImg = tpl.realListing?.screenshots?.[0] || '';
-                const appTitle =
-                  tpl.realListing?.trackName ||
-                  (locale === 'en' && tpl.nameEn ? tpl.nameEn : tpl.name);
-                const categoryLabel = formatTemplateCategory(tpl, locale);
-                return (
-                  <button
-                    key={`${tpl.id}_${idx}`}
-                    type="button"
-                    onClick={() => onEnterStudio(tpl.id)}
-                    className="group w-[196px] sm:w-[214px] shrink-0 rounded-2xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] hover:border-[var(--lc-dark-border-strong)] p-2 text-left transition-all duration-300 hover:-translate-y-1"
-                  >
-                    <div className="relative aspect-[9/16] rounded-xl overflow-hidden bg-[var(--lc-dark-bg)]">
-                      <SafeImage
-                        src={previewImg}
-                        alt={appTitle}
-                        className="w-full h-full object-cover object-top transition-transform duration-500 group-hover:scale-[1.03]"
-                      />
-                      <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-[var(--lc-dark-bg)]/90 via-[var(--lc-dark-bg)]/45 to-transparent">
-                        <div className="flex items-center gap-2">
-                          {tpl.realListing?.iconUrl && (
-                            <div className="w-7 h-7 rounded-lg overflow-hidden border border-[var(--lc-dark-border-strong)] shrink-0">
-                              <SafeImage
-                                src={tpl.realListing.iconUrl}
-                                alt={appTitle}
-                                className="w-full h-full object-cover"
-                              />
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-[var(--lc-dark-text)] truncate">
-                              {appTitle}
-                            </div>
-                            <div className="text-[10px] font-mono text-[var(--lc-dark-text-muted)] truncate">
-                              {tpl.realListing?.rating ? `★ ${tpl.realListing.rating} · ` : ''}
-                              {categoryLabel}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
+          </header>
+          {props.authError && (
+            <div className="auth-warning" role="alert">
+              {props.authError}
+              <button onClick={props.onDismissError} aria-label={zh ? '关闭' : 'Dismiss'}>
+                <X size={17} />
+              </button>
             </div>
           )}
-        </div>
-      </section>
-
-      {/* ============================================================
-          SECTION 3: WARM ALABASTER — 3-STEP KINETIC WORKFLOW
-          (Strict Monochrome Surfaces + Subtle Compositor Motion)
-      ============================================================ */}
-      <section id="craft" className="bg-[var(--lc-light-bg)] py-20 sm:py-28">
-        <div className="max-w-[1200px] mx-auto px-5 sm:px-8 space-y-12">
-          <div className="max-w-xl space-y-2">
-            <div className="text-[11px] font-mono tracking-widest text-[var(--lc-light-text-muted)] uppercase">
-              {copy.workflowEyebrow}
-            </div>
-            <h2 className="text-3xl sm:text-4xl font-bold tracking-[-0.03em] text-[var(--lc-light-text)] font-display">
-              {copy.workflowTitle}
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {copy.steps.map((step, idx) => {
-              const Icon = step.icon;
-              return (
-                <div
-                  key={step.num}
-                  onClick={() => onEnterStudio()}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onEnterStudio();
-                    }
-                  }}
-                  className="group cursor-pointer rounded-3xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)] p-6 flex flex-col justify-between gap-6 transition-all duration-500 hover:-translate-y-1"
-                >
-                  <div className="relative h-40 rounded-2xl bg-[var(--lc-dark-bg)] overflow-hidden flex items-center justify-center p-4">
-                    {idx === 0 && (
-                      <div className="flex items-center gap-3">
-                        <div className="w-16 aspect-[9/16] rounded-lg overflow-hidden border border-[var(--lc-dark-border)] opacity-75 -rotate-3 transition-transform duration-500 group-hover:-rotate-6">
-                          <SafeImage
-                            src={HERO_BEFORE_IMG}
-                            alt="Before"
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <div className="w-16 aspect-[9/16] rounded-lg overflow-hidden border border-[var(--lc-dark-border-strong)] rotate-3 transition-transform duration-500 group-hover:rotate-6">
-                          <SafeImage
-                            src={HERO_AFTER_IMG}
-                            alt="After"
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <div className="absolute inset-0 bg-gradient-to-b from-transparent via-[var(--lc-dark-text)]/10 to-transparent animate-scan-sweep pointer-events-none" />
-                      </div>
-                    )}
-
-                    {idx === 1 && (
-                      <div className="relative w-full max-w-[200px] space-y-2">
-                        {[
-                          { label: 'Gameplay 80%', shift: 'group-hover:-translate-x-1.5 group-hover:-translate-y-0.5' },
-                          { label: 'VFX & Motion', shift: 'translate-x-1.5 group-hover:translate-x-3' },
-                          { label: 'Brand Ribbon', shift: 'translate-x-3 group-hover:translate-x-5 group-hover:translate-y-0.5' },
-                        ].map((layer) => (
-                          <div
-                            key={layer.label}
-                            className={`h-8 px-3 rounded-xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] group-hover:border-[var(--lc-dark-border-strong)] flex items-center justify-between text-[11px] font-mono text-[var(--lc-dark-text)] transition-all duration-500 ${layer.shift}`}
-                          >
-                            <span>{layer.label}</span>
-                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--lc-dark-text)] opacity-60 group-hover:opacity-100 transition-opacity duration-300" />
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {idx === 2 && (
-                      <div className="w-full max-w-[220px] rounded-xl bg-[var(--lc-dark-surface)] border border-[var(--lc-dark-border)] group-hover:border-[var(--lc-dark-border-strong)] p-3 font-mono text-[10px] text-[var(--lc-dark-text)] space-y-1.5 transition-all duration-500 group-hover:-translate-y-1">
-                        <div className="flex items-center justify-between">
-                          <span>POST /api/mcp</span>
-                          <span className="inline-flex items-center gap-1.5 text-[var(--lc-dark-text-muted)] group-hover:text-[var(--lc-dark-text)] transition-colors duration-300">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--lc-dark-text)] opacity-60 group-hover:opacity-100 transition-opacity" />
-                            <span>200 OK</span>
-                          </span>
-                        </div>
-                        <div className="text-[var(--lc-dark-text-muted)] truncate">
-                          Bearer lc_live_••••
-                        </div>
-                        <div className="pt-1 text-[var(--lc-dark-text)] transition-transform duration-300 group-hover:translate-x-1">
-                          → remake_store_visual
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs text-[var(--lc-light-text-muted)]">
-                        {step.num}
-                      </span>
-                      <Icon className="w-4 h-4 text-[var(--lc-light-text)]" />
-                    </div>
-                    <h3 className="text-lg font-bold text-[var(--lc-light-text)] font-display">
-                      {step.title}
-                    </h3>
-                    <p className="text-xs sm:text-sm text-[var(--lc-light-text-muted)] leading-relaxed">
-                      {step.desc}
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* ============================================================
-          SECTION 4: 3-TIER PRICING (Strict Theme Tokens)
-      ============================================================ */}
-      <section
-        id="pricing"
-        className="bg-[var(--lc-light-bg)] border-t border-[var(--lc-light-border)] py-20 sm:py-28 px-5 sm:px-8"
-      >
-        <PricingView
-          activePlan={activePlan}
-          locale={locale}
-          strings={pricingStrings}
-          onSelectPlan={onSelectPlan}
-        />
-      </section>
-
-      {/* ============================================================
-          SECTION 5: FINAL CTA + PERSONAL INDIE CONTACT FOOTER
-          (rwecho@live.com · Zero company info · Zero legal bloat)
-      ============================================================ */}
-      <footer
-        id="contact"
-        className="bg-[var(--lc-dark-bg)] text-[var(--lc-dark-text)] border-t border-[var(--lc-dark-border)]"
-      >
-        <div className="max-w-[1200px] mx-auto px-5 sm:px-8 py-20 text-center space-y-6">
-          <h2 className="text-3xl sm:text-5xl font-bold tracking-[-0.03em] font-display text-balance max-w-2xl mx-auto">
-            {copy.ctaTitle}
-          </h2>
-          <p className="text-xs sm:text-sm text-[var(--lc-dark-text-muted)]">{copy.ctaSub}</p>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            {user ? (
-              <button
-                type="button"
-                onClick={() => onEnterStudio()}
-                className="h-12 px-7 rounded-full bg-[var(--lc-accent-on-dark)] hover:opacity-90 text-[var(--lc-dark-bg)] text-sm font-semibold inline-flex items-center gap-2 transition-all hover:-translate-y-0.5"
-              >
-                <span>{copy.openStudio}</span>
-                <ArrowRight className="w-4 h-4" />
+          <div className="hero-copy">
+            <h1>
+              {zh ? '让你的应用截图' : 'App store screenshots'}
+              <br />
+              {zh ? '从此' : 'that '}
+              <em>
+                {zh ? '脱颖而出' : 'stand out.'}
+                <Flight />
+              </em>
+            </h1>
+            <p>
+              {zh
+                ? '上传截图，AI 自动提炼卖点，为 App Store、Google Play 和华为应用市场分别设计宣传图。'
+                : 'Upload your screenshots. AI writes headlines and designs a set for the App Store, Google Play, and AppGallery.'}
+            </p>
+            <div className="hero-actions">
+              {start}
+              <button className="secondary" onClick={onBrowseTemplates}>
+                <LayoutGrid size={17} />
+                {zh ? '浏览风格库' : 'Browse styles'}
               </button>
-            ) : (
-              <button
-                type="button"
-                disabled={authLoading}
-                onClick={onGoogleSignIn}
-                className="h-12 px-7 rounded-full bg-[var(--lc-accent-on-dark)] hover:opacity-90 disabled:opacity-60 text-[var(--lc-dark-bg)] text-sm font-semibold inline-flex items-center gap-2.5 transition-all hover:-translate-y-0.5"
-              >
-                <GoogleGIcon className="w-4 h-4" />
-                <span>{authLoading ? copy.signingIn : copy.googleCta}</span>
-              </button>
-            )}
+            </div>
           </div>
+          <Showcase zh={zh} onStyle={props.onStyle} />
         </div>
-
-        <div className="border-t border-[var(--lc-dark-border)]">
-          <div className="max-w-[1200px] mx-auto px-5 sm:px-8 py-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-            <div className="space-y-1.5">
-              <div className="text-base font-bold tracking-tight font-display">
-                LaunchCraft
-              </div>
-              <p className="text-xs text-[var(--lc-dark-text-muted)] max-w-md">
-                {copy.footerMaker}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="text-[11px] font-mono text-[var(--lc-dark-text-muted)] mr-1">
-                {copy.contactLabel}:
-              </span>
-              <a
-                href={`mailto:${INDIE_CONTACT_EMAIL}`}
-                className="h-9 px-3.5 rounded-full bg-[var(--lc-dark-surface)] hover:bg-[var(--lc-dark-surface-hover)] border border-[var(--lc-dark-border)] text-xs font-mono text-[var(--lc-dark-text)] inline-flex items-center gap-2 transition-colors"
-              >
-                <Mail className="w-3.5 h-3.5 text-[var(--lc-dark-text-muted)]" />
-                <span>{INDIE_CONTACT_EMAIL}</span>
-              </a>
-              <button
-                type="button"
-                onClick={() => void handleCopyEmail()}
-                className="h-9 px-3 rounded-full bg-[var(--lc-dark-surface)] hover:bg-[var(--lc-dark-surface-hover)] border border-[var(--lc-dark-border)] text-xs text-[var(--lc-dark-text-muted)] hover:text-[var(--lc-dark-text)] inline-flex items-center gap-1.5 transition-colors"
-              >
-                {copiedEmail ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>{copiedEmail ? copy.copied : copy.copyEmail}</span>
+        <Workflow zh={zh} onUseFrame={props.onUseFrame} />
+        <section id="pricing" data-reveal className="landing-section">
+          {new URLSearchParams(location.search).get('billing') === 'success' && (
+            <p role="status" className="mb-6 text-blue-700">
+              {zh
+                ? '已返回 LaunchCraft。付款确认后额度将更新。'
+                : 'Welcome back. Credits update after payment confirmation.'}
+              <button className="ml-2 underline" onClick={onEnterStudio}>
+                {zh ? '查看工作台' : 'Open studio'}
               </button>
-              <a
-                href={INDIE_GITHUB_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="h-9 px-3.5 rounded-full bg-[var(--lc-dark-surface)] hover:bg-[var(--lc-dark-surface-hover)] border border-[var(--lc-dark-border)] text-xs text-[var(--lc-dark-text-muted)] hover:text-[var(--lc-dark-text)] inline-flex items-center gap-1 transition-colors"
-              >
-                <span>GitHub</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </a>
-            </div>
-          </div>
-
-          <div className="max-w-[1200px] mx-auto px-5 sm:px-8 pb-8 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[var(--lc-dark-text-muted)]">
-            <div className="flex flex-wrap items-center gap-4">
-              <a href="/templates" className="hover:text-[var(--lc-dark-text)] transition-colors">
-                253+ Teardowns
-              </a>
-              <a href="/audit" className="hover:text-[var(--lc-dark-text)] transition-colors">
-                Free 46-Rule Audit
-              </a>
-              <a href="/vs/appscreens" className="hover:text-[var(--lc-dark-text)] transition-colors">
-                vs. AppScreens
-              </a>
-              <a href="/terms" className="hover:text-[var(--lc-dark-text)] transition-colors">
-                Terms
-              </a>
-              <a href="/privacy" className="hover:text-[var(--lc-dark-text)] transition-colors">
-                Privacy
-              </a>
-              <a href="/refund" className="hover:text-[var(--lc-dark-text)] transition-colors">
-                Refund Policy
-              </a>
-            </div>
-            <span>© 2026 LaunchCraft · Independent Maker</span>
-            <div className="flex items-center gap-5">
-              <a href="#craft" className="hover:text-[var(--lc-dark-text)] transition-colors">
-                {copy.navCraft}
-              </a>
-              <a href="#templates" className="hover:text-[var(--lc-dark-text)] transition-colors">
-                {copy.navGallery}
-              </a>
-              <a href="#pricing" className="hover:text-[var(--lc-dark-text)] transition-colors">
-                {copy.navPricing}
-              </a>
-            </div>
-          </div>
-        </div>
+            </p>
+          )}
+          <PricingView locale={locale} user={user} onSignIn={props.onPricingSignIn} onStart={onNew} />
+        </section>
+        <section id="faq" data-reveal className="landing-section faq">
+          <h2>{zh ? '常见问题' : 'Questions, answered.'}</h2>
+          {(zh
+            ? [
+                [
+                  '需要登录才能开始吗？',
+                  '可以直接新建项目、添加截图和导出文件。登录后可以同步项目信息，购买额度需要登录。',
+                ],
+                [
+                  '我的图片保存在哪里？',
+                  '上传的原图保存在当前浏览器。清理浏览器数据前请先导出。使用智能分析或改图时，相关素材会发送到服务端处理。',
+                ],
+                [
+                  '能直接上架吗？',
+                  '工作台会根据项目资料检查常见问题。请在目标商店核对最终尺寸、文案和隐私声明，并按照商店流程提交审核。',
+                ],
+                ['如何联系团队？', '发送邮件至 rwecho@live.com，请附上遇到问题的步骤和浏览器版本。'],
+              ]
+            : [
+                [
+                  'Do I need an account?',
+                  'You can create a project, add screenshots, and export files as a guest. Sign in to sync project details or buy credits.',
+                ],
+                [
+                  'Where are my images stored?',
+                  'Uploaded originals stay in this browser. Export your work before clearing site data. Analysis and generative edits send the relevant materials to the server for processing.',
+                ],
+                [
+                  'Does exporting submit my app?',
+                  'No. Review the exported assets, copy, and privacy details in your store console before you submit. The built-in checks flag common issues but cannot guarantee approval.',
+                ],
+                [
+                  'How can I get help?',
+                  'Email rwecho@live.com with the steps you took and the browser you used.',
+                ],
+              ]
+          ).map(([q, a]) => (
+            <details key={q}>
+              <summary>
+                {q}
+                <ChevronDown size={20} />
+              </summary>
+              <p>{a}</p>
+            </details>
+          ))}
+        </section>
+        <section className="closing" data-reveal>
+          <h2>{zh ? '从你的第一张截图开始' : 'Ready for your close-up?'}</h2>
+          {start}
+        </section>
+      </main>
+      <footer className="home-footer">
+        {brand}
+        <a href="mailto:rwecho@live.com">{zh ? '联系我们' : 'Contact'}</a>
+        <a href="https://github.com/monster-echo/LaunchCraft">GitHub</a>
+        <a href="/terms">{zh ? '服务条款' : 'Terms'}</a>
+        <a href="/privacy">{zh ? '隐私' : 'Privacy'}</a>
+        <a href="/refund">{zh ? '退款' : 'Refunds'}</a>
       </footer>
     </div>
   );
-};
+}

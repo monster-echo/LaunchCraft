@@ -1,5 +1,11 @@
 import 'dotenv/config';
+import { validBox } from './src/utils/regionSelection';
+import { prepareMaskedEdit } from './src/utils/regionEdit';
 import express from 'express';
+import { initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { requireAccount } from './src/utils/accountAuth';
+import firebaseConfig from './firebase-applet-config.json';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -36,6 +42,7 @@ import {
 } from './src/utils/mcpKeyStore';
 import {
   BILLING_SKUS,
+  checkoutAvailable,
   createHostedCheckout,
   getActiveBillingProvider,
   parseCreemWebhook,
@@ -51,6 +58,7 @@ import {
   publishToGooglePlay,
 } from './src/utils/storePublisher';
 import {
+  BRAND_LINKS,
   buildTemplateSlugMap,
   renderPublicAuditHtml,
   renderRobotsTxt,
@@ -59,7 +67,9 @@ import {
   renderTemplatesIndexHtml,
   renderVsAppScreensHtml,
 } from './src/utils/seoRenderer';
+import sharp from 'sharp';
 import { StoreImageCache } from './src/utils/imageCacheStore';
+import { ElementDetectionCache } from './src/utils/elementDetectionCache';
 import {
   clampTranslationBundle,
   resolveLocaleSpec,
@@ -87,7 +97,9 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : __d
 const GENERATED_DIR = path.resolve(DATA_DIR, 'generated_assets');
 const MCP_DIR = path.resolve(DATA_DIR, 'mcp_packages');
 const IMAGE_CACHE_DIR = path.resolve(DATA_DIR, 'image_cache');
+const DETECTION_CACHE_DIR = path.resolve(DATA_DIR, 'element_detection_cache');
 const storeImageCache = new StoreImageCache(IMAGE_CACHE_DIR);
+const elementDetectionCache = new ElementDetectionCache(DETECTION_CACHE_DIR);
 const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-helium';
 const GEMINI_IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-3';
 const GEMINI_VIDEO_MODEL = process.env.GEMINI_VIDEO_MODEL || 'gemini-omni-1.2-flash';
@@ -132,7 +144,7 @@ function seedMcpRegistry() {
       const fullPath = path.resolve(MCP_DIR, file);
       if (!fullPath.startsWith(MCP_DIR + path.sep)) continue;
       const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf-8')) as ListingProject;
-      if (parsed?.mcpPackageId) {
+      if (parsed?.mcpPackageId && !mcpRegistry.has(parsed.mcpPackageId)) {
         mcpRegistry.set(parsed.mcpPackageId, parsed);
       }
     }
@@ -523,6 +535,8 @@ function loadLocalOrDataImage(url: string): { mimeType: string; data: string } |
     const rel = url.slice('/generated/'.length).replace(/^\/+/, '');
     const candidate = path.resolve(GENERATED_DIR, rel);
     if (candidate.startsWith(GENERATED_DIR + path.sep)) resolved = candidate;
+  } else if (/^\/demo\/screwout\/(icon|feature_graphic|slot_0[1-5]|slot_01_remake)\.(png|jpg)$/.test(url)) {
+    resolved = path.join(__dirname, 'public', url);
   } else if (url.startsWith('/src/assets/images/')) {
     const rel = url.slice('/src/assets/images/'.length).replace(/^\/+/, '');
     const candidate = path.resolve(ASSETS_IMAGES_DIR, rel);
@@ -530,6 +544,7 @@ function loadLocalOrDataImage(url: string): { mimeType: string; data: string } |
   }
   if (!resolved || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
   const ext = path.extname(resolved).toLowerCase();
+  if (!['.jpg', '.png', '.jpeg', '.webp'].includes(ext)) return null;
   const mimeType = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
   return { mimeType, data: fs.readFileSync(resolved).toString('base64') };
 }
@@ -736,6 +751,20 @@ async function startServer() {
     })
   );
 
+  const firebase = getAuth(initializeApp({ projectId: firebaseConfig.projectId }));
+  const account = requireAccount(token => firebase.verifyIdToken(token));
+  app.use(['/api/mcp/keys', '/api/billing/checkout', '/api/mcp/publish'], account);
+  app.use('/api/ai', (req, res, next) => {
+    // Anonymous and API-key calls must not be able to select a user's balance.
+    if (!req.body?.ownerId) return next();
+    return account(req, res, next);
+  });
+
+  app.use('/api/billing/webhook', (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+
   // 0. Health check
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -782,13 +811,15 @@ async function startServer() {
     res.json({
       provider: getActiveBillingProvider(),
       configured: Boolean(getActiveBillingProvider()),
-      skus: Object.values(BILLING_SKUS),
+      skus: Object.values(BILLING_SKUS).map(sku => ({ ...sku, available: checkoutAvailable(sku.id) })),
     });
   });
 
   app.post('/api/billing/checkout', async (req, res) => {
     try {
-      const skuId = String(req.body?.skuId || 'pack_10').trim() as BillingSkuId;
+      const skuId = String(req.body?.skuId || '').trim() as BillingSkuId;
+      if (!Object.hasOwn(BILLING_SKUS, skuId)) return res.status(400).json({ error: 'Unknown product.' });
+      if (!checkoutAvailable(skuId)) return res.status(503).json({ error: 'Checkout unavailable for this product.' });
       const ownerId = String(req.body?.ownerId || '').trim();
       const ownerEmail = String(req.body?.ownerEmail || '').trim() || undefined;
       if (!ownerId) {
@@ -796,7 +827,8 @@ async function startServer() {
       }
       const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
       const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || `localhost:${PORT}`;
-      const successUrl = String(req.body?.successUrl || `${proto}://${host}/?billing=success&sku=${encodeURIComponent(skuId)}`);
+      const base = process.env.APP_URL?.replace(/\/$/, '') || `${proto}://${host}`;
+      const successUrl = `${base}/?billing=success&sku=${encodeURIComponent(skuId)}#pricing`;
       const result = await createHostedCheckout({
         skuId,
         ownerId,
@@ -814,7 +846,7 @@ async function startServer() {
   app.post('/api/billing/webhook/creem', (req, res) => {
     const secret = process.env.CREEM_WEBHOOK_SECRET?.trim() || '';
     const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
-    if (secret && !verifyHmacHexSignature(rawBody, req.get('creem-signature'), secret)) {
+    if (!secret || !verifyHmacHexSignature(rawBody, req.get('creem-signature'), secret)) {
       return res.status(401).json({ error: 'Invalid Creem webhook signature.' });
     }
     const parsed = parseCreemWebhook((req.body || {}) as Record<string, unknown>);
@@ -839,7 +871,7 @@ async function startServer() {
     const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
     const webhookId = req.get('webhook-id');
     if (
-      secret &&
+      !secret ||
       !verifyStandardWebhookSignature({
         rawBody,
         webhookId,
@@ -870,7 +902,7 @@ async function startServer() {
   app.post('/api/billing/webhook/lemonsqueezy', (req, res) => {
     const secret = process.env.LEMONSQUEEZY_WEBHOOK_SECRET?.trim() || '';
     const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
-    if (secret && !verifyHmacHexSignature(rawBody, req.get('x-signature'), secret)) {
+    if (!secret || !verifyHmacHexSignature(rawBody, req.get('x-signature'), secret)) {
       return res.status(401).json({ error: 'Invalid Lemon Squeezy webhook signature.' });
     }
     const parsed = parseLemonSqueezyWebhook((req.body || {}) as Record<string, unknown>);
@@ -939,75 +971,43 @@ async function startServer() {
     }
     const lastImg = input.lastFrameUrl ? await resolveImageAnySource(input.lastFrameUrl) : null;
 
-    const inputParts: Array<Record<string, unknown>> = [
-      {
-        type: 'text',
-        text:
-          input.prompt.trim() ||
-          'Smooth, high-retention mobile App Store Preview animation showcasing the core gameplay and UI motion cleanly, zero watermarks, crisp typography, commercial App Store Preview quality.',
-      },
-      {
-        type: 'image',
-        data: firstImg.data,
-        mime_type: firstImg.mimeType,
-        role: 'first_frame',
-      },
+    if (input.lastFrameUrl && !lastImg) throw new Error('Could not load the last frame.');
+    const inputParts: AiInputContent[] = [
+      { type: 'image', data: firstImg.data, mime_type: firstImg.mimeType },
     ];
     if (lastImg) {
-      inputParts.push({
-        type: 'image',
-        data: lastImg.data,
-        mime_type: lastImg.mimeType,
-        role: 'last_frame',
-      });
+      inputParts.push({ type: 'image', data: lastImg.data, mime_type: lastImg.mimeType });
     }
-
-    const interactionsClient = (
-      ai as unknown as {
-        interactions?: {
-          create: (req: Record<string, unknown>) => Promise<Record<string, unknown>>;
-        };
-      }
-    ).interactions;
-
-    if (!interactionsClient?.create) {
-      throw new Error('Installed @google/genai SDK does not expose interactions.create.');
-    }
-
-    const interaction = await interactionsClient.create({
-      model: GEMINI_VIDEO_MODEL,
-      input: inputParts,
-      response_modalities: ['video'],
-      generation_config: {
-        video_config: {
-          aspect_ratio: aspectRatio,
-          resolution,
-          duration_seconds: duration,
-        },
-      },
+    inputParts.push({
+      type: 'text',
+      text: [
+        'Use the first image as the opening frame.',
+        lastImg ? 'Use the second image as the final frame.' : '',
+        input.prompt.trim() || 'Animate the product with restrained motion and synchronized sound effects. Preserve the UI and typography.',
+      ].filter(Boolean).join(' '),
     });
 
-    const outputs = (interaction.outputs || []) as Array<Record<string, unknown>>;
-    const videoPart = outputs.find(
-      (o) => o.type === 'video' || (typeof o.data === 'string' && String(o.mime_type || '').startsWith('video/'))
-    );
-    let videoBuffer: Buffer | null = null;
-    if (videoPart && typeof videoPart.data === 'string') {
-      videoBuffer = Buffer.from(videoPart.data, 'base64');
-    } else if (videoPart && typeof videoPart.uri === 'string') {
-      const dl = await fetch(videoPart.uri, {
-        headers: process.env.GEMINI_API_KEY ? { 'x-goog-api-key': process.env.GEMINI_API_KEY } : {},
-      });
-      if (dl.ok) {
-        videoBuffer = Buffer.from(await dl.arrayBuffer());
-      }
-    }
+    const interaction = await ai.interactions.create({
+      model: GEMINI_VIDEO_MODEL,
+      input: inputParts,
+      response_format: {
+        type: 'video',
+        aspect_ratio: aspectRatio,
+        resolution,
+        duration: duration + 's',
+        delivery: 'inline',
+      },
+      store: false,
+    });
+    const videoBuffer = interaction.output_video?.data
+      ? Buffer.from(interaction.output_video.data, 'base64')
+      : null;
 
     if (!videoBuffer || videoBuffer.length === 0) {
       throw new Error('Omni 1.2 Flash completed without returning a video binary.');
     }
 
-    const filename = `omni_preview_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.mp4`;
+    const filename = `omni_preview_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.mp4`;
     const fullPath = path.join(GENERATED_DIR, filename);
     fs.writeFileSync(fullPath, videoBuffer);
 
@@ -1366,7 +1366,8 @@ async function startServer() {
   // Serve generated Nano Banana 3 assets cleanly with strict filename confinement
   app.get('/generated/:filename', (req, res) => {
     const filename = path.basename(req.params.filename);
-    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(filename)) {
+    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(filename) &&
+        !/^omni_preview_\d+_[a-f0-9]+\.mp4$/.test(filename)) {
       res.status(400).json({ error: 'Invalid filename' });
       return;
     }
@@ -1676,7 +1677,7 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
 
       // Persist the uploaded reference preview as a compact local image so Firestore doesn't store base64
       const ext = img.mimeType === 'image/jpeg' ? 'jpg' : img.mimeType === 'image/webp' ? 'webp' : 'png';
-      const fileId = `ref_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
+      const fileId = `ref_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
       const filePath = path.resolve(GENERATED_DIR, fileId);
       if (filePath.startsWith(GENERATED_DIR + path.sep)) {
         fs.writeFileSync(filePath, Buffer.from(img.data, 'base64'));
@@ -1811,7 +1812,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
 
       const mimeType = img.mime_type || 'image/png';
       const ext = mimeType.includes('jpeg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
-      const filename = `nb3_${targetSlot}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
+      const filename = `nb3_${targetSlot}_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
       const outputPath = path.resolve(GENERATED_DIR, filename);
       if (!outputPath.startsWith(GENERATED_DIR + path.sep)) {
         throw new Error('Invalid output path');
@@ -1882,6 +1883,9 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
 
       const sourceImg = await resolveImageAnySource(currentImageUrl);
+      if (currentImageUrl && !sourceImg) {
+        return res.status(400).json({error:locale==='zh'?'无法读取当前图片，请重新上传。':'Could not load this image. Please upload it again.'});
+      }
       const templateRefImg = referenceTemplateImageUrl
         ? await resolveImageAnySource(referenceTemplateImageUrl)
         : null;
@@ -1907,6 +1911,8 @@ ${recentHistory || '(First turn)'}
 
 User Instruction:
 "${trimmedMsg}"
+
+Only change what the user requested. If the text is baked into the source image and the editable headline and subline are empty, use edit_image to replace those pixels, returning no additional headline overlay. For separately editable screenshot captions, use headline and subline, not the product name. For an image change without a caption change, preserve existing text and all UI details.
 
 Decide the best action:
 - "edit_image": when the user asks to generate, restyle, brighten, change background, add VFX, remove bezels, or improve visual composition.
@@ -2047,7 +2053,7 @@ Return strict JSON.`;
 
         const outMime = outImg.mime_type || 'image/png';
         const ext = outMime.includes('jpeg') ? 'jpg' : outMime.includes('webp') ? 'webp' : 'png';
-        const fname = `nb3_chat_${platform}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
+        const fname = `nb3_chat_${platform}_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
         const outPath = path.resolve(GENERATED_DIR, fname);
         if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
           throw new Error('Invalid output path');
@@ -2259,7 +2265,7 @@ ${langInstruction}
         brandIngredients,
         ownerId,
       } = req.body as {
-        mode?: 'full_remake' | 'layer_edit';
+        mode?: 'full_remake' | 'layer_edit' | 'selection_edit';
         userImageUrl?: string;
         referenceImageUrl?: string;
         appName?: string;
@@ -2280,6 +2286,10 @@ ${langInstruction}
         ownerId?: string;
       };
 
+      const local = mode === 'selection_edit';
+      if (local && (!validBox(regionBox) || typeof remakePrompt !== 'string' || !remakePrompt.trim() || imageSize !== '2K')) {
+        return res.status(400).json({ error: locale === 'zh' ? '选区无效，请重新选择。' : 'Select a valid region.' });
+      }
       const remakeModeration = await screenPromptWithCreemModeration({
         prompt: `Store visual ${mode} (${platform} ${targetKind}) for ${appName}: ${headline} ${remakePrompt} ${layerInstruction}`.trim(),
         externalId: `remake_${ownerId || 'anon'}_${Date.now()}`,
@@ -2326,8 +2336,17 @@ ${langInstruction}
             ? 'Strictly NO Apple hardware frame, NO iPhone notch, NO cross-store logos, static opaque artwork.'
             : 'Commercial Apple App Store 6.3-inch aesthetic, full-bleed frameless layout, opaque artwork, zero fake 5-star badges.';
 
+      const edit = local && regionBox
+        ? await prepareMaskedEdit(Buffer.from(userImg.data, 'base64'), regionBox)
+        : null;
+      if (edit) {
+        userImg.data = edit.base.toString('base64');
+        userImg.mimeType = 'image/png';
+      }
       const rawMask = maskDataUrl ? extractBase64Parts(maskDataUrl) : null;
-      const validMask = rawMask && rawMask.mimeType === 'image/png' ? rawMask : null;
+      const validMask = edit
+        ? { data: edit.mask.toString('base64'), mimeType: 'image/png' }
+        : rawMask?.mimeType === 'image/png' ? rawMask : null;
 
       const movePromptBlock =
         moveInstruction?.fromBox && moveInstruction?.toBox
@@ -2335,10 +2354,15 @@ ${langInstruction}
           : '';
 
       const baseImageCount = 1 + (validMask ? 1 : 0);
-      const brandResolution = await resolveBrandIngredientsInputs(brandIngredients, baseImageCount);
+      const brandResolution = await resolveBrandIngredientsInputs(edit ? undefined : brandIngredients, baseImageCount);
 
       let finalPrompt = '';
-      if (mode === 'layer_edit') {
+      if (edit) {
+        finalPrompt =
+          'Modify only the specified object(s) inside the white mask. Keep the canvas size and all details the user did not ask to change intact. Do not add selection marks or a frame. ' +
+          remakePrompt +
+          movePromptBlock;
+      } else if (mode === 'layer_edit') {
         const layerRules: Record<string, string> = {
           background:
             'Modify ONLY the background layer (backdrop gradient, ambient studio lighting, subtle rays/depth). Keep the foreground gameplay UI, characters, and text completely faithful and unchanged.',
@@ -2410,7 +2434,7 @@ ${platformGuard}`;
         response_format: {
           type: 'image',
           mime_type: 'image/png',
-          aspect_ratio: aspectRatio,
+          ...(edit ? {} : { aspect_ratio: aspectRatio }),
           image_size: resolvedImageSize,
         },
         store: false,
@@ -2421,14 +2445,15 @@ ${platformGuard}`;
         throw new Error(`Nano Banana 3 did not return an image (${interaction.status ?? 'unknown'}).`);
       }
 
-      const outMime = outImg.mime_type || 'image/png';
+      const outMime = edit ? 'image/png' : outImg.mime_type || 'image/png';
       const ext = outMime.includes('jpeg') ? 'jpg' : outMime.includes('webp') ? 'webp' : 'png';
-      const fname = `nb3_${mode}_${layerKind}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
+      const fname = `nb3_${mode}_${layerKind}_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
       const outPath = path.resolve(GENERATED_DIR, fname);
       if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
         throw new Error('Invalid output path');
       }
-      fs.writeFileSync(outPath, Buffer.from(outImg.data, 'base64'));
+      const output = Buffer.from(outImg.data, 'base64');
+      fs.writeFileSync(outPath, edit ? await edit.finish(output) : output);
 
       res.json({
         imageUrl: `/generated/${fname}`,
@@ -2540,7 +2565,7 @@ ${platformGuard}`;
         throw new Error(`Nano Banana 3 reframe did not return an image (${interaction.status ?? 'unknown'}).`);
       }
 
-      const fname = `nb3_reframe_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.png`;
+      const fname = `nb3_reframe_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.png`;
       const outPath = path.resolve(GENERATED_DIR, fname);
       if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
         throw new Error('Invalid output path');
@@ -2671,7 +2696,7 @@ Output each layer as a separate image in exact z-order (Layer 0 first, followed 
 
       const ts = Date.now();
       const layers: DecomposedLayer[] = collected.map((item, i) => {
-        const fname = `nb3_layer_${i}_${ts}_${crypto.randomBytes(3).toString('hex')}.png`;
+        const fname = `nb3_layer_${i}_${ts}_${crypto.randomBytes(16).toString('hex')}.png`;
         const outPath = path.resolve(GENERATED_DIR, fname);
         if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
           throw new Error('Invalid layer output path');
@@ -2738,99 +2763,119 @@ Output each layer as a separate image in exact z-order (Layer 0 first, followed 
       }
 
       const billingRecord = resolveRestBillingRecord(req, ownerId);
-      const ai = getAiClient();
+      const rawBuffer = Buffer.from(img.data, 'base64');
+      const cacheKey = ElementDetectionCache.buildKey(rawBuffer, locale, GEMINI_TEXT_MODEL);
 
-      const prompt = `Detect all key editable visual elements in this ${platform} store listing image (Slot ${slotIndex}).
+      const { elements, cached } = await elementDetectionCache.getOrCompute(cacheKey, async () => {
+        const ai = getAiClient();
+        let detectData = img.data;
+        let detectMime = img.mimeType;
+        try {
+          const resized = await sharp(rawBuffer)
+            .rotate()
+            .resize({ width: 768, height: 768, fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: 82 })
+            .toBuffer();
+          detectData = resized.toString('base64');
+          detectMime = 'image/jpeg';
+        } catch {
+          /* Fall back to original image bytes if sharp cannot decode. */
+        }
+
+        const prompt = `Detect all key editable visual elements in this ${platform} store listing image (Slot ${slotIndex}).
 Classify each element's layerKind as one of: "headline", "banner", "gameplay", "vfx", "background".
 For each element, output a tight bounding box box_2d as [ymin, xmin, ymax, xmax] normalized from 0 to 1000 (where 0 is top/left edge and 1000 is bottom/right edge), plus a short human-readable label (${locale === 'zh' ? 'Chinese' : 'English'}) and confidence (0..1).
-Return up to 8 distinct elements in JSON.`;
+Return up to 8 distinct elements in JSON. Prefer individual objects, labels, characters, controls and separate headline and subtitle boxes over the entire interface. Avoid the full canvas.`;
 
-      const interaction = await ai.interactions.create({
-        model: GEMINI_TEXT_MODEL,
-        input: [
-          { type: 'image', mime_type: img.mimeType, data: img.data },
-          { type: 'text', text: prompt },
-        ],
-        generation_config: { thinking_level: 'low' },
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              elements: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    label: { type: 'string' },
-                    layerKind: {
-                      type: 'string',
-                      enum: ['background', 'gameplay', 'vfx', 'banner', 'headline'],
+        const interaction = await ai.interactions.create({
+          model: GEMINI_TEXT_MODEL,
+          input: [
+            { type: 'image', mime_type: detectMime, data: detectData },
+            { type: 'text', text: prompt },
+          ],
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                elements: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      label: { type: 'string' },
+                      layerKind: {
+                        type: 'string',
+                        enum: ['background', 'gameplay', 'vfx', 'banner', 'headline'],
+                      },
+                      box_2d: {
+                        type: 'array',
+                        items: { type: 'number' },
+                      },
+                      confidence: { type: 'number' },
                     },
-                    box_2d: {
-                      type: 'array',
-                      items: { type: 'number' },
-                    },
-                    confidence: { type: 'number' },
+                    required: ['label', 'layerKind', 'box_2d'],
                   },
-                  required: ['label', 'layerKind', 'box_2d'],
                 },
               },
+              required: ['elements'],
             },
-            required: ['elements'],
           },
-        },
-      });
-
-      const rawJson = interaction.output_text?.trim();
-      if (!rawJson) {
-        throw new Error('Element detection returned empty JSON.');
-      }
-      const parsed = JSON.parse(rawJson) as {
-        elements?: Array<{
-          label?: string;
-          layerKind?: VisualLayerKind;
-          box_2d?: number[];
-          confidence?: number;
-        }>;
-      };
-
-      const clamp0100 = (n: number) => Math.max(0, Math.min(100, Number.isFinite(n) ? n : 0));
-      const validKinds: VisualLayerKind[] = ['background', 'gameplay', 'vfx', 'banner', 'headline'];
-
-      const elements: DetectedVisualElement[] = (parsed.elements || [])
-        .filter((el) => Array.isArray(el.box_2d) && el.box_2d.length >= 4)
-        .slice(0, 10)
-        .map((el, idx) => {
-          const [ymin, xmin, ymax, xmax] = el.box_2d!;
-          const y1 = clamp0100(ymin / 10);
-          const x1 = clamp0100(xmin / 10);
-          const y2 = clamp0100(ymax / 10);
-          const x2 = clamp0100(xmax / 10);
-          const x = Math.round(Math.min(x1, x2) * 10) / 10;
-          const y = Math.round(Math.min(y1, y2) * 10) / 10;
-          const w = Math.max(2, Math.min(100 - x, Math.round(Math.abs(x2 - x1) * 10) / 10));
-          const h = Math.max(2, Math.min(100 - y, Math.round(Math.abs(y2 - y1) * 10) / 10));
-
-          const layerKind: VisualLayerKind =
-            el.layerKind && validKinds.includes(el.layerKind) ? el.layerKind : 'gameplay';
-
-          return {
-            id: `el_${idx}_${Date.now()}`,
-            label: String(el.label || layerKind).trim().slice(0, 60),
-            layerKind,
-            box: { x, y, w, h },
-            confidence:
-              typeof el.confidence === 'number'
-                ? Math.max(0, Math.min(1, el.confidence))
-                : undefined,
-          };
         });
 
+        const rawJson = interaction.output_text?.trim();
+        if (!rawJson) {
+          throw new Error('Element detection returned empty JSON.');
+        }
+        const parsed = JSON.parse(rawJson) as {
+          elements?: Array<{
+            label?: string;
+            layerKind?: VisualLayerKind;
+            box_2d?: number[];
+            confidence?: number;
+          }>;
+        };
+
+        const clamp0100 = (n: number) => Math.max(0, Math.min(100, Number.isFinite(n) ? n : 0));
+        const validKinds: VisualLayerKind[] = ['background', 'gameplay', 'vfx', 'banner', 'headline'];
+
+        return (parsed.elements || [])
+          .filter((el) => Array.isArray(el.box_2d) && el.box_2d.length >= 4)
+          .slice(0, 10)
+          .map((el, idx) => {
+            const [ymin, xmin, ymax, xmax] = el.box_2d!;
+            const y1 = clamp0100(ymin / 10);
+            const x1 = clamp0100(xmin / 10);
+            const y2 = clamp0100(ymax / 10);
+            const x2 = clamp0100(xmax / 10);
+            const x = Math.round(Math.min(x1, x2) * 10) / 10;
+            const y = Math.round(Math.min(y1, y2) * 10) / 10;
+            const w = Math.max(2, Math.min(100 - x, Math.round(Math.abs(x2 - x1) * 10) / 10));
+            const h = Math.max(2, Math.min(100 - y, Math.round(Math.abs(y2 - y1) * 10) / 10));
+
+            const layerKind: VisualLayerKind =
+              el.layerKind && validKinds.includes(el.layerKind) ? el.layerKind : 'gameplay';
+
+            return {
+              id: `el_${idx}_${Date.now()}`,
+              label: String(el.label || layerKind).trim().slice(0, 60),
+              layerKind,
+              box: { x, y, w, h },
+              confidence:
+                typeof el.confidence === 'number'
+                  ? Math.max(0, Math.min(1, el.confidence))
+                  : undefined,
+            };
+          });
+      });
+
+      res.setHeader('X-Detection-Cache', cached ? 'HIT' : 'MISS');
       res.json({
         elements,
+        cached,
         ...buildMeteringResponseFields(billingRecord, 'detect_elements', CREDIT_COSTS_CENTS.free_tool),
       });
     } catch (err) {
@@ -3096,9 +3141,16 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     };
   }
 
+  function isDemoPackage(project: ListingProject) {
+    return project.ownerId === 'studio' && ['pkg-screwout-3d', 'pkg-focuscraft-ai'].includes(project.mcpPackageId);
+  }
+  function canReadPackage(project: ListingProject, key: McpKeyRecord | null) {
+    return isDemoPackage(project) || (project.ownerId !== 'guest' && key?.ownerId === project.ownerId);
+  }
+
   // 5. User MCP API Key Management & Authenticated Full-Power Web MCP Server
   app.get('/api/mcp/keys/me', (req, res) => {
-    const ownerId = safePackageId(String(req.query.ownerId || ''));
+    const ownerId = safePackageId(res.locals.account.uid);
     if (!ownerId) {
       res.status(400).json({ error: 'Invalid ownerId' });
       return;
@@ -3113,7 +3165,8 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       });
       return;
     }
-    res.json(formatKeyResponse(rec, origin));
+    const { credits, maskedKey } = formatKeyResponse(rec, origin);
+    res.json({ hasKey: true, credits, maskedKey });
   });
 
   app.post('/api/mcp/keys/issue', (req, res) => {
@@ -3424,6 +3477,10 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     }
 
     const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
+    if (!canReadPackage(defaultProject, verifiedRecord)) {
+      res.status(403).json({ jsonrpc: '2.0', id, error: { code: -32003, message: 'Project access denied.' } });
+      return;
+    }
     const pkgId = defaultProject.mcpPackageId;
 
     if (method === 'initialize') {
@@ -3460,7 +3517,15 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       const toolName = String(params.name || '');
       const args = (params.arguments as Record<string, unknown>) || {};
       const argPkgId = safePackageId(String(args.packageId || ''));
-      const project = (argPkgId && mcpRegistry.get(argPkgId)) || defaultProject;
+      const project = argPkgId ? mcpRegistry.get(argPkgId) : defaultProject;
+      if (!project) {
+        res.status(404).json({ jsonrpc: '2.0', id, error: { code: -32004, message: 'Publish this project to MCP first.' } });
+        return;
+      }
+      if (!canReadPackage(project, verifiedRecord)) {
+        res.status(403).json({ jsonrpc: '2.0', id, error: { code: -32003, message: 'Project access denied.' } });
+        return;
+      }
       const allKnownTemplates = [...CURATED_TEMPLATES, ...LIVE_CATALOG_TEMPLATES];
       const toolCostCents =
         toolName === 'compare_and_diagnose_screenshot'
@@ -3891,7 +3956,6 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
   app.post('/api/mcp', async (req, res) => {
     const defaultProj =
       mcpRegistry.get('pkg-screwout-3d') ||
-      Array.from(mcpRegistry.values())[0] ||
       createDemoScrewOutProject('studio');
     await handleMcpJsonRpc(req, res, defaultProj, true);
   });
@@ -3902,7 +3966,13 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       res.status(400).json({ error: '无效的上架项目数据' });
       return;
     }
-    const pkgId = saveMcpPackage(project);
+    const uid = res.locals.account.uid;
+    const existing = mcpRegistry.get(project.mcpPackageId);
+    const pkgId = saveMcpPackage({
+      ...project, ownerId: uid,
+      mcpPackageId: existing && existing.ownerId === uid && !isDemoPackage(existing)
+        ? existing.mcpPackageId : 'pkg-' + crypto.randomUUID(),
+    });
     const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
     res.json({
       packageId: pkgId,
@@ -3919,6 +3989,12 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       return;
     }
     const project = mcpRegistry.get(pkgId)!;
+    if (!isDemoPackage(project)) {
+      const key = extractBearerOrHeaderKey({ authorization: req.get('authorization'), 'x-launchcraft-key': req.get('x-launchcraft-key'), 'x-api-key': req.get('x-api-key') });
+      if (!key || !canReadPackage(project, mcpKeyStore.verifyAndTouch(key))) {
+        return res.status(403).json({ error: 'Project access denied.' });
+      }
+    }
     res.json({
       name: `launchcraft-store-mcp/${project.slug}`,
       protocolVersion: '2025-03-26',
@@ -4007,6 +4083,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>${title} · LaunchCraft</title>
+  ${BRAND_LINKS}
   <style>
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b0c10; color: #e5e7eb; line-height: 1.7; }
     .wrap { max-width: 760px; margin: 0 auto; padding: 56px 24px 80px; }
@@ -4016,13 +4093,14 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     h2 { font-size: 18px; color: #fff; margin: 28px 0 8px; }
     p, li { color: #cbd5e1; font-size: 15px; }
     .meta { color: #94a3b8; font-size: 13px; margin-bottom: 28px; }
-    .nav { display: flex; gap: 18px; margin-bottom: 32px; font-size: 13px; }
+    .nav { display: flex; align-items: center; flex-wrap: wrap; gap: 18px; margin-bottom: 32px; font-size: 13px; }
+    .nav img { display: block; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="nav">
-      <a href="/">← Back to LaunchCraft</a>
+      <a href="/"><img src="/logo-dark.svg" width="147" height="28" alt="Back to LaunchCraft" /></a>
       <a href="/terms">Terms of Service</a>
       <a href="/privacy">Privacy Policy</a>
       <a href="/refund">Refund Policy</a>
