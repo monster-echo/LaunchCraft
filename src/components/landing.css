@@ -67,6 +67,7 @@
 }
 .home-header nav > *:hover,
 .home-footer > a:hover,
+.home-footer > button:hover,
 .login:hover,
 .language:hover {
   color: var(--blue);

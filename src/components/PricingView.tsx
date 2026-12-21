@@ -168,7 +168,12 @@ export function PricingView({ locale, user, onSignIn, onStart }: Props) {
               {error}
             </p>
           )}
-          <a className="text-sm underline" href="/refund">
+          <a
+            className="text-sm underline"
+            href="/refund"
+            target="_blank"
+            rel="noreferrer noopener"
+          >
             {zh ? '查看退款政策' : 'Read the refund policy'}
           </a>
         </>

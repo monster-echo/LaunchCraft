@@ -4562,12 +4562,18 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     );
   });
 
-  app.get('/privacy', (_req, res) => {
+  app.get('/privacy', (req, res) => {
+    let hostLabel = 'launch.loopcrafts.app';
+    try {
+      hostLabel = new URL(getTrustedRequestOrigin(req)).hostname;
+    } catch {
+      // keep default host label
+    }
     res.type('text/html').send(
       renderLegalPageHtml(
         'Privacy Policy',
         'December 19, 2026',
-        `<p>LaunchCraft respects your privacy. This policy explains what data we collect and how it is used when you access launch.loopcrafts.app.</p>
+        `<p>LaunchCraft respects your privacy. This policy explains what data we collect and how it is used when you access ${hostLabel}.</p>
         <h2>1. Data We Collect</h2>
         <ul>
           <li>Account information (email address and profile identifier via email OTP or Google Sign-In) when you sign in.</li>

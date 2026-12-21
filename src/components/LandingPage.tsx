@@ -20,6 +20,7 @@ import {
 import { getIcpFilingForHost, type AuthUser } from '../lib/apiClient';
 import type { Locale } from '../i18n/dictionary';
 import { PricingView } from './PricingView';
+import { ContactModal } from './ContactModal';
 import './landing.css';
 import { Workflow } from './Workflow';
 
@@ -216,6 +217,7 @@ export function LandingPage(props: LandingPageProps) {
   const zh = locale === 'zh';
   const [menu, setMenu] = useState(false);
   const [mcpCopied, setMcpCopied] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const mcpSnippet = JSON.stringify(
     {
@@ -496,11 +498,25 @@ export function LandingPage(props: LandingPageProps) {
       </main>
       <footer className="home-footer">
         {brand}
-        <a href="mailto:rwecho@live.com">{zh ? '联系我们' : 'Contact'}</a>
-        <a href="https://github.com/monster-echo/LaunchCraft">GitHub</a>
-        <a href="/terms">{zh ? '服务条款' : 'Terms'}</a>
-        <a href="/privacy">{zh ? '隐私' : 'Privacy'}</a>
-        <a href="/refund">{zh ? '退款' : 'Refunds'}</a>
+        <button type="button" onClick={() => setContactOpen(true)}>
+          {zh ? '联系我们' : 'Contact'}
+        </button>
+        <a
+          href="https://github.com/monster-echo/LaunchCraft"
+          target="_blank"
+          rel="noreferrer noopener"
+        >
+          GitHub
+        </a>
+        <a href="/terms" target="_blank" rel="noreferrer noopener">
+          {zh ? '服务条款' : 'Terms'}
+        </a>
+        <a href="/privacy" target="_blank" rel="noreferrer noopener">
+          {zh ? '隐私' : 'Privacy'}
+        </a>
+        <a href="/refund" target="_blank" rel="noreferrer noopener">
+          {zh ? '退款' : 'Refunds'}
+        </a>
         {(() => {
           const icp = getIcpFilingForHost();
           return icp ? (
@@ -510,6 +526,7 @@ export function LandingPage(props: LandingPageProps) {
           ) : null;
         })()}
       </footer>
+      <ContactModal open={contactOpen} locale={locale} onClose={() => setContactOpen(false)} />
     </div>
   );
 }
