@@ -8,6 +8,8 @@ image_cache/
 element_detection_cache/
 /data/
 mcp_keys.json
+firebase-applet-config.json
+*service-account*.json
 .DS_Store
 *.log
 .env*
