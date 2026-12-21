@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "launchcraft-d1-proxy",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-03-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "launchcraft-db",
+      "database_id": "ca75423e-7595-453e-9b67-f9a45e7b88ee"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "loopcraft"
+    }
+  ]
+}

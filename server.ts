@@ -2,10 +2,18 @@ import 'dotenv/config';
 import { validBox } from './src/utils/regionSelection';
 import { prepareMaskedEdit } from './src/utils/regionEdit';
 import express from 'express';
-import { initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 import { requireAccount } from './src/utils/accountAuth';
-import firebaseConfig from './firebase-applet-config.json';
+import { createDatabaseClient } from './src/server/db';
+import { D1Store, ForbiddenStoreError, type D1BillingRecord } from './src/server/d1Store';
+import { createR2Storage } from './src/server/r2Storage';
+import { createMailService } from './src/server/mailService';
+import {
+  createAuthRouter,
+  createCsrfCookieGuard,
+  getTrustedRequestOrigin,
+  resolveAuthSecrets,
+  verifySessionJwt,
+} from './src/server/auth';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -32,7 +40,6 @@ import {
 } from './src/utils/catalogTemplateBuilder';
 import {
   CREDIT_COSTS_CENTS,
-  McpKeyStore,
   WELCOME_CREDIT_CENTS,
   extractBearerOrHeaderKey,
   formatUsdFromCents,
@@ -95,17 +102,32 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : __dirname;
 const GENERATED_DIR = path.resolve(DATA_DIR, 'generated_assets');
-const MCP_DIR = path.resolve(DATA_DIR, 'mcp_packages');
 const IMAGE_CACHE_DIR = path.resolve(DATA_DIR, 'image_cache');
 const DETECTION_CACHE_DIR = path.resolve(DATA_DIR, 'element_detection_cache');
-const storeImageCache = new StoreImageCache(IMAGE_CACHE_DIR);
-const elementDetectionCache = new ElementDetectionCache(DETECTION_CACHE_DIR);
 const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-helium';
 const GEMINI_IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-3';
 const GEMINI_VIDEO_MODEL = process.env.GEMINI_VIDEO_MODEL || 'gemini-omni-1.2-flash';
 
-fs.mkdirSync(GENERATED_DIR, { recursive: true });
-fs.mkdirSync(MCP_DIR, { recursive: true });
+const secrets = resolveAuthSecrets();
+const dbClient = createDatabaseClient();
+const d1Store = new D1Store(dbClient, secrets.mcpKeyEncSecret);
+const r2Storage = createR2Storage({ generatedDir: GENERATED_DIR, localRootDir: DATA_DIR });
+const mailService = createMailService();
+const storeImageCache = new StoreImageCache(
+  IMAGE_CACHE_DIR,
+  undefined,
+  r2Storage.isRemote ? { objectStorage: r2Storage.scoped('image_cache') } : {}
+);
+const elementDetectionCache = new ElementDetectionCache(
+  DETECTION_CACHE_DIR,
+  500,
+  2000,
+  r2Storage.isRemote ? { objectStorage: r2Storage.scoped('element_detection_cache') } : {}
+);
+
+if (!r2Storage.isRemote) {
+  fs.mkdirSync(GENERATED_DIR, { recursive: true });
+}
 
 function getAiClient(): GoogleGenAI {
   if (!process.env.GEMINI_API_KEY) {
@@ -121,7 +143,7 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
-// In-memory + disk backed MCP package store
+// In-memory registry strictly for the two built-in demo packages
 const mcpRegistry = new Map<string, ListingProject>();
 
 function safePackageId(raw: string): string | null {
@@ -137,37 +159,8 @@ function seedMcpRegistry() {
       mcpRegistry.set(proj.mcpPackageId, proj);
     }
   }
-  try {
-    const files = fs.readdirSync(MCP_DIR);
-    for (const file of files) {
-      if (!file.endsWith('.json')) continue;
-      const fullPath = path.resolve(MCP_DIR, file);
-      if (!fullPath.startsWith(MCP_DIR + path.sep)) continue;
-      const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf-8')) as ListingProject;
-      if (parsed?.mcpPackageId && !mcpRegistry.has(parsed.mcpPackageId)) {
-        mcpRegistry.set(parsed.mcpPackageId, parsed);
-      }
-    }
-  } catch {
-    // Ignore read errors on initial boot
-  }
 }
 seedMcpRegistry();
-
-function saveMcpPackage(project: ListingProject): string {
-  const pkgId = safePackageId(project.mcpPackageId) || `pkg-${crypto.randomBytes(4).toString('hex')}`;
-  const updated: ListingProject = {
-    ...project,
-    mcpPackageId: pkgId,
-    updatedAtIso: new Date().toISOString(),
-  };
-  mcpRegistry.set(pkgId, updated);
-  const targetFile = path.resolve(MCP_DIR, `${pkgId}.json`);
-  if (targetFile.startsWith(MCP_DIR + path.sep)) {
-    fs.writeFileSync(targetFile, JSON.stringify(updated, null, 2), 'utf-8');
-  }
-  return pkgId;
-}
 
 function parseGitHubRepoUrl(raw: string): { owner: string; repo: string } | null {
   try {
@@ -551,7 +544,33 @@ function loadLocalOrDataImage(url: string): { mimeType: string; data: string } |
 
 async function resolveImageAnySource(url: string): Promise<{ mimeType: string; data: string } | null> {
   if (!url) return null;
-  return loadLocalOrDataImage(url) || (await fetchRemoteTrustedImageAsBase64(url));
+  const local = loadLocalOrDataImage(url);
+  if (local) return local;
+  if (url.startsWith('/generated/') && r2Storage.isRemote) {
+    const rawName = url.slice('/generated/'.length).split('?')[0];
+    if (
+      rawName &&
+      !rawName.includes('/') &&
+      !rawName.includes('\\') &&
+      !rawName.includes('..') &&
+      !rawName.includes('\0') &&
+      /^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(rawName)
+    ) {
+      try {
+        const obj = await r2Storage.getGenerated(rawName);
+        if (obj && obj.status === 200 && obj.buffer) {
+          const ct = obj.contentType.split(';')[0].trim().toLowerCase();
+          return {
+            mimeType: ct === 'image/jpeg' || ct === 'image/webp' ? ct : 'image/png',
+            data: obj.buffer.toString('base64'),
+          };
+        }
+      } catch {
+        // Fall through
+      }
+    }
+  }
+  return await fetchRemoteTrustedImageAsBase64(url);
 }
 
 type AiInputContent =
@@ -655,32 +674,36 @@ function inferLayerRoleFromText(
   return 'other';
 }
 
-const MCP_KEYS_FILE = path.resolve(DATA_DIR, 'mcp_keys.json');
-const mcpKeyStore = new McpKeyStore(MCP_KEYS_FILE);
-
 const INTERNAL_MCP_SECRET = crypto.randomBytes(24).toString('hex');
 
-function resolveRestBillingRecord(
+async function resolveMcpPackage(packageId: string): Promise<ListingProject | null> {
+  const pkgId = safePackageId(packageId);
+  if (!pkgId) return null;
+  const inMem = mcpRegistry.get(pkgId);
+  if (inMem) return inMem;
+  return d1Store.getPublishedMcpProject(pkgId);
+}
+
+async function resolveRestBillingRecord(
   req: express.Request,
   ownerId?: string,
   res?: express.Response
-): McpKeyRecord | null {
+): Promise<D1BillingRecord | null> {
   if (res?.locals?.internalMcp) {
     return null;
   }
   if (res?.locals?.apiKeyRecord) {
-    return res.locals.apiKeyRecord as McpKeyRecord;
+    return res.locals.apiKeyRecord as D1BillingRecord;
   }
-  const rawKey = extractBearerOrHeaderKey(
-    {
-      authorization: req.get('authorization'),
-      'x-launchcraft-key': req.get('x-launchcraft-key'),
-      'x-api-key': req.get('x-api-key'),
-    },
-    typeof req.query.apiKey === 'string' ? req.query.apiKey : undefined
-  );
+  const headerKey = String(req.get('x-launchcraft-key') || req.get('x-api-key') || '').trim();
+  const queryKey = typeof req.query.apiKey === 'string' ? req.query.apiKey.trim() : '';
+  const bearerToken = req.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1] || '';
+  const rawKey =
+    headerKey ||
+    queryKey ||
+    (bearerToken.startsWith('lc_live_') ? bearerToken : '');
   if (rawKey) {
-    const found = mcpKeyStore.verifyAndTouch(rawKey);
+    const found = await d1Store.verifyAndTouchMcpKey(rawKey);
     if (found) return found;
   }
   const verifiedAccount = res?.locals?.account as
@@ -688,7 +711,7 @@ function resolveRestBillingRecord(
     | undefined;
   const safeOwner = safePackageId(String(verifiedAccount?.uid || ownerId || ''));
   if (safeOwner) {
-    return mcpKeyStore.issueOrGet(
+    return d1Store.getBillingRecordForAccount(
       safeOwner,
       String(verifiedAccount?.email || req.body?.ownerEmail || '').slice(0, 200),
       String(verifiedAccount?.name || req.body?.ownerName || '').slice(0, 120)
@@ -697,9 +720,19 @@ function resolveRestBillingRecord(
   return null;
 }
 
+function insufficientCreditsPayload(action: string, requiredCents: number, balanceCents: number) {
+  return {
+    error: `Insufficient credits for ${action}: requires ${requiredCents} credits, remaining balance ${balanceCents} credits.`,
+    requiredCents,
+    requiredCredits: requiredCents,
+    balanceCents,
+    balanceCredits: balanceCents,
+  };
+}
+
 function checkRestCreditsOr402(
   res: express.Response,
-  billingRecord: McpKeyRecord | null,
+  billingRecord: D1BillingRecord | null,
   costCents: number,
   action: string
 ): boolean {
@@ -708,29 +741,49 @@ function checkRestCreditsOr402(
   }
   if (costCents > 0 && !billingRecord) {
     res.status(401).json({
-      error: 'Sign in with Google to use AI editing (includes 100 free credits).',
+      error: 'Sign in to use AI editing (includes 100 free credits).',
     });
     return false;
   }
-  if (billingRecord && costCents > 0 && !mcpKeyStore.hasSufficientCredits(billingRecord, costCents)) {
-    res.status(402).json({
-      error: `Insufficient credits for ${action}: requires ${costCents} credits, remaining balance ${billingRecord.balanceCents} credits.`,
-      requiredCents: costCents,
-      requiredCredits: costCents,
-      balanceCents: billingRecord.balanceCents,
-      balanceCredits: billingRecord.balanceCents,
-    });
+  if (billingRecord && costCents > 0 && billingRecord.balanceCents < costCents) {
+    res.status(402).json(insufficientCreditsPayload(action, costCents, billingRecord.balanceCents));
     return false;
   }
   return true;
 }
 
-function buildMeteringResponseFields(
-  billingRecord: McpKeyRecord | null,
+async function buildMeteringResponseFields(
+  billingRecord: D1BillingRecord | null,
   action: string,
   costCents: number,
   resolution?: ImageResolutionTier
-) {
+): Promise<
+  | {
+      ok: true;
+      fields: {
+        metering: {
+          action: string;
+          costCents: number;
+          costCredits: number;
+          costUsd: string;
+          resolution?: ImageResolutionTier;
+        };
+        credits?: {
+          costCents: number;
+          costCredits: number;
+          costUsd: string;
+          balanceCents: number;
+          balanceCredits: number;
+          balanceUsd: string;
+          resolution?: ImageResolutionTier;
+        };
+      };
+    }
+  | {
+      ok: false;
+      errorBody: ReturnType<typeof insufficientCreditsPayload>;
+    }
+> {
   const metering = {
     action,
     costCents,
@@ -739,19 +792,33 @@ function buildMeteringResponseFields(
     ...(resolution ? { resolution } : {}),
   };
   if (!billingRecord) {
-    return { metering };
+    return { ok: true, fields: { metering } };
   }
-  const charged = mcpKeyStore.chargeCredits(billingRecord, action, costCents);
+  const charged = await d1Store.chargeCredits({
+    userId: billingRecord.userId,
+    mcpKeyId: billingRecord.mcpKeyId,
+    action,
+    costCents,
+  });
+  if (!charged.ok) {
+    return {
+      ok: false,
+      errorBody: insufficientCreditsPayload(action, costCents, charged.balanceCents),
+    };
+  }
   return {
-    metering,
-    credits: {
-      costCents,
-      costCredits: costCents,
-      costUsd: formatUsdFromCents(costCents),
-      balanceCents: charged.balanceCents,
-      balanceCredits: charged.balanceCents,
-      balanceUsd: formatUsdFromCents(charged.balanceCents),
-      ...(resolution ? { resolution } : {}),
+    ok: true,
+    fields: {
+      metering,
+      credits: {
+        costCents,
+        costCredits: costCents,
+        costUsd: formatUsdFromCents(costCents),
+        balanceCents: charged.balanceCents,
+        balanceCredits: charged.balanceCents,
+        balanceUsd: formatUsdFromCents(charged.balanceCents),
+        ...(resolution ? { resolution } : {}),
+      },
     },
   };
 }
@@ -774,7 +841,18 @@ try {
 
 async function startServer() {
   const app = express();
-  app.set('trust proxy', 1);
+  const extraTrustedProxies = String(process.env.TRUSTED_PROXY_IPS || '')
+    .split(',')
+    .map((ip) => ip.trim())
+    .filter(Boolean);
+  app.set('trust proxy', [
+    'loopback',
+    'linklocal',
+    'uniquelocal',
+    '115.159.71.107',
+    '34.146.7.36',
+    ...extraTrustedProxies,
+  ]);
   app.use(
     express.json({
       limit: '50mb',
@@ -784,10 +862,15 @@ async function startServer() {
     })
   );
 
-  const firebase = getAuth(initializeApp({ projectId: firebaseConfig.projectId }));
-  const account = requireAccount(token => firebase.verifyIdToken(token));
-  app.use(['/api/mcp/keys', '/api/billing/checkout', '/api/mcp/publish'], account);
-  app.use('/api/ai', (req, res, next) => {
+  app.use(createCsrfCookieGuard());
+
+  const account = requireAccount((token) => verifySessionJwt(token, secrets.authJwtSecret));
+  app.use('/api/auth', createAuthRouter({ store: d1Store, mailService, secrets }));
+  app.use(
+    ['/api/mcp/keys', '/api/billing/checkout', '/api/mcp/publish', '/api/projects', '/api/templates'],
+    account
+  );
+  app.use('/api/ai', async (req, res, next) => {
     const internalToken = req.get('x-internal-mcp-token');
     if (
       internalToken &&
@@ -797,12 +880,11 @@ async function startServer() {
       res.locals.internalMcp = true;
       return next();
     }
-    const rawApiKey = extractBearerOrHeaderKey({
-      'x-launchcraft-key': req.get('x-launchcraft-key'),
-      'x-api-key': req.get('x-api-key'),
-    });
+    const headerKey = String(req.get('x-launchcraft-key') || req.get('x-api-key') || '').trim();
+    const bearerToken = req.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1] || '';
+    const rawApiKey = headerKey || (bearerToken.startsWith('lc_live_') ? bearerToken : '');
     if (rawApiKey) {
-      const verified = mcpKeyStore.verifyAndTouch(rawApiKey);
+      const verified = await d1Store.verifyAndTouchMcpKey(rawApiKey);
       if (verified) {
         res.locals.apiKeyRecord = verified;
         return next();
@@ -822,6 +904,9 @@ async function startServer() {
     res.json({
       ok: true,
       service: 'launchcraft-studio',
+      dbMode: dbClient.mode,
+      r2Mode: r2Storage.mode,
+      mailProvider: mailService.provider,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
       billingProvider: getActiveBillingProvider(),
       models: {
@@ -830,6 +915,81 @@ async function startServer() {
         video: GEMINI_VIDEO_MODEL,
       },
     });
+  });
+
+  // 0.1 Cloud Workspace Projects & Custom Templates CRUD (D1-backed)
+  app.get('/api/projects', async (_req, res) => {
+    try {
+      const projects = await d1Store.listProjectsByOwner(res.locals.account.uid);
+      res.json({ projects });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load projects.' });
+    }
+  });
+
+  app.put('/api/projects/:id', async (req, res) => {
+    try {
+      const project = req.body?.project || req.body;
+      if (!project || typeof project.name !== 'string' || !project.apple || !project.googlePlay) {
+        return res.status(400).json({ error: 'Invalid listing project payload.' });
+      }
+      const saved = await d1Store.upsertProject(
+        { ...project, id: req.params.id },
+        res.locals.account.uid
+      );
+      return res.json({ ok: true, id: saved.id, mcpPackageId: saved.mcpPackageId, updatedAtIso: saved.updatedAtIso });
+    } catch (err) {
+      if (err instanceof ForbiddenStoreError) {
+        return res.status(403).json({ error: err.message });
+      }
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save project.' });
+    }
+  });
+
+  app.delete('/api/projects/:id', async (req, res) => {
+    try {
+      const deleted = await d1Store.deleteProject(req.params.id, res.locals.account.uid);
+      return res.json({ ok: true, deleted });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete project.' });
+    }
+  });
+
+  app.get('/api/templates', async (_req, res) => {
+    try {
+      const templates = await d1Store.listTemplatesByOwner(res.locals.account.uid);
+      res.json({ templates });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load templates.' });
+    }
+  });
+
+  app.put('/api/templates/:id', async (req, res) => {
+    try {
+      const tpl = req.body?.template || req.body;
+      if (!tpl || typeof tpl.name !== 'string' || !tpl.track) {
+        return res.status(400).json({ error: 'Invalid custom template payload.' });
+      }
+      const saved = await d1Store.upsertTemplate(
+        { ...tpl, id: req.params.id },
+        res.locals.account.uid
+      );
+      return res.json({ ok: true, id: saved.id });
+    } catch (err) {
+      if (err instanceof ForbiddenStoreError) {
+        return res.status(403).json({ error: err.message });
+      }
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save template.' });
+    }
+  });
+
+  app.delete('/api/templates/:id', async (req, res) => {
+    try {
+      const deleted = await d1Store.deleteTemplate(req.params.id, res.locals.account.uid);
+      return res.json({ ok: true, deleted });
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete template.' });
+    }
   });
 
   // 0a. Trusted App Store / Google Play Image Disk Cache Proxy (WebP resize + 30d immutable CDN headers)
@@ -877,9 +1037,7 @@ async function startServer() {
       if (!ownerId) {
         return res.status(400).json({ error: 'Sign in first so paid credits can be linked to your account.' });
       }
-      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
-      const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || `localhost:${PORT}`;
-      const base = process.env.APP_URL?.replace(/\/$/, '') || `${proto}://${host}`;
+      const base = getTrustedRequestOrigin(req);
       const successUrl = `${base}/?billing=success&sku=${encodeURIComponent(skuId)}#pricing`;
       const result = await createHostedCheckout({
         skuId,
@@ -895,7 +1053,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/billing/webhook/creem', (req, res) => {
+  app.post('/api/billing/webhook/creem', async (req, res) => {
     const secret = process.env.CREEM_WEBHOOK_SECRET?.trim() || '';
     const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
     if (!secret || !verifyHmacHexSignature(rawBody, req.get('creem-signature'), secret)) {
@@ -904,10 +1062,12 @@ async function startServer() {
     const parsed = parseCreemWebhook((req.body || {}) as Record<string, unknown>);
     if (!parsed) return res.status(200).json({ received: true, ignored: 'missing_owner_id' });
     if (!parsed.paid) return res.status(200).json({ received: true, ignored: parsed.eventType });
-    const credited = mcpKeyStore.topUpCredits({
+    const credited = await d1Store.topUpCredits({
       ownerId: parsed.ownerId,
       ownerEmail: parsed.ownerEmail,
       addCents: parsed.creditGrantCents,
+      provider: parsed.provider,
+      skuId: parsed.skuId,
       reason: `creem:${parsed.skuId}`,
       idempotencyKey: parsed.eventId,
     });
@@ -918,7 +1078,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/billing/webhook/dodo', (req, res) => {
+  app.post('/api/billing/webhook/dodo', async (req, res) => {
     const secret = process.env.DODO_PAYMENTS_WEBHOOK_SECRET?.trim() || '';
     const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
     const webhookId = req.get('webhook-id');
@@ -937,10 +1097,12 @@ async function startServer() {
     const parsed = parseDodoWebhook((req.body || {}) as Record<string, unknown>, webhookId);
     if (!parsed) return res.status(200).json({ received: true, ignored: 'missing_owner_id' });
     if (!parsed.paid) return res.status(200).json({ received: true, ignored: parsed.eventType });
-    const credited = mcpKeyStore.topUpCredits({
+    const credited = await d1Store.topUpCredits({
       ownerId: parsed.ownerId,
       ownerEmail: parsed.ownerEmail,
       addCents: parsed.creditGrantCents,
+      provider: parsed.provider,
+      skuId: parsed.skuId,
       reason: `dodo:${parsed.skuId}`,
       idempotencyKey: parsed.eventId,
     });
@@ -951,7 +1113,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/billing/webhook/lemonsqueezy', (req, res) => {
+  app.post('/api/billing/webhook/lemonsqueezy', async (req, res) => {
     const secret = process.env.LEMONSQUEEZY_WEBHOOK_SECRET?.trim() || '';
     const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody || JSON.stringify(req.body || {});
     if (!secret || !verifyHmacHexSignature(rawBody, req.get('x-signature'), secret)) {
@@ -960,10 +1122,12 @@ async function startServer() {
     const parsed = parseLemonSqueezyWebhook((req.body || {}) as Record<string, unknown>);
     if (!parsed) return res.status(200).json({ received: true, ignored: 'missing_owner_id' });
     if (!parsed.paid) return res.status(200).json({ received: true, ignored: parsed.eventType });
-    const credited = mcpKeyStore.topUpCredits({
+    const credited = await d1Store.topUpCredits({
       ownerId: parsed.ownerId,
       ownerEmail: parsed.ownerEmail,
       addCents: parsed.creditGrantCents,
+      provider: parsed.provider,
+      skuId: parsed.skuId,
       reason: `lemonsqueezy:${parsed.skuId}`,
       idempotencyKey: parsed.eventId,
     });
@@ -1060,8 +1224,7 @@ async function startServer() {
     }
 
     const filename = `omni_preview_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.mp4`;
-    const fullPath = path.join(GENERATED_DIR, filename);
-    fs.writeFileSync(fullPath, videoBuffer);
+    await r2Storage.putGenerated(filename, videoBuffer, 'video/mp4');
 
     return {
       ok: true,
@@ -1090,7 +1253,7 @@ async function startServer() {
           ? CREDIT_COSTS_CENTS.preview_video_720p
           : CREDIT_COSTS_CENTS.preview_video_1080p;
       const ownerId = String(req.body?.ownerId || '').trim();
-      const ownerRecord = resolveRestBillingRecord(req, ownerId, res);
+      const ownerRecord = await resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, ownerRecord, costCents, `preview_video_${resolution}`)) {
         return;
       }
@@ -1114,8 +1277,20 @@ async function startServer() {
         durationSec: Number(req.body?.durationSec || 6),
       });
 
+      let nextBalanceCents = ownerRecord?.balanceCents;
       if (ownerRecord) {
-        mcpKeyStore.chargeCredits(ownerRecord, `generate_preview_video_${resolution}`, costCents);
+        const charged = await d1Store.chargeCredits({
+          userId: ownerRecord.userId,
+          mcpKeyId: ownerRecord.mcpKeyId,
+          action: `generate_preview_video_${resolution}`,
+          costCents,
+        });
+        if (!charged.ok) {
+          return res.status(402).json(
+            insufficientCreditsPayload(`preview_video_${resolution}`, costCents, charged.balanceCents)
+          );
+        }
+        nextBalanceCents = charged.balanceCents;
       }
 
       return res.json({
@@ -1123,10 +1298,10 @@ async function startServer() {
         credits: ownerRecord
           ? {
               chargedCredits: costCents,
-              balanceCredits: ownerRecord.balanceCents,
-              balanceCents: ownerRecord.balanceCents,
+              balanceCredits: nextBalanceCents ?? ownerRecord.balanceCents,
+              balanceCents: nextBalanceCents ?? ownerRecord.balanceCents,
               chargedUsd: formatUsdFromCents(costCents),
-              balanceUsd: formatUsdFromCents(ownerRecord.balanceCents),
+              balanceUsd: formatUsdFromCents(nextBalanceCents ?? ownerRecord.balanceCents),
             }
           : undefined,
       });
@@ -1416,20 +1591,74 @@ async function startServer() {
     }
   });
 
-  // Serve generated Nano Banana 3 assets cleanly with strict filename confinement
-  app.get('/generated/:filename', (req, res) => {
-    const filename = path.basename(req.params.filename);
-    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(filename) &&
-        !/^omni_preview_\d+_[a-f0-9]+\.mp4$/.test(filename)) {
+  // Serve generated Nano Banana 3 & Omni 1.2 Flash assets cleanly with R2 + Range + immutable cache headers
+  app.get('/generated/:filename', async (req, res) => {
+    const rawFilename = String(req.params.filename || '');
+    if (
+      !rawFilename ||
+      rawFilename === '.' ||
+      rawFilename === '..' ||
+      rawFilename.includes('/') ||
+      rawFilename.includes('\\') ||
+      rawFilename.includes('..') ||
+      rawFilename.includes('\0') ||
+      !/^[a-zA-Z0-9._-]+$/.test(rawFilename) ||
+      (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(rawFilename) &&
+        !/^omni_preview_\d+_[a-f0-9]+\.mp4$/.test(rawFilename))
+    ) {
       res.status(400).json({ error: 'Invalid filename' });
       return;
     }
+    const filename = rawFilename;
+
+    if (r2Storage.isRemote) {
+      try {
+        const obj = await r2Storage.getGenerated(filename, {
+          range: req.get('range'),
+          ifNoneMatch: req.get('if-none-match'),
+        });
+        if (obj) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          if (obj.etag) res.setHeader('ETag', obj.etag);
+          if (obj.status === 304) {
+            res.status(304).end();
+            return;
+          }
+          if (obj.status === 416) {
+            if (obj.contentRange) res.setHeader('Content-Range', obj.contentRange);
+            res.status(416).end();
+            return;
+          }
+          res.setHeader('Content-Type', obj.contentType);
+          res.setHeader('Accept-Ranges', 'bytes');
+          if (obj.status === 206) {
+            if (obj.contentRange) res.setHeader('Content-Range', obj.contentRange);
+            if (obj.contentLength !== undefined) {
+              res.setHeader('Content-Length', String(obj.contentLength));
+            }
+            res.status(206).send(obj.buffer);
+            return;
+          }
+          if (obj.contentLength !== undefined) {
+            res.setHeader('Content-Length', String(obj.contentLength));
+          }
+          res.status(200).send(obj.buffer);
+          return;
+        }
+      } catch (err) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Failed to fetch asset from object storage',
+        });
+        return;
+      }
+    }
+
     const target = path.resolve(GENERATED_DIR, filename);
     if (!target.startsWith(GENERATED_DIR + path.sep) || !fs.existsSync(target)) {
       res.status(404).json({ error: 'Asset not found' });
       return;
     }
-    res.sendFile(target);
+    res.sendFile(target, { maxAge: '365d', immutable: true });
   });
 
   // 1. GitHub Repository & Multimodal Screenshot Analyzer (Gemini Interactions API)
@@ -1728,13 +1957,10 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
       if (!rawJson) throw new Error('未能从参考图中提取出视觉模板');
       const extracted = JSON.parse(rawJson);
 
-      // Persist the uploaded reference preview as a compact local image so Firestore doesn't store base64
+      // Persist the uploaded reference preview in R2/disk so project/template metadata stays compact
       const ext = img.mimeType === 'image/jpeg' ? 'jpg' : img.mimeType === 'image/webp' ? 'webp' : 'png';
       const fileId = `ref_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
-      const filePath = path.resolve(GENERATED_DIR, fileId);
-      if (filePath.startsWith(GENERATED_DIR + path.sep)) {
-        fs.writeFileSync(filePath, Buffer.from(img.data, 'base64'));
-      }
+      await r2Storage.putGenerated(fileId, Buffer.from(img.data, 'base64'), img.mimeType);
 
       res.json({
         template: {
@@ -1787,7 +2013,7 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
       const requestedImageSize = parseRequestedImageSize(imageSize);
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const costCents = getRemakeVisualCostCents(requestedImageSize);
-      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
+      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, billingRecord, costCents, 'generate_visual')) {
         return;
       }
@@ -1866,11 +2092,17 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
       const mimeType = img.mime_type || 'image/png';
       const ext = mimeType.includes('jpeg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
       const filename = `nb3_${targetSlot}_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
-      const outputPath = path.resolve(GENERATED_DIR, filename);
-      if (!outputPath.startsWith(GENERATED_DIR + path.sep)) {
-        throw new Error('Invalid output path');
+      await r2Storage.putGenerated(filename, Buffer.from(img.data, 'base64'), mimeType);
+
+      const meteringResult = await buildMeteringResponseFields(
+        billingRecord,
+        'generate_visual',
+        costCents,
+        resolvedImageSize
+      );
+      if (!meteringResult.ok) {
+        return res.status(402).json(meteringResult.errorBody);
       }
-      fs.writeFileSync(outputPath, Buffer.from(img.data, 'base64'));
 
       res.json({
         imageUrl: `/generated/${filename}`,
@@ -1878,7 +2110,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         aspectRatio,
         imageSize: resolvedImageSize,
         model: GEMINI_IMAGE_MODEL,
-        ...buildMeteringResponseFields(billingRecord, 'generate_visual', costCents, resolvedImageSize),
+        ...meteringResult.fields,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Nano Banana 3 生图失败';
@@ -1931,7 +2163,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         return;
       }
 
-      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
+      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
       const requestedImageSize = parseRequestedImageSize(imageSize);
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
 
@@ -2120,11 +2352,7 @@ Return strict JSON.`;
         const outMime = outImg.mime_type || 'image/png';
         const ext = outMime.includes('jpeg') ? 'jpg' : outMime.includes('webp') ? 'webp' : 'png';
         const fname = `nb3_chat_${platform}_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
-        const outPath = path.resolve(GENERATED_DIR, fname);
-        if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
-          throw new Error('Invalid output path');
-        }
-        fs.writeFileSync(outPath, Buffer.from(outImg.data, 'base64'));
+        await r2Storage.putGenerated(fname, Buffer.from(outImg.data, 'base64'), outMime);
         newImageUrl = `/generated/${fname}`;
       }
 
@@ -2138,17 +2366,22 @@ Return strict JSON.`;
         }
       }
 
+      const meteringResult = await buildMeteringResponseFields(
+        billingRecord,
+        needsImageModel ? 'studio_chat_image' : 'studio_chat_copy',
+        costCents,
+        needsImageModel ? resolvedImageSize : undefined
+      );
+      if (!meteringResult.ok) {
+        return res.status(402).json(meteringResult.errorBody);
+      }
+
       res.json({
         action: plan.action,
         reply: plan.assistantReply,
         newImageUrl: newImageUrl || undefined,
         copyPatch: Object.keys(cleanedPatch).length > 0 ? cleanedPatch : undefined,
-        ...buildMeteringResponseFields(
-          billingRecord,
-          needsImageModel ? 'studio_chat_image' : 'studio_chat_copy',
-          costCents,
-          needsImageModel ? resolvedImageSize : undefined
-        ),
+        ...meteringResult.fields,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gemini visual chat failed';
@@ -2197,7 +2430,7 @@ Return strict JSON.`;
       }
 
       const costCents = CREDIT_COSTS_CENTS.compare_diagnose;
-      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
+      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, billingRecord, costCents, 'compare_diagnose')) {
         return;
       }
@@ -2298,9 +2531,17 @@ ${langInstruction}
         throw new Error('Gemini compare-diagnose returned empty output.');
       }
       const diagnosis = JSON.parse(rawJson);
+      const meteringResult = await buildMeteringResponseFields(
+        billingRecord,
+        'compare_diagnose',
+        costCents
+      );
+      if (!meteringResult.ok) {
+        return res.status(402).json(meteringResult.errorBody);
+      }
       res.json({
         diagnosis,
-        ...buildMeteringResponseFields(billingRecord, 'compare_diagnose', costCents),
+        ...meteringResult.fields,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '对比诊断失败';
@@ -2380,7 +2621,7 @@ ${langInstruction}
       const requestedImageSize = parseRequestedImageSize(imageSize);
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const costCents = getRemakeVisualCostCents(requestedImageSize);
-      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
+      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, billingRecord, costCents, 'remake_visual')) {
         return;
       }
@@ -2522,12 +2763,18 @@ ${platformGuard}`;
       const outMime = edit ? 'image/png' : outImg.mime_type || 'image/png';
       const ext = outMime.includes('jpeg') ? 'jpg' : outMime.includes('webp') ? 'webp' : 'png';
       const fname = `nb3_${mode}_${layerKind}_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
-      const outPath = path.resolve(GENERATED_DIR, fname);
-      if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
-        throw new Error('Invalid output path');
-      }
       const output = Buffer.from(outImg.data, 'base64');
-      fs.writeFileSync(outPath, edit ? await edit.finish(output) : output);
+      await r2Storage.putGenerated(fname, edit ? await edit.finish(output) : output, outMime);
+
+      const meteringResult = await buildMeteringResponseFields(
+        billingRecord,
+        'remake_visual',
+        costCents,
+        resolvedImageSize
+      );
+      if (!meteringResult.ok) {
+        return res.status(402).json(meteringResult.errorBody);
+      }
 
       res.json({
         imageUrl: `/generated/${fname}`,
@@ -2535,7 +2782,7 @@ ${platformGuard}`;
         layerKind,
         imageSize: resolvedImageSize,
         model: GEMINI_IMAGE_MODEL,
-        ...buildMeteringResponseFields(billingRecord, 'remake_visual', costCents, resolvedImageSize),
+        ...meteringResult.fields,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Nano Banana 3 重做失败';
@@ -2582,7 +2829,7 @@ ${platformGuard}`;
       const requestedImageSize = parseRequestedImageSize(imageSize);
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const costCents = getRemakeVisualCostCents(requestedImageSize);
-      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
+      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, billingRecord, costCents, 'reframe')) {
         return;
       }
@@ -2640,18 +2887,24 @@ ${platformGuard}`;
       }
 
       const fname = `nb3_reframe_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.png`;
-      const outPath = path.resolve(GENERATED_DIR, fname);
-      if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
-        throw new Error('Invalid output path');
+      await r2Storage.putGenerated(fname, Buffer.from(outImg.data, 'base64'), 'image/png');
+
+      const meteringResult = await buildMeteringResponseFields(
+        billingRecord,
+        'reframe',
+        costCents,
+        resolvedImageSize
+      );
+      if (!meteringResult.ok) {
+        return res.status(402).json(meteringResult.errorBody);
       }
-      fs.writeFileSync(outPath, Buffer.from(outImg.data, 'base64'));
 
       res.json({
         imageUrl: `/generated/${fname}`,
         aspectRatio,
         imageSize: resolvedImageSize,
         model: GEMINI_IMAGE_MODEL,
-        ...buildMeteringResponseFields(billingRecord, 'reframe', costCents, resolvedImageSize),
+        ...meteringResult.fields,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI Reframe failed';
@@ -2697,7 +2950,7 @@ ${platformGuard}`;
       }
 
       const costCents = CREDIT_COSTS_CENTS.layer_decompose;
-      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
+      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, billingRecord, costCents, 'layer_decompose')) {
         return;
       }
@@ -2769,41 +3022,49 @@ Output each layer as a separate image in exact z-order (Layer 0 first, followed 
       }
 
       const ts = Date.now();
-      const layers: DecomposedLayer[] = collected.map((item, i) => {
-        const fname = `nb3_layer_${i}_${ts}_${crypto.randomBytes(16).toString('hex')}.png`;
-        const outPath = path.resolve(GENERATED_DIR, fname);
-        if (!outPath.startsWith(GENERATED_DIR + path.sep)) {
-          throw new Error('Invalid layer output path');
-        }
-        fs.writeFileSync(outPath, Buffer.from(item.data, 'base64'));
+      const layers: DecomposedLayer[] = await Promise.all(
+        collected.map(async (item, i) => {
+          const fname = `nb3_layer_${i}_${ts}_${crypto.randomBytes(16).toString('hex')}.png`;
+          await r2Storage.putGenerated(fname, Buffer.from(item.data, 'base64'), 'image/png');
 
-        const role = inferLayerRoleFromText(item.hintText, i, validMode);
-        const hasAlpha = validMode === 'cutout' ? true : i > 0;
-        const defaultLabels: Record<DecomposedLayerRole, string> = {
-          background: 'Background Plate',
-          subject: 'Foreground Subject / UI',
-          vfx: 'VFX & Props',
-          ui: 'UI / Callout Banner',
-          typography: 'Typography Overlay',
-          other: `Layer ${i + 1}`,
-        };
+          const role = inferLayerRoleFromText(item.hintText, i, validMode);
+          const hasAlpha = validMode === 'cutout' ? true : i > 0;
+          const defaultLabels: Record<DecomposedLayerRole, string> = {
+            background: 'Background Plate',
+            subject: 'Foreground Subject / UI',
+            vfx: 'VFX & Props',
+            ui: 'UI / Callout Banner',
+            typography: 'Typography Overlay',
+            other: `Layer ${i + 1}`,
+          };
 
-        return {
-          id: `layer_${i}_${ts}`,
-          index: i,
-          role,
-          label: defaultLabels[role],
-          imageUrl: `/generated/${fname}`,
-          mimeType: 'image/png',
-          hasAlpha,
-          visible: true,
-        };
-      });
+          return {
+            id: `layer_${i}_${ts}`,
+            index: i,
+            role,
+            label: defaultLabels[role],
+            imageUrl: `/generated/${fname}`,
+            mimeType: 'image/png' as const,
+            hasAlpha,
+            visible: true,
+          };
+        })
+      );
+
+      const meteringResult = await buildMeteringResponseFields(
+        billingRecord,
+        'layer_decompose',
+        costCents,
+        resolvedImageSize
+      );
+      if (!meteringResult.ok) {
+        return res.status(402).json(meteringResult.errorBody);
+      }
 
       res.json({
         layers,
         model: GEMINI_IMAGE_MODEL,
-        ...buildMeteringResponseFields(billingRecord, 'layer_decompose', costCents, resolvedImageSize),
+        ...meteringResult.fields,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'RGBA layer decomposition failed';
@@ -2836,7 +3097,7 @@ Output each layer as a separate image in exact z-order (Layer 0 first, followed 
         return;
       }
 
-      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
+      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
       const rawBuffer = Buffer.from(img.data, 'base64');
       const cacheKey = ElementDetectionCache.buildKey(rawBuffer, locale, GEMINI_TEXT_MODEL);
 
@@ -2946,11 +3207,20 @@ Return up to 8 distinct elements in JSON. Prefer individual objects, labels, cha
           });
       });
 
+      const meteringResult = await buildMeteringResponseFields(
+        billingRecord,
+        'detect_elements',
+        CREDIT_COSTS_CENTS.free_tool
+      );
+      if (!meteringResult.ok) {
+        return res.status(402).json(meteringResult.errorBody);
+      }
+
       res.setHeader('X-Detection-Cache', cached ? 'HIT' : 'MISS');
       res.json({
         elements,
         cached,
-        ...buildMeteringResponseFields(billingRecord, 'detect_elements', CREDIT_COSTS_CENTS.free_tool),
+        ...meteringResult.fields,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Element detection failed';
@@ -3028,7 +3298,7 @@ ${includeFullDescription ? `- Description:\n${String(metadata?.description || ''
 Source Screenshot Slots:
 ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | subline="${s.subline}"`).join('\n')}`;
 
-      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
+      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
       const ai = getAiClient();
       const interaction = await ai.interactions.create({
         model: GEMINI_TEXT_MODEL,
@@ -3115,10 +3385,19 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         translations[clamped.locale] = clamped;
       }
 
+      const meteringResult = await buildMeteringResponseFields(
+        billingRecord,
+        'translate_batch',
+        CREDIT_COSTS_CENTS.free_tool
+      );
+      if (!meteringResult.ok) {
+        return res.status(402).json(meteringResult.errorBody);
+      }
+
       res.json({
         translations,
         count: Object.keys(translations).length,
-        ...buildMeteringResponseFields(billingRecord, 'translate_batch', CREDIT_COSTS_CENTS.free_tool),
+        ...meteringResult.fields,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Batch translation failed';
@@ -3181,6 +3460,46 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     }
   });
 
+  function formatCreditsBlock(input: {
+    grantedCents: number;
+    balanceCents: number;
+    spentCents: number;
+    recentTransactions: McpKeyRecord['recentTransactions'];
+  }) {
+    return {
+      welcomeGrantCredits: WELCOME_CREDIT_CENTS,
+      welcomeGrantUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
+      grantedCents: input.grantedCents,
+      balanceCents: input.balanceCents,
+      spentCents: input.spentCents,
+      grantedCredits: input.grantedCents,
+      balanceCredits: input.balanceCents,
+      spentCredits: input.spentCents,
+      grantedUsd: formatUsdFromCents(input.grantedCents),
+      balanceUsd: formatUsdFromCents(input.balanceCents),
+      spentUsd: formatUsdFromCents(input.spentCents),
+      pricing: {
+        compareDiagnoseCredits: CREDIT_COSTS_CENTS.compare_diagnose,
+        remakeVisualCredits: CREDIT_COSTS_CENTS.remake_visual,
+        remakeVisual1kCredits: CREDIT_COSTS_CENTS.remake_visual_1k,
+        remakeVisual2kCredits: CREDIT_COSTS_CENTS.remake_visual_2k,
+        remakeVisual4kCredits: CREDIT_COSTS_CENTS.remake_visual_4k,
+        remakeVisual8kCredits: CREDIT_COSTS_CENTS.remake_visual_8k,
+        layerDecomposeCredits: CREDIT_COSTS_CENTS.layer_decompose,
+        templatesAndAuditCredits: 0,
+        compareDiagnoseUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.compare_diagnose),
+        remakeVisualUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual),
+        remakeVisual1kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_1k),
+        remakeVisual2kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_2k),
+        remakeVisual4kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_4k),
+        remakeVisual8kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_8k),
+        layerDecomposeUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.layer_decompose),
+        templatesAndAuditUsd: '$0.00',
+      },
+      recentTransactions: input.recentTransactions,
+    };
+  }
+
   function formatKeyResponse(rec: McpKeyRecord, origin: string) {
     return {
       hasKey: true,
@@ -3192,38 +3511,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       lastUsedAtIso: rec.lastUsedAtIso,
       callCount: rec.callCount,
       mcpEndpoint: `${origin}/api/mcp`,
-      credits: {
-        welcomeGrantCredits: WELCOME_CREDIT_CENTS,
-        welcomeGrantUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
-        grantedCents: rec.grantedCents,
-        balanceCents: rec.balanceCents,
-        spentCents: rec.spentCents,
-        grantedCredits: rec.grantedCents,
-        balanceCredits: rec.balanceCents,
-        spentCredits: rec.spentCents,
-        grantedUsd: formatUsdFromCents(rec.grantedCents),
-        balanceUsd: formatUsdFromCents(rec.balanceCents),
-        spentUsd: formatUsdFromCents(rec.spentCents),
-        pricing: {
-          compareDiagnoseCredits: CREDIT_COSTS_CENTS.compare_diagnose,
-          remakeVisualCredits: CREDIT_COSTS_CENTS.remake_visual,
-          remakeVisual1kCredits: CREDIT_COSTS_CENTS.remake_visual_1k,
-          remakeVisual2kCredits: CREDIT_COSTS_CENTS.remake_visual_2k,
-          remakeVisual4kCredits: CREDIT_COSTS_CENTS.remake_visual_4k,
-          remakeVisual8kCredits: CREDIT_COSTS_CENTS.remake_visual_8k,
-          layerDecomposeCredits: CREDIT_COSTS_CENTS.layer_decompose,
-          templatesAndAuditCredits: 0,
-          compareDiagnoseUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.compare_diagnose),
-          remakeVisualUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual),
-          remakeVisual1kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_1k),
-          remakeVisual2kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_2k),
-          remakeVisual4kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_4k),
-          remakeVisual8kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_8k),
-          layerDecomposeUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.layer_decompose),
-          templatesAndAuditUsd: '$0.00',
-        },
-        recentTransactions: rec.recentTransactions,
-      },
+      credits: formatCreditsBlock(rec),
     };
   }
 
@@ -3235,28 +3523,58 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
   }
 
   // 5. User MCP API Key Management & Authenticated Full-Power Web MCP Server
-  app.get('/api/mcp/keys/me', (req, res) => {
+  app.get('/api/mcp/keys/me', async (req, res) => {
     const ownerId = safePackageId(res.locals.account.uid);
     if (!ownerId) {
       res.status(400).json({ error: 'Invalid ownerId' });
       return;
     }
-    const rec = mcpKeyStore.getActiveByOwner(ownerId);
-    const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
-    if (!rec) {
-      res.json({
-        hasKey: false,
-        mcpEndpoint: `${origin}/api/mcp`,
-        welcomeBonusCredits: WELCOME_CREDIT_CENTS,
-        welcomeBonusUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
-      });
-      return;
+    try {
+      const origin = getTrustedRequestOrigin(req);
+      const snapshot = await d1Store.getUserBillingSnapshot(ownerId);
+      if (!snapshot) {
+        const user = await d1Store.ensureUserPlaceholder(
+          ownerId,
+          res.locals.account.email || '',
+          res.locals.account.name || ''
+        );
+        res.json({
+          hasKey: false,
+          mcpEndpoint: `${origin}/api/mcp`,
+          welcomeBonusCredits: WELCOME_CREDIT_CENTS,
+          welcomeBonusUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
+          credits: formatCreditsBlock({
+            grantedCents: user.grantedCents,
+            balanceCents: user.balanceCents,
+            spentCents: user.spentCents,
+            recentTransactions: await d1Store.getRecentTransactions(user.id, 20),
+          }),
+        });
+        return;
+      }
+      if (!snapshot.activeKey) {
+        res.json({
+          hasKey: false,
+          mcpEndpoint: `${origin}/api/mcp`,
+          welcomeBonusCredits: WELCOME_CREDIT_CENTS,
+          welcomeBonusUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
+          credits: formatCreditsBlock({
+            grantedCents: snapshot.user.grantedCents,
+            balanceCents: snapshot.user.balanceCents,
+            spentCents: snapshot.user.spentCents,
+            recentTransactions: snapshot.recentTransactions,
+          }),
+        });
+        return;
+      }
+      const { credits, maskedKey } = formatKeyResponse(snapshot.activeKey, origin);
+      res.json({ hasKey: true, credits, maskedKey });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load key info.' });
     }
-    const { credits, maskedKey } = formatKeyResponse(rec, origin);
-    res.json({ hasKey: true, credits, maskedKey });
   });
 
-  app.post('/api/mcp/keys/issue', (req, res) => {
+  app.post('/api/mcp/keys/issue', async (req, res) => {
     const { ownerId: rawOwner = '', ownerEmail = '', ownerName = '' } = req.body as {
       ownerId?: string;
       ownerEmail?: string;
@@ -3267,16 +3585,20 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       res.status(400).json({ error: '请先登录后再领取专属 MCP API Key 与 100 积分新用户额度' });
       return;
     }
-    const rec = mcpKeyStore.issueOrGet(
-      ownerId,
-      String(ownerEmail || '').slice(0, 200),
-      String(ownerName || '').slice(0, 120)
-    );
-    const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
-    res.json(formatKeyResponse(rec, origin));
+    try {
+      const rec = await d1Store.issueOrGetMcpKey(
+        ownerId,
+        String(ownerEmail || '').slice(0, 200),
+        String(ownerName || '').slice(0, 120)
+      );
+      const origin = getTrustedRequestOrigin(req);
+      res.json(formatKeyResponse(rec, origin));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to issue MCP key.' });
+    }
   });
 
-  app.post('/api/mcp/keys/rotate', (req, res) => {
+  app.post('/api/mcp/keys/rotate', async (req, res) => {
     const { ownerId: rawOwner = '', ownerEmail = '', ownerName = '' } = req.body as {
       ownerId?: string;
       ownerEmail?: string;
@@ -3287,13 +3609,17 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       res.status(400).json({ error: 'Invalid ownerId' });
       return;
     }
-    const rec = mcpKeyStore.rotate(
-      ownerId,
-      String(ownerEmail || '').slice(0, 200),
-      String(ownerName || '').slice(0, 120)
-    );
-    const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
-    res.json(formatKeyResponse(rec, origin));
+    try {
+      const rec = await d1Store.rotateMcpKey(
+        ownerId,
+        String(ownerEmail || '').slice(0, 200),
+        String(ownerName || '').slice(0, 120)
+      );
+      const origin = getTrustedRequestOrigin(req);
+      res.json(formatKeyResponse(rec, origin));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to rotate MCP key.' });
+    }
   });
 
   const ALL_MCP_TOOL_DEFS = [
@@ -3534,7 +3860,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       params?: Record<string, unknown>;
     };
 
-    let verifiedRecord: McpKeyRecord | null = null;
+    let verifiedRecord: D1BillingRecord | null = null;
     if (requireApiKey) {
       if (!rawKey) {
         res.status(401).json({
@@ -3547,7 +3873,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         });
         return;
       }
-      verifiedRecord = mcpKeyStore.verifyAndTouch(rawKey);
+      verifiedRecord = await d1Store.verifyAndTouchMcpKey(rawKey);
       if (!verifiedRecord) {
         res.status(401).json({
           jsonrpc: '2.0',
@@ -3560,10 +3886,10 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         return;
       }
     } else if (rawKey) {
-      verifiedRecord = mcpKeyStore.verifyAndTouch(rawKey);
+      verifiedRecord = await d1Store.verifyAndTouchMcpKey(rawKey);
     }
 
-    const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
+    const origin = getTrustedRequestOrigin(req);
     if (!canReadPackage(defaultProject, verifiedRecord)) {
       res.status(403).json({ jsonrpc: '2.0', id, error: { code: -32003, message: 'Project access denied.' } });
       return;
@@ -3604,7 +3930,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       const toolName = String(params.name || '');
       const args = (params.arguments as Record<string, unknown>) || {};
       const argPkgId = safePackageId(String(args.packageId || ''));
-      const project = argPkgId ? mcpRegistry.get(argPkgId) : defaultProject;
+      const project = argPkgId ? await resolveMcpPackage(argPkgId) : defaultProject;
       if (!project) {
         res.status(404).json({ jsonrpc: '2.0', id, error: { code: -32004, message: 'Publish this project to MCP first.' } });
         return;
@@ -3627,7 +3953,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
                   : CREDIT_COSTS_CENTS.preview_video_1080p
                 : CREDIT_COSTS_CENTS.free_tool;
 
-      if (verifiedRecord && toolCostCents > 0 && !mcpKeyStore.hasSufficientCredits(verifiedRecord, toolCostCents)) {
+      if (verifiedRecord && toolCostCents > 0 && verifiedRecord.balanceCents < toolCostCents) {
         res.status(402).json({
           jsonrpc: '2.0',
           id,
@@ -3934,8 +4260,26 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           return;
         }
 
+        let nextBalanceCents = verifiedRecord?.balanceCents;
         if (verifiedRecord && toolCostCents > 0) {
-          mcpKeyStore.chargeCredits(verifiedRecord, toolName, toolCostCents);
+          const charged = await d1Store.chargeCredits({
+            userId: verifiedRecord.userId,
+            mcpKeyId: verifiedRecord.mcpKeyId,
+            action: toolName,
+            costCents: toolCostCents,
+          });
+          if (!charged.ok) {
+            res.status(402).json({
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32002,
+                message: `Insufficient LaunchCraft credits (${charged.balanceCents} credits remaining; ${toolName} costs ${toolCostCents} credits). Top up in LaunchCraft Studio to continue.`,
+              },
+            });
+            return;
+          }
+          nextBalanceCents = charged.balanceCents;
         }
 
         res.json({
@@ -3948,7 +4292,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
               ? {
                   credits: {
                     chargedUsd: formatUsdFromCents(toolCostCents),
-                    balanceUsd: formatUsdFromCents(verifiedRecord.balanceCents),
+                    balanceUsd: formatUsdFromCents(nextBalanceCents ?? verifiedRecord.balanceCents),
                   },
                 }
               : {}),
@@ -4048,38 +4392,41 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     await handleMcpJsonRpc(req, res, defaultProj, true);
   });
 
-  app.post('/api/mcp/publish', (req, res) => {
+  app.post('/api/mcp/publish', async (req, res) => {
     const { project } = req.body as { project?: ListingProject };
     if (!project || !project.name || !project.apple || !project.googlePlay) {
       res.status(400).json({ error: '无效的上架项目数据' });
       return;
     }
-    const uid = res.locals.account.uid;
-    const existing = mcpRegistry.get(project.mcpPackageId);
-    const pkgId = saveMcpPackage({
-      ...project, ownerId: uid,
-      mcpPackageId: existing && existing.ownerId === uid && !isDemoPackage(existing)
-        ? existing.mcpPackageId : 'pkg-' + crypto.randomUUID(),
-    });
-    const origin = process.env.APP_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
-    res.json({
-      packageId: pkgId,
-      mcpEndpoint: `${origin}/api/mcp/${pkgId}`,
-      relativeEndpoint: `/api/mcp/${pkgId}`,
-      publishedAt: new Date().toISOString(),
-    });
+    try {
+      const uid = res.locals.account.uid;
+      const published = await d1Store.publishMcpProject(project, uid);
+      const origin = getTrustedRequestOrigin(req);
+      res.json({
+        packageId: published.packageId,
+        mcpEndpoint: `${origin}/api/mcp/${published.packageId}`,
+        relativeEndpoint: `/api/mcp/${published.packageId}`,
+        publishedAt: published.publishedAt,
+      });
+    } catch (err) {
+      if (err instanceof ForbiddenStoreError) {
+        return res.status(403).json({ error: err.message });
+      }
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to publish MCP package.' });
+    }
   });
 
-  app.get('/api/mcp/:packageId', (req, res) => {
+  app.get('/api/mcp/:packageId', async (req, res) => {
     const pkgId = safePackageId(req.params.packageId);
-    if (!pkgId || !mcpRegistry.has(pkgId)) {
+    const project = pkgId ? await resolveMcpPackage(pkgId) : null;
+    if (!pkgId || !project) {
       res.status(404).json({ error: 'MCP package not found. Publish your project from LaunchCraft Studio first.' });
       return;
     }
-    const project = mcpRegistry.get(pkgId)!;
     if (!isDemoPackage(project)) {
       const key = extractBearerOrHeaderKey({ authorization: req.get('authorization'), 'x-launchcraft-key': req.get('x-launchcraft-key'), 'x-api-key': req.get('x-api-key') });
-      if (!key || !canReadPackage(project, mcpKeyStore.verifyAndTouch(key))) {
+      const verified = key ? await d1Store.verifyAndTouchMcpKey(key) : null;
+      if (!canReadPackage(project, verified)) {
         return res.status(403).json({ error: 'Project access denied.' });
       }
     }
@@ -4101,7 +4448,8 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
 
   app.post('/api/mcp/:packageId', async (req, res) => {
     const pkgId = safePackageId(req.params.packageId);
-    if (!pkgId || !mcpRegistry.has(pkgId)) {
+    const project = pkgId ? await resolveMcpPackage(pkgId) : null;
+    if (!pkgId || !project) {
       res.status(404).json({
         jsonrpc: '2.0',
         id: req.body?.id ?? null,
@@ -4109,15 +4457,11 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       });
       return;
     }
-    await handleMcpJsonRpc(req, res, mcpRegistry.get(pkgId)!, false);
+    await handleMcpJsonRpc(req, res, project, false);
   });
 
   // Phase 4: Programmatic SSR SEO Routes (253+ Real App Teardowns, /audit, /vs/appscreens, sitemap.xml, robots.txt)
-  const getRequestBaseUrl = (req: express.Request): string => {
-    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
-    const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || `localhost:${PORT}`;
-    return `${proto}://${host}`;
-  };
+  const getRequestBaseUrl = (req: express.Request): string => getTrustedRequestOrigin(req);
 
   const getAllSeoSlugMap = () => {
     const seen = new Set<string>();
@@ -4226,7 +4570,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         `<p>LaunchCraft respects your privacy. This policy explains what data we collect and how it is used when you access launch.loopcrafts.app.</p>
         <h2>1. Data We Collect</h2>
         <ul>
-          <li>Account information (email address and profile identifier via Firebase Authentication) when you sign in.</li>
+          <li>Account information (email address and profile identifier via email OTP or Google Sign-In) when you sign in.</li>
           <li>Project assets, store listing copy, and generated media you choose to sync or export.</li>
           <li>Order metadata (order ID, SKU, credit balance) received from our Merchant of Record (Creem). We never store credit card numbers or banking credentials.</li>
         </ul>
@@ -4306,8 +4650,23 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    const immutableStatic = { maxAge: '365d', immutable: true };
+    app.use('/assets', express.static(path.join(distPath, 'assets'), immutableStatic));
+    app.use('/demo', express.static(path.join(distPath, 'demo'), immutableStatic));
+    app.use('/showcase', express.static(path.join(distPath, 'showcase'), immutableStatic));
+    app.use(
+      express.static(distPath, {
+        index: false,
+        maxAge: '1d',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

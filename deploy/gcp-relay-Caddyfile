@@ -1,0 +1,28 @@
+# Isolated transparent HTTPS relay on gcp-jp (34.146.7.36:20203)
+# Strict GCP firewall must allow tcp:20203 ONLY from tengxun1 (115.159.71.107/32).
+# Does not touch port 80/443 (naiveproxy) or 127.0.0.1:8090 (video-intel-api).
+
+{
+	admin off
+	servers :20203 {
+		trusted_proxies static 115.159.71.107/32
+	}
+}
+
+launch.zhongbei.tech:20203, 34.146.7.36:20203 {
+	tls internal
+
+	@blocked not remote_ip 115.159.71.107/32
+	respond @blocked 403
+
+	reverse_proxy https://lc-origin.0x2a.top {
+		header_up Host lc-origin.0x2a.top
+		header_up X-Forwarded-Host {http.request.host}
+		header_up X-Forwarded-Proto https
+		flush_interval -1
+		transport http {
+			read_timeout 120s
+			tls_server_name lc-origin.0x2a.top
+		}
+	}
+}

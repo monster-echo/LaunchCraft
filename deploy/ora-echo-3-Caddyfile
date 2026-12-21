@@ -1,0 +1,35 @@
+# Origin Caddy configuration for ora-echo-3 (Oracle Tokyo 140.238.42.19)
+# Caddy and launchcraft-studio both attach to Docker network `global_network`.
+
+{
+	servers {
+		trusted_proxies static 34.146.7.36/32
+	}
+}
+
+# Global production domain (proxied via Cloudflare -> ora-echo-3)
+launch.loopcrafts.app {
+	encode zstd gzip
+	reverse_proxy http://launchcraft-studio:3000 {
+		flush_interval -1
+		transport http {
+			read_timeout 120s
+		}
+	}
+}
+
+# Dedicated CN relay origin endpoint locked strictly to gcp-jp (34.146.7.36/32)
+lc-origin.0x2a.top {
+	@blocked not remote_ip 34.146.7.36/32
+	respond @blocked 403
+
+	encode zstd gzip
+	reverse_proxy http://launchcraft-studio:3000 {
+		header_up -CF-Connecting-IP
+		header_up -CF-Ray
+		flush_interval -1
+		transport http {
+			read_timeout 120s
+		}
+	}
+}

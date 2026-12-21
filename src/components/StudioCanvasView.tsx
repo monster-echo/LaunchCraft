@@ -4,7 +4,7 @@ import {prepareChatEdit,restoreFrame,canRestoreFrame,type FrameUndo} from '../ut
 import {EditComposer} from './EditComposer';
 import {formatCredits,IMAGE_PRICES} from '../utils/renderPrice';
 import { getDefaultCanvasFill, renderOpaquePngBlob } from '../utils/opaquePng';
-import { accountFetch } from '../lib/firebase';
+import { accountFetch } from '../lib/apiClient';
 import { readScreenshots } from '../utils/readScreenshots';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -19,6 +19,7 @@ import {
   ImagePlus,
   LayoutTemplate,
   Loader2,
+  LogIn,
   Maximize2,
   RotateCcw,
   Search,
@@ -49,7 +50,6 @@ import {
 import { downloadZip, type ZipEntryInput } from '../utils/zipExporter';
 import './studio.css';
 import { SafeImage } from './SafeImage';
-import { GoogleLogo } from './GoogleLogo';
 import type { BatchRemakeProgress } from './VisualWorkbenchPanel';
 
 interface StudioCanvasViewProps extends StudioCanvasCreditProps {
@@ -583,8 +583,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     if (!ownerId) {
       setChatError(
         zh
-          ? '请先使用 Google 登录后再进行 AI 改图（注册即赠 100 积分）。'
-          : 'Please sign in with Google to use AI editing (includes 100 free credits).'
+          ? '请先登录后再进行 AI 改图（新用户即赠 100 积分）。'
+          : 'Please sign in to use AI editing (includes 100 free credits).'
       );
       onRequireSignIn?.();
       return;
@@ -681,8 +681,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     if (!ownerId) {
       setChatError(
         zh
-          ? '请先使用 Google 登录后再进行 AI 改图（注册即赠 100 积分）。'
-          : 'Please sign in with Google to use AI editing (includes 100 free credits).'
+          ? '请先登录后再进行 AI 改图（新用户即赠 100 积分）。'
+          : 'Please sign in to use AI editing (includes 100 free credits).'
       );
       onRequireSignIn?.();
       return;
@@ -1975,16 +1975,16 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-center space-y-3">
               <p className="text-xs text-slate-600 leading-relaxed">
                 {zh
-                  ? '使用 Google 登录后即可通过对话直接生成或修改图片，新用户赠送 100 积分。'
-                  : 'Sign in with Google to generate or edit store assets via chat. New accounts include 100 free credits.'}
+                  ? '登录后即可通过对话直接生成或修改图片，新用户赠送 100 积分。'
+                  : 'Sign in to generate or edit store assets via chat. New accounts include 100 free credits.'}
               </p>
               <button
                 type="button"
                 onClick={() => onRequireSignIn?.()}
                 className="w-full h-10 px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-colors"
               >
-                <GoogleLogo size={16} />
-                <span>{zh ? 'Google 登录开始对话生图' : 'Sign in with Google to chat'}</span>
+                <LogIn size={15} />
+                <span>{zh ? '登录开始对话生图' : 'Sign in to chat'}</span>
               </button>
             </div>
           ) : (

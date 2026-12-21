@@ -1,4 +1,4 @@
-import { accountFetch } from '../lib/firebase';
+import { accountFetch } from '../lib/apiClient';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,

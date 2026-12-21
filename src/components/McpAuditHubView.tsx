@@ -1,4 +1,4 @@
-import { accountFetch } from '../lib/firebase';
+import { accountFetch, type AuthUser } from '../lib/apiClient';
 import React, { useEffect, useState } from 'react';
 import {
   Check,
@@ -9,6 +9,7 @@ import {
   Globe,
   KeyRound,
   Loader2,
+  LogIn,
   Play,
   RefreshCw,
   Rocket,
@@ -17,14 +18,12 @@ import {
   Video,
   Wallet,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import type {
   ListingProject,
   PlatformId,
   ValidationSummary,
 } from '../types/storeListing';
 import type { Locale, StudioStrings } from '../i18n/dictionary';
-import { GoogleLogo } from './GoogleLogo';
 import { formatCredits, parseCreditsFromValue } from '../utils/renderPrice';
 import { buildAuditManifestJson, buildListingPackageJson } from '../utils/storeValidator';
 
@@ -32,7 +31,7 @@ interface McpAuditHubViewProps {
   project: ListingProject;
   initialTab?:'audit'|'mcp';
   validation: ValidationSummary;
-  user: User | null;
+  user: AuthUser | null;
   locale: Locale;
   strings: StudioStrings['mcp'];
   onOpenPricing: () => void;
@@ -689,8 +688,8 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                   onClick={onGoogleSignIn}
                   className="h-9 px-4 rounded-xl bg-white hover:bg-slate-50 border border-[var(--lc-light-border-strong)] text-[var(--lc-light-text)] text-xs font-semibold inline-flex items-center gap-2 shrink-0 transition-colors shadow-xs"
                 >
-                  <GoogleLogo size={15} />
-                  {locale === 'zh' ? 'Google 登录获取 MCP Key' : 'Sign In with Google for MCP Key'}
+                  <LogIn className="w-3.5 h-3.5" />
+                  {locale === 'zh' ? '登录获取 MCP Key' : 'Sign in for MCP Key'}
                 </button>
               )}
             </div>

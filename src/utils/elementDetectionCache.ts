@@ -2,11 +2,16 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type { DetectedVisualElement } from '../types/storeListing';
+import type { ObjectStorageAdapter } from '../server/r2Storage';
 
 interface CachedDetectionRecord {
   version: number;
   createdAt: number;
   elements: DetectedVisualElement[];
+}
+
+export interface ElementDetectionCacheOptions {
+  objectStorage?: ObjectStorageAdapter;
 }
 
 const CACHE_VERSION = 1;
@@ -15,14 +20,23 @@ export class ElementDetectionCache {
   private readonly dir: string;
   private readonly maxMemoryEntries: number;
   private readonly maxDiskFiles: number;
+  private readonly objectStorage?: ObjectStorageAdapter;
   private readonly memory = new Map<string, DetectedVisualElement[]>();
   private readonly inFlight = new Map<string, Promise<DetectedVisualElement[]>>();
 
-  constructor(dir: string, maxMemoryEntries = 500, maxDiskFiles = 2000) {
+  constructor(
+    dir: string,
+    maxMemoryEntries = 500,
+    maxDiskFiles = 2000,
+    options: ElementDetectionCacheOptions = {}
+  ) {
     this.dir = dir;
     this.maxMemoryEntries = maxMemoryEntries;
     this.maxDiskFiles = maxDiskFiles;
-    fs.mkdirSync(this.dir, { recursive: true });
+    this.objectStorage = options.objectStorage;
+    if (!this.objectStorage) {
+      fs.mkdirSync(this.dir, { recursive: true });
+    }
   }
 
   static buildKey(imageBuffer: Buffer, locale: string, model: string): string {
@@ -53,6 +67,7 @@ export class ElementDetectionCache {
       this.remember(key, mem);
       return mem;
     }
+    if (this.objectStorage) return null;
     const fp = this.filePath(key);
     if (!fs.existsSync(fp)) return null;
     try {
@@ -67,6 +82,7 @@ export class ElementDetectionCache {
 
   set(key: string, elements: DetectedVisualElement[]): void {
     this.remember(key, elements);
+    if (this.objectStorage) return;
     const fp = this.filePath(key);
     const tmp = `${fp}.${process.pid}.${Date.now()}.tmp`;
     const record: CachedDetectionRecord = {
@@ -94,6 +110,21 @@ export class ElementDetectionCache {
     const hit = this.get(key);
     if (hit) return { elements: hit, cached: true };
 
+    if (this.objectStorage) {
+      try {
+        const obj = await this.objectStorage.getBuffer(`${key}.json`);
+        if (obj) {
+          const parsed = JSON.parse(obj.buffer.toString('utf8')) as CachedDetectionRecord;
+          if (parsed?.version === CACHE_VERSION && Array.isArray(parsed.elements)) {
+            this.remember(key, parsed.elements);
+            return { elements: parsed.elements, cached: true };
+          }
+        }
+      } catch {
+        /* ignore object storage miss */
+      }
+    }
+
     const pending = this.inFlight.get(key);
     if (pending) {
       const elements = await pending;
@@ -105,6 +136,18 @@ export class ElementDetectionCache {
         const elements = await compute();
         if (elements.length > 0) {
           this.set(key, elements);
+          if (this.objectStorage) {
+            const record: CachedDetectionRecord = {
+              version: CACHE_VERSION,
+              createdAt: Date.now(),
+              elements,
+            };
+            await this.objectStorage
+              .putBuffer(`${key}.json`, Buffer.from(JSON.stringify(record), 'utf8'), {
+                contentType: 'application/json; charset=utf-8',
+              })
+              .catch(() => {});
+          }
         }
         return elements;
       } finally {

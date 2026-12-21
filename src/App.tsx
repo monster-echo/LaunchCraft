@@ -3,7 +3,6 @@ import { withSourceVersion } from './utils/promo';
 import { createProjectDraft, mergeCloudProject } from './utils/projectDraft';
 import type { FrameStyle } from './utils/frameStyles';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   ArrowLeft,
   Ellipsis,
@@ -14,6 +13,8 @@ import {
   Globe,
   KeyRound,
   LayoutTemplate,
+  Lock,
+  LogIn,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -23,6 +24,7 @@ import {
   Smartphone,
   HardDrive,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { DICTIONARY, type Locale } from './i18n/dictionary';
@@ -43,19 +45,23 @@ import {
   saveStoredTemplates,
 } from './utils/assetStorage';
 import {
-  auth,
   accountFetch,
   cancelGoogleOneTap,
   deleteProjectFromCloud,
   fetchUserProjects,
   fetchUserTemplates,
-  promptGoogleOneTap,
+  getSession,
+  promptGoogleOneTapAuto,
   saveCustomTemplateToCloud,
   saveProjectToCloud,
-  signInWithGoogle,
+  shouldAutoPromptGoogleOneTap,
   signOutUser,
-} from './lib/firebase';
-import { GoogleLogo } from './components/GoogleLogo';
+  type AuthUser,
+} from './lib/apiClient';
+import { LoginModal } from './components/LoginModal';
+import { RegisterModal } from './components/RegisterModal';
+import { ResetPasswordModal } from './components/ResetPasswordModal';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { formatCredits, parseCreditsFromValue } from './utils/renderPrice';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingPage } from './components/LandingPage';
@@ -167,10 +173,14 @@ function StudioApp() {
   const [catalogTemplates, setCatalogTemplates] = useState<StoreTemplate[]>([]);
   const [hydratingStore, setHydratingStore] = useState(false);
 
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [authLoading, setAuthLoading] = useState(false);
+  const [authLoading] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [activeAuthDialog, setActiveAuthDialog] = useState<
+    'none' | 'login' | 'register' | 'reset' | 'changePassword'
+  >('none');
+  const [postAuthEnterStudio, setPostAuthEnterStudio] = useState(true);
 
   // Live MCP credit balance + account popover state
   const [creditBalanceCents, setCreditBalanceCents] = useState<number | null>(null);
@@ -307,18 +317,59 @@ function StudioApp() {
   }, [storeRegion, surface,openSheet]);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      if (!nextUser) {
+    let cancelled = false;
+    getSession()
+      .then(({ authenticated, user: nextUser }) => {
+        if (cancelled) return;
+        if (authenticated && nextUser) {
+          setUser(nextUser);
+          if (typeof nextUser.balanceCents === 'number') {
+            setCreditBalanceCents(nextUser.balanceCents);
+          }
+        } else {
+          setUser(null);
+          setCreditBalanceCents(null);
+          setAccountMenuOpen(false);
+        }
+        setAuthReady(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setUser(null);
         setCreditBalanceCents(null);
-        setAccountMenuOpen(false);
-      }
-      setAuthReady(true);
-    });
-    return unsubscribe;
+        setAuthReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const uid = user?.uid;
+
+  useEffect(() => {
+    if (!authReady || user || activeAuthDialog !== 'none') {
+      cancelGoogleOneTap();
+      return;
+    }
+    if (!shouldAutoPromptGoogleOneTap()) return;
+    let cancelled = false;
+    void promptGoogleOneTapAuto({
+      onSuccess: (nextUser) => {
+        if (cancelled) return;
+        setUser(nextUser);
+        setAuthError('');
+        setAuthReady(true);
+        if (typeof nextUser.balanceCents === 'number') {
+          setCreditBalanceCents(nextUser.balanceCents);
+        }
+        setActiveAuthDialog('none');
+      },
+    });
+    return () => {
+      cancelled = true;
+      cancelGoogleOneTap();
+    };
+  }, [authReady, user, activeAuthDialog]);
 
   // Fetch live MCP credit balance when signed in
   useEffect(() => {
@@ -326,9 +377,7 @@ function StudioApp() {
     let cancelled = false;
     (async () => {
       try {
-        const resp = await accountFetch(
-          `/api/mcp/keys/me?ownerId=${encodeURIComponent(uid)}`
-        );
+        const resp = await accountFetch('/api/mcp/keys/me');
         if (!resp.ok) return;
         const data = (await resp.json()) as {
           welcomeBonusCredits?: number;
@@ -562,54 +611,45 @@ function StudioApp() {
     }, 60);
   }, []);
 
-  const oneTapPromptedRef = useRef(false);
-
-  useEffect(() => {
-    if (!authReady) return;
-    if (user) {
-      cancelGoogleOneTap();
-      return;
-    }
-    if (oneTapPromptedRef.current) return;
-    oneTapPromptedRef.current = true;
-    void promptGoogleOneTap({
-      onSuccess: () => {
-        setAuthError('');
-      },
-      onError: () => {
-        setAuthError(
-          locale === 'zh'
-            ? 'Google 一键登录失败，请点击登录按钮重试。'
-            : 'Google One Tap failed. Please use the Sign in button.'
-        );
-      },
-    });
-  }, [authReady, user, locale]);
-
-  const handleGoogleSignIn = async (enterStudioOnSuccess = true) => {
-    cancelGoogleOneTap();
+  const openSignInModal = (enterStudioOnSuccess = true) => {
     setAuthError('');
-    setAuthLoading(true);
-    try {
-      await signInWithGoogle();
-      if (enterStudioOnSuccess) {
-        setSurface('studio');
-      }
-    } catch (err) {
-      setAuthError(
-          locale === 'zh'
-            ? 'Google 登录已取消或暂不可用'
-            : 'Google Sign-In was cancelled or unavailable.'
-      );
-    } finally {
-      setAuthLoading(false);
+    setPostAuthEnterStudio(enterStudioOnSuccess);
+    setActiveAuthDialog('login');
+  };
+
+  const openRegisterModal = (enterStudioOnSuccess = true) => {
+    setAuthError('');
+    setPostAuthEnterStudio(enterStudioOnSuccess);
+    setActiveAuthDialog('register');
+  };
+
+  const openChangePasswordModal = () => {
+    setAccountMenuOpen(false);
+    setActiveAuthDialog('changePassword');
+  };
+
+  const handleAuthSuccess = (nextUser: AuthUser) => {
+    setUser(nextUser);
+    setAuthError('');
+    setAuthReady(true);
+    if (typeof nextUser.balanceCents === 'number') {
+      setCreditBalanceCents(nextUser.balanceCents);
+    }
+    setActiveAuthDialog('none');
+    if (postAuthEnterStudio) {
+      setSurface('studio');
     }
   };
 
+  const handlePasswordUpdated = (nextUser: AuthUser) => {
+    setUser(nextUser);
+  };
+
   const handleSignOut = async () => {
-    oneTapPromptedRef.current = true;
     setAccountMenuOpen(false);
     await signOutUser();
+    setUser(null);
+    setCreditBalanceCents(null);
     setOpenSheet('editor');
     setSurface('landing');
   };
@@ -886,6 +926,40 @@ function StudioApp() {
     </div>
   ) : null;
 
+  const authDialogs = (
+    <>
+      <LoginModal
+        open={activeAuthDialog === 'login'}
+        locale={locale}
+        onClose={() => setActiveAuthDialog('none')}
+        onSuccess={handleAuthSuccess}
+        onSwitchToRegister={() => setActiveAuthDialog('register')}
+        onSwitchToResetPassword={() => setActiveAuthDialog('reset')}
+      />
+      <RegisterModal
+        open={activeAuthDialog === 'register'}
+        locale={locale}
+        onClose={() => setActiveAuthDialog('none')}
+        onSuccess={handleAuthSuccess}
+        onSwitchToLogin={() => setActiveAuthDialog('login')}
+      />
+      <ResetPasswordModal
+        open={activeAuthDialog === 'reset'}
+        locale={locale}
+        onClose={() => setActiveAuthDialog('none')}
+        onSuccess={handleAuthSuccess}
+        onBackToLogin={() => setActiveAuthDialog('login')}
+      />
+      <ChangePasswordModal
+        open={activeAuthDialog === 'changePassword'}
+        locale={locale}
+        user={user}
+        onClose={() => setActiveAuthDialog('none')}
+        onSuccess={handlePasswordUpdated}
+      />
+    </>
+  );
+
   if (surface === 'studio' && !hydrated) return <div className="h-dvh grid place-items-center bg-white text-slate-700">{locale === 'zh' ? '正在打开工作台…' : 'Opening studio…'}</div>;
   if (surface === 'landing') {
     return (
@@ -899,8 +973,9 @@ function StudioApp() {
           onNew={handleCreateBlankProject}
           onUseFrame={setCreating} onStyle={chooseStyle}
           onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'zh' : 'en'))}
-          onGoogleSignIn={() => void handleGoogleSignIn(true)}
-          onPricingSignIn={() => void handleGoogleSignIn(false)}
+          onGoogleSignIn={() => openSignInModal(true)}
+          onRegister={() => openRegisterModal(true)}
+          onPricingSignIn={() => openSignInModal(false)}
           onEnterStudio={handleEnterStudio}
           onOpenMcp={() => {
             setSurface('studio');
@@ -912,6 +987,7 @@ function StudioApp() {
         />
         {projectDialog}
         {commandPaletteModal}
+        {authDialogs}
       </>
     );
   }
@@ -1127,6 +1203,16 @@ function StudioApp() {
                   </button>
                   <button
                     type="button"
+                    onClick={openChangePasswordModal}
+                    className="w-full h-8 px-2.5 rounded-lg text-xs text-[var(--lc-studio-ink)] hover:bg-[var(--lc-studio-surface-2)] inline-flex items-center gap-2"
+                  >
+                    <Lock className="w-3.5 h-3.5 text-[var(--lc-studio-muted)]" />
+                    <span>
+                      {user.hasPassword ? t.auth.changePasswordMenu : t.auth.setPasswordMenu}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void handleSignOut()}
                     className="w-full h-8 px-2.5 rounded-lg text-xs text-[var(--lc-studio-muted)] hover:text-[var(--lc-status-err)] hover:bg-[var(--lc-studio-surface-2)] inline-flex items-center gap-2"
                   >
@@ -1137,15 +1223,26 @@ function StudioApp() {
               )}
             </div>
           ) : (
-            <button
-              type="button"
-              disabled={authLoading}
-              onClick={() => void handleGoogleSignIn(false)}
-              className="w-full h-9 px-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 transition-opacity"
-            >
-              <GoogleLogo size={15} />
-              {!railCollapsed && <span>{authLoading ? '...' : t.nav.signIn}</span>}
-            </button>
+            <div className={railCollapsed ? 'space-y-1.5' : 'grid grid-cols-2 gap-1.5'}>
+              <button
+                type="button"
+                disabled={authLoading}
+                onClick={() => openSignInModal(false)}
+                className="w-full h-9 px-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 transition-opacity"
+              >
+                <LogIn className="w-3.5 h-3.5 shrink-0" />
+                {!railCollapsed && <span>{authLoading ? '...' : t.nav.signIn}</span>}
+              </button>
+              <button
+                type="button"
+                disabled={authLoading}
+                onClick={() => openRegisterModal(false)}
+                className="w-full h-9 px-2 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-800 transition-opacity"
+              >
+                <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                {!railCollapsed && <span>{t.auth.goToRegister}</span>}
+              </button>
+            </div>
           )}
         </div>
       </aside>
@@ -1220,9 +1317,25 @@ function StudioApp() {
             {!sampleActive && <span role="status" className="hidden xl:inline-flex items-center gap-1.5 text-xs text-[var(--lc-studio-muted)] mr-2"><HardDrive size={14}/>
               {saveStatus === 'saving' ? (locale === 'zh' ? '保存中…' : 'Saving…') : saveStatus === 'saved' ? (locale === 'zh' ? '已保存到本机' : 'Saved locally') : '—'}
             </span>}
-            <button type="button" className="md:hidden text-xs text-slate-600" onClick={() => user ? void handleSignOut() : void handleGoogleSignIn(false)}>
-              {user ? (locale === 'zh' ? '退出' : 'Sign out') : t.nav.signIn}
-            </button>
+            {user ? (
+              <>
+                <button type="button" className="md:hidden text-xs text-slate-600" onClick={openChangePasswordModal}>
+                  {user.hasPassword ? t.auth.changePasswordMenu : t.auth.setPasswordMenu}
+                </button>
+                <button type="button" className="md:hidden text-xs text-slate-600" onClick={() => void handleSignOut()}>
+                  {locale === 'zh' ? '退出' : 'Sign out'}
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="md:hidden text-xs text-slate-600" onClick={() => openSignInModal(false)}>
+                  {t.nav.signIn}
+                </button>
+                <button type="button" className="md:hidden text-xs font-semibold text-blue-600" onClick={() => openRegisterModal(false)}>
+                  {t.auth.goToRegister}
+                </button>
+              </>
+            )}
             <button type="button" className="md:hidden" aria-label={locale === 'zh' ? '新建项目' : 'New project'} onClick={handleCreateBlankProject}><Plus size={20}/></button>
             <button
               type="button"
@@ -1306,7 +1419,7 @@ function StudioApp() {
                 onCreditsUpdated={(balanceUsd) => setCreditBalanceFromApi(balanceUsd)}
                 onUpdateProject={handleUpdateProject}
                 onOpenTemplates={() => setOpenSheet('templates')}
-                onRequireSignIn={() => void handleGoogleSignIn(false)}
+                onRequireSignIn={() => openSignInModal(false)}
               />
             )}
 
@@ -1372,7 +1485,7 @@ function StudioApp() {
                     user={user}
                     locale={locale}
                     strings={t.mcp}
-                    onGoogleSignIn={() => void handleGoogleSignIn(false)}
+                    onGoogleSignIn={() => openSignInModal(false)}
                     onUpdateProject={handleUpdateProject}
                   />
                 </div>
@@ -1384,6 +1497,7 @@ function StudioApp() {
 
       {projectDialog}
       {commandPaletteModal}
+      {authDialogs}
     </div>
   );
 }

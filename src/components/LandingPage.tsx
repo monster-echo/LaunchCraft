@@ -10,25 +10,27 @@ import {
   Copy,
   Globe,
   LayoutGrid,
+  LogIn,
   Menu,
   Pause,
   Play,
+  UserPlus,
   X,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import { getIcpFilingForHost, type AuthUser } from '../lib/apiClient';
 import type { Locale } from '../i18n/dictionary';
 import { PricingView } from './PricingView';
-import { GoogleLogo } from './GoogleLogo';
 import './landing.css';
 import { Workflow } from './Workflow';
 
 interface LandingPageProps {
-  user: User | null;
+  user: AuthUser | null;
   authLoading: boolean;
   authError: string;
   locale: Locale;
   onToggleLocale: () => void;
   onGoogleSignIn: () => void;
+  onRegister?: () => void;
   onPricingSignIn: () => void;
   onEnterStudio: () => void;
   onOpenMcp?: () => void;
@@ -219,7 +221,7 @@ export function LandingPage(props: LandingPageProps) {
     {
       mcpServers: {
         launchcraft: {
-          url: 'https://launch.loopcrafts.app/api/mcp',
+          url: `${typeof window !== 'undefined' ? window.location.origin : 'https://launch.loopcrafts.app'}/api/mcp`,
           headers: {
             'X-LaunchCraft-Key': 'YOUR_KEY',
           },
@@ -297,10 +299,18 @@ export function LandingPage(props: LandingPageProps) {
             <nav data-open={menu} onClick={() => setMenu(false)}>
               {links}
               {!user && (
-                <button className="mobile-login" onClick={onGoogleSignIn}>
-                  <GoogleLogo size={16} />
-                  <span>{zh ? 'Google 登录' : 'Sign in with Google'}</span>
-                </button>
+                <>
+                  <button className="mobile-login" onClick={onGoogleSignIn}>
+                    <LogIn size={16} />
+                    <span>{zh ? '登录' : 'Sign in'}</span>
+                  </button>
+                  {props.onRegister && (
+                    <button className="mobile-login" onClick={props.onRegister}>
+                      <UserPlus size={16} />
+                      <span>{zh ? '注册' : 'Register'}</span>
+                    </button>
+                  )}
+                </>
               )}
             </nav>
             <div className="nav-actions">
@@ -309,10 +319,18 @@ export function LandingPage(props: LandingPageProps) {
                 {zh ? 'EN' : '中文'}
               </button>
               {!user && (
-                <button disabled={props.authLoading} onClick={onGoogleSignIn} className="login">
-                  <GoogleLogo size={16} />
-                  <span>{props.authLoading ? '…' : zh ? '登录' : 'Sign in'}</span>
-                </button>
+                <>
+                  <button disabled={props.authLoading} onClick={onGoogleSignIn} className="login">
+                    <LogIn size={15} />
+                    <span>{props.authLoading ? '…' : zh ? '登录' : 'Sign in'}</span>
+                  </button>
+                  {props.onRegister && (
+                    <button disabled={props.authLoading} onClick={props.onRegister} className="login">
+                      <UserPlus size={15} />
+                      <span>{zh ? '注册' : 'Register'}</span>
+                    </button>
+                  )}
+                </>
               )}
               <button className="studio-link" onClick={onEnterStudio}>
                 {zh ? '进入工作台' : 'Open studio'}
@@ -483,6 +501,14 @@ export function LandingPage(props: LandingPageProps) {
         <a href="/terms">{zh ? '服务条款' : 'Terms'}</a>
         <a href="/privacy">{zh ? '隐私' : 'Privacy'}</a>
         <a href="/refund">{zh ? '退款' : 'Refunds'}</a>
+        {(() => {
+          const icp = getIcpFilingForHost();
+          return icp ? (
+            <a href={icp.url} target="_blank" rel="noreferrer noopener">
+              {icp.number}
+            </a>
+          ) : null;
+        })()}
       </footer>
     </div>
   );

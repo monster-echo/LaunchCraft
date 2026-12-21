@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { accountFetch } from '../lib/firebase';
+import { accountFetch } from '../lib/apiClient';
 import type {
   DetectedVisualElement,
   PlatformId,

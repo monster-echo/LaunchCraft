@@ -1,11 +1,10 @@
-import { accountFetch } from '../lib/firebase';
+import { accountFetch, type AuthUser } from '../lib/apiClient';
 import { useEffect, useState } from 'react';
-import type { User } from 'firebase/auth';
 import type { Locale } from '../i18n/dictionary';
 import type { BillingSku } from '../utils/billingProvider';
 import { formatCredits } from '../utils/renderPrice';
 
-type Props = { locale: Locale; user: User | null; onSignIn: () => void; onStart: () => void };
+type Props = { locale: Locale; user: AuthUser | null; onSignIn: () => void; onStart: () => void };
 
 export function PricingView({ locale, user, onSignIn, onStart }: Props) {
   const zh = locale === 'zh';

@@ -13,6 +13,69 @@ export interface StudioStrings {
     saved: string;
     signInToSave: string;
   };
+  auth: {
+    title: string;
+    subtitle: string;
+    emailLabel: string;
+    emailPlaceholder: string;
+    sendCode: string;
+    sendingCode: string;
+    codeSentHint: string;
+    codeLabel: string;
+    codePlaceholder: string;
+    verifyCta: string;
+    verifying: string;
+    resendIn: string;
+    resendCode: string;
+    changeEmail: string;
+    divider: string;
+    continueWithGoogle: string;
+    loadingGoogle: string;
+    googleBlockedHint: string;
+    invalidEmail: string;
+    invalidCode: string;
+    tabPassword: string;
+    tabRegister: string;
+    tabOtp: string;
+    registerTitle: string;
+    resetTitle: string;
+    passwordLabel: string;
+    passwordPlaceholder: string;
+    newPasswordLabel: string;
+    displayNameLabel: string;
+    displayNamePlaceholder: string;
+    signInWithPasswordCta: string;
+    signingIn: string;
+    registerCta: string;
+    registering: string;
+    forgotPassword: string;
+    resetPasswordCta: string;
+    resettingPassword: string;
+    backToSignIn: string;
+    passwordTooShort: string;
+    codeSentToast: string;
+    registerSubtitle: string;
+    resetSubtitle: string;
+    confirmPasswordLabel: string;
+    confirmPasswordPlaceholder: string;
+    passwordMismatch: string;
+    noAccountPrompt: string;
+    goToRegister: string;
+    haveAccountPrompt: string;
+    goToSignIn: string;
+    changePasswordMenu: string;
+    setPasswordMenu: string;
+    changePasswordTitle: string;
+    setPasswordTitle: string;
+    changePasswordSubtitle: string;
+    setPasswordSubtitle: string;
+    currentPasswordLabel: string;
+    currentPasswordPlaceholder: string;
+    changePasswordCta: string;
+    setPasswordCta: string;
+    savingPassword: string;
+    passwordUpdatedToast: string;
+  };
   intake: {
     eyebrow: string;
     headline: string;
@@ -123,6 +186,70 @@ export const DICTIONARY: Record<Locale, StudioStrings> = {
       saving: 'Syncing...',
       saved: 'Synced',
       signInToSave: 'Sign in to Sync',
+    },
+    auth: {
+      title: 'Sign in to LaunchCraft',
+      subtitle: 'Sign in with email code — new accounts get 100 free credits ($1.00).',
+      emailLabel: 'Email address',
+      emailPlaceholder: 'you@example.com',
+      sendCode: 'Send 6-digit code',
+      sendingCode: 'Sending code...',
+      codeSentHint: 'We sent a 6-digit verification code to',
+      codeLabel: '6-digit verification code',
+      codePlaceholder: '000000',
+      verifyCta: 'Verify & Sign in (100 free credits)',
+      verifying: 'Verifying...',
+      resendIn: 'Resend in',
+      resendCode: 'Resend code',
+      changeEmail: 'Change email',
+      divider: 'or',
+      continueWithGoogle: 'Continue with Google',
+      loadingGoogle: 'Connecting to Google...',
+      googleBlockedHint:
+        'Google Sign-In is unavailable or blocked on this network. Please use the email verification code above.',
+      invalidEmail: 'Please enter a valid email address.',
+      invalidCode: 'Please enter the 6-digit numeric code.',
+      tabPassword: 'Password',
+      tabRegister: 'Register',
+      tabOtp: 'Email code',
+      registerTitle: 'Create your account',
+      resetTitle: 'Reset password',
+      passwordLabel: 'Password',
+      passwordPlaceholder: 'At least 8 characters',
+      newPasswordLabel: 'New password',
+      displayNameLabel: 'Name (optional)',
+      displayNamePlaceholder: 'Your name or studio',
+      signInWithPasswordCta: 'Sign in',
+      signingIn: 'Signing in...',
+      registerCta: 'Create account (100 free credits)',
+      registering: 'Creating account...',
+      forgotPassword: 'Forgot or set password?',
+      resetPasswordCta: 'Save new password & Sign in',
+      resettingPassword: 'Updating password...',
+      backToSignIn: 'Back to password sign in',
+      passwordTooShort: 'Password must be at least 8 characters.',
+      codeSentToast: 'Verification code sent. Check your inbox.',
+      registerSubtitle: 'Verify your email and set a password — new accounts get 100 free credits ($1.00).',
+      resetSubtitle: 'Verify your email with a 6-digit code to set a new password.',
+      confirmPasswordLabel: 'Confirm password',
+      confirmPasswordPlaceholder: 'Re-enter your password',
+      passwordMismatch: 'Passwords do not match.',
+      noAccountPrompt: "Don't have an account?",
+      goToRegister: 'Register',
+      haveAccountPrompt: 'Already have an account?',
+      goToSignIn: 'Sign in',
+      changePasswordMenu: 'Change Password',
+      setPasswordMenu: 'Set Password',
+      changePasswordTitle: 'Change password',
+      setPasswordTitle: 'Set account password',
+      changePasswordSubtitle: 'Enter your current password and choose a new password (at least 8 characters).',
+      setPasswordSubtitle: 'Add a password so you can sign in directly with email and password.',
+      currentPasswordLabel: 'Current password',
+      currentPasswordPlaceholder: 'Enter current password',
+      changePasswordCta: 'Update password',
+      setPasswordCta: 'Save password',
+      savingPassword: 'Saving...',
+      passwordUpdatedToast: 'Password updated successfully.',
     },
     intake: {
       eyebrow: 'App Store · Google Play · HarmonyOS',
@@ -249,11 +376,75 @@ export const DICTIONARY: Record<Locale, StudioStrings> = {
       templates: '模板吸图',
       mcp: '合规与 MCP',
       pricing: '定价',
-      signIn: 'Google 登录',
+      signIn: '登录',
       saveCloud: '同步云端',
       saving: '同步中...',
       saved: '已同步',
       signInToSave: '登录后同步',
+    },
+    auth: {
+      title: '登录 LaunchCraft',
+      subtitle: '使用邮箱验证码快速登录或注册，新用户即赠 100 积分（$1.00）。',
+      emailLabel: '邮箱地址',
+      emailPlaceholder: 'you@example.com',
+      sendCode: '发送 6 位验证码',
+      sendingCode: '正在发送验证码...',
+      codeSentHint: '已向以下邮箱发送 6 位验证码：',
+      codeLabel: '6 位数字验证码',
+      codePlaceholder: '000000',
+      verifyCta: '验证并登录（赠 100 积分）',
+      verifying: '正在验证...',
+      resendIn: '后可重发',
+      resendCode: '重新发送',
+      changeEmail: '更换邮箱',
+      divider: '或',
+      continueWithGoogle: '继续使用 Google 登录',
+      loadingGoogle: '正在加载 Google 登录...',
+      googleBlockedHint:
+        '当前网络无法连接 Google 登录，请直接使用上方邮箱验证码登录。',
+      invalidEmail: '请输入有效的邮箱地址。',
+      invalidCode: '请输入 6 位数字验证码。',
+      tabPassword: '密码登录',
+      tabRegister: '注册账号',
+      tabOtp: '验证码登录',
+      registerTitle: '注册 LaunchCraft 账号',
+      resetTitle: '设置 / 重置密码',
+      passwordLabel: '密码',
+      passwordPlaceholder: '至少 8 位字符',
+      newPasswordLabel: '新密码',
+      displayNameLabel: '昵称（选填）',
+      displayNamePlaceholder: '你的名字或工作室名称',
+      signInWithPasswordCta: '密码登录',
+      signingIn: '正在登录...',
+      registerCta: '完成注册（赠 100 积分）',
+      registering: '正在注册...',
+      forgotPassword: '忘记密码 / 首次设置密码？',
+      resetPasswordCta: '保存新密码并登录',
+      resettingPassword: '正在更新密码...',
+      backToSignIn: '返回密码登录',
+      passwordTooShort: '密码长度至少需要 8 位字符。',
+      codeSentToast: '验证码已发送，请查收邮箱。',
+      registerSubtitle: '验证邮箱并设置密码完成注册，新用户即赠 100 积分（$1.00）。',
+      resetSubtitle: '通过 6 位邮箱验证码验证身份并重置密码。',
+      confirmPasswordLabel: '确认密码',
+      confirmPasswordPlaceholder: '再次输入密码',
+      passwordMismatch: '两次输入的密码不一致。',
+      noAccountPrompt: '还没有账号？',
+      goToRegister: '立即注册',
+      haveAccountPrompt: '已有账号？',
+      goToSignIn: '直接登录',
+      changePasswordMenu: '修改密码',
+      setPasswordMenu: '设置密码',
+      changePasswordTitle: '修改登录密码',
+      setPasswordTitle: '设置账号密码',
+      changePasswordSubtitle: '输入当前密码并设置新密码（至少 8 位字符）。',
+      setPasswordSubtitle: '为当前账号设置密码，后续可直接通过邮箱和密码登录。',
+      currentPasswordLabel: '当前密码',
+      currentPasswordPlaceholder: '请输入当前密码',
+      changePasswordCta: '确认修改密码',
+      setPasswordCta: '保存密码',
+      savingPassword: '正在保存...',
+      passwordUpdatedToast: '密码已更新。',
     },
     intake: {
       eyebrow: 'Apple App Store · Google Play · 鸿蒙 AppGallery',

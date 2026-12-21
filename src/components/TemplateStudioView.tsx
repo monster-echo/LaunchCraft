@@ -28,7 +28,7 @@ import type {
   TemplateSlotSpec,
 } from '../types/storeListing';
 import type { Locale, StudioStrings } from '../i18n/dictionary';
-import { accountFetch } from '../lib/firebase';
+import { accountFetch } from '../lib/apiClient';
 import { applyTemplateBlueprintToProject } from '../utils/studioHelpers';
 import { parseStoreUrlOrId } from '../utils/storeListingParser';
 import { SafeImage } from './SafeImage';

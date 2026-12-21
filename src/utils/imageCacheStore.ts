@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { isTrustedStoreImageUrl } from './storeListingParser';
+import type { ObjectStorageAdapter } from '../server/r2Storage';
 
 export interface CachedImageMeta {
   contentType: string;
@@ -16,6 +17,11 @@ export interface CachedImageResult {
   contentType: string;
   etag: string;
   cacheStatus: 'HIT' | 'MISS';
+}
+
+export interface StoreImageCacheOptions {
+  objectStorage?: ObjectStorageAdapter;
+  memoryMaxEntries?: number;
 }
 
 const DEFAULT_MAX_BYTES = 500 * 1024 * 1024; // 500 MB cap
@@ -65,17 +71,35 @@ function extFromContentType(contentType: string): string {
 export class StoreImageCache {
   private readonly dir: string;
   private readonly maxBytes: number;
+  private readonly objectStorage?: ObjectStorageAdapter;
+  private readonly memoryMaxEntries: number;
+  private readonly memory = new Map<string, { buffer: Buffer; contentType: string; etag: string }>();
   private readonly inFlight = new Map<string, Promise<CachedImageResult>>();
 
-  constructor(dir: string, maxBytes = DEFAULT_MAX_BYTES) {
+  constructor(dir: string, maxBytes = DEFAULT_MAX_BYTES, options: StoreImageCacheOptions = {}) {
     this.dir = dir;
     this.maxBytes = maxBytes;
-    fs.mkdirSync(this.dir, { recursive: true });
+    this.objectStorage = options.objectStorage;
+    this.memoryMaxEntries = options.memoryMaxEntries ?? 64;
+    if (!this.objectStorage) {
+      fs.mkdirSync(this.dir, { recursive: true });
+    }
   }
 
   private getKey(rawUrl: string, width?: number): string {
     const normWidth = Number(width || 0) >= 64 ? Math.round(Number(width)) : 0;
     return crypto.createHash('sha256').update(`${rawUrl}|w=${normWidth}`).digest('hex');
+  }
+
+  private remember(key: string, entry: { buffer: Buffer; contentType: string; etag: string }): void {
+    if (this.memoryMaxEntries <= 0) return;
+    if (this.memory.has(key)) this.memory.delete(key);
+    this.memory.set(key, entry);
+    while (this.memory.size > this.memoryMaxEntries) {
+      const oldest = this.memory.keys().next().value;
+      if (oldest === undefined) break;
+      this.memory.delete(oldest);
+    }
   }
 
   private readFromDisk(key: string): CachedImageResult | null {
@@ -111,6 +135,46 @@ export class StoreImageCache {
     } catch {
       // Non-fatal if disk is temporarily read-only
     }
+  }
+
+  private async readFromObjectStorage(key: string): Promise<CachedImageResult | null> {
+    if (!this.objectStorage) return null;
+    try {
+      const metaObj = await this.objectStorage.getBuffer(`${key}.json`);
+      if (!metaObj) return null;
+      const meta = JSON.parse(metaObj.buffer.toString('utf-8')) as CachedImageMeta;
+      const ext = extFromContentType(meta.contentType);
+      const binObj = await this.objectStorage.getBuffer(`${key}.${ext}`);
+      if (!binObj) return null;
+      const etag = `"${key.slice(0, 16)}"`;
+      this.remember(key, { buffer: binObj.buffer, contentType: meta.contentType, etag });
+      return {
+        buffer: binObj.buffer,
+        contentType: meta.contentType,
+        etag,
+        cacheStatus: 'HIT',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeToObjectStorage(
+    key: string,
+    meta: CachedImageMeta,
+    buffer: Buffer
+  ): Promise<void> {
+    if (!this.objectStorage) return;
+    const ext = extFromContentType(meta.contentType);
+    await Promise.all([
+      this.objectStorage.putBuffer(`${key}.${ext}`, buffer, {
+        contentType: meta.contentType,
+        cacheControl: 'public, max-age=2592000, immutable',
+      }),
+      this.objectStorage.putBuffer(`${key}.json`, Buffer.from(JSON.stringify(meta), 'utf-8'), {
+        contentType: 'application/json; charset=utf-8',
+      }),
+    ]);
   }
 
   private evictIfNeeded(): void {
@@ -157,8 +221,19 @@ export class StoreImageCache {
     }
 
     const key = this.getKey(rawUrl, width);
-    const hit = this.readFromDisk(key);
-    if (hit) return hit;
+
+    if (this.objectStorage) {
+      const mem = this.memory.get(key);
+      if (mem) {
+        this.remember(key, mem);
+        return { ...mem, cacheStatus: 'HIT' };
+      }
+      const r2Hit = await this.readFromObjectStorage(key);
+      if (r2Hit) return r2Hit;
+    } else {
+      const hit = this.readFromDisk(key);
+      if (hit) return hit;
+    }
 
     const pending = this.inFlight.get(key);
     if (pending) return pending;
@@ -197,11 +272,17 @@ export class StoreImageCache {
             bytes: buffer.length,
             cachedAtIso: new Date().toISOString(),
           };
-          this.writeToDisk(key, meta, buffer);
+          const etag = `"${key.slice(0, 16)}"`;
+          if (this.objectStorage) {
+            this.remember(key, { buffer, contentType, etag });
+            await this.writeToObjectStorage(key, meta, buffer).catch(() => {});
+          } else {
+            this.writeToDisk(key, meta, buffer);
+          }
           return {
             buffer,
             contentType,
-            etag: `"${key.slice(0, 16)}"`,
+            etag,
             cacheStatus: 'MISS',
           };
         } catch (err) {
