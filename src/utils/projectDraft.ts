@@ -211,7 +211,25 @@ export function setSources(project: ListingProject, images: string[]): ListingPr
 // Firestore compacts data URLs out of metadata. Keep these originals on this device.
 export function mergeCloudProject(cloud: ListingProject, local?: ListingProject): ListingProject {
   if (!local || local.ownerId !== cloud.ownerId) return cloud;
-  if (local.updatedAtIso > cloud.updatedAtIso) return local;
+  const pickChatHistory = (
+    primary?: ListingProject['chatHistory'],
+    secondary?: ListingProject['chatHistory']
+  ) => {
+    const a = Array.isArray(primary) ? primary : [];
+    const b = Array.isArray(secondary) ? secondary : [];
+    if (a.length === 0) return b.length > 0 ? b : undefined;
+    if (b.length === 0) return a;
+    return a.length >= b.length ? a : b;
+  };
+  const mergedChatHistory =
+    local.updatedAtIso > cloud.updatedAtIso
+      ? pickChatHistory(local.chatHistory, cloud.chatHistory)
+      : pickChatHistory(cloud.chatHistory, local.chatHistory);
+  if (local.updatedAtIso > cloud.updatedAtIso) {
+    return mergedChatHistory !== local.chatHistory
+      ? { ...local, chatHistory: mergedChatHistory }
+      : local;
+  }
   const restore = (url: string, previous?: string) =>
     !url && previous?.startsWith('data:') ? previous : url;
   const withLocalAssets = <T extends ListingProject['apple' | 'googlePlay' | 'harmonyOs']>(
@@ -227,6 +245,7 @@ export function mergeCloudProject(cloud: ListingProject, local?: ListingProject)
   });
   return {
     ...cloud,
+    ...(mergedChatHistory ? { chatHistory: mergedChatHistory } : {}),
     uploadedRawScreenshots: local.uploadedRawScreenshots,
     sourceVersion:local.sourceVersion,
     promoRuns:local.promoRuns,

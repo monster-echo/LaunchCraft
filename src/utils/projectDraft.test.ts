@@ -91,6 +91,23 @@ test('cloud metadata keeps local-only files for matching owners', () => {
   assert.equal(mergeCloudProject(remote, { ...local, ownerId: 'bob' }), remote);
 });
 
+test('mergeCloudProject preserves non-empty chatHistory from cloud or local', () => {
+  const base = createProjectDraft('ScrewOut', 'game', 'alice');
+  const turns = [
+    { id: 'u1', role: 'user' as const, text: '帮我规划 5 张 App Store 截图' },
+    { id: 'a1', role: 'assistant' as const, text: '已为你生成 5 张规划方案' },
+  ];
+  const cloudWithChat = { ...base, updatedAtIso: '2026-12-21T10:00:00Z', chatHistory: turns };
+  const localNewerWithoutChat = { ...base, updatedAtIso: '2026-12-21T10:05:00Z', chatHistory: [] };
+  const mergedLocalNewer = mergeCloudProject(cloudWithChat, localNewerWithoutChat);
+  assert.equal(mergedLocalNewer.chatHistory?.length, 2);
+
+  const cloudNewerWithoutChat = { ...base, updatedAtIso: '2026-12-21T10:10:00Z', chatHistory: [] };
+  const localWithChat = { ...base, updatedAtIso: '2026-12-21T10:00:00Z', chatHistory: turns };
+  const mergedCloudNewer = mergeCloudProject(cloudNewerWithoutChat, localWithChat);
+  assert.equal(mergedCloudNewer.chatHistory?.length, 2);
+});
+
 test('workflow styles carry over to new artwork without importing sample content', () => {
   const plain = createProjectDraft('Trails', 'app');
   for (const style of frameStyleKeys) {

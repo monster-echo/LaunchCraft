@@ -1,11 +1,11 @@
 import type { StoreTemplate, TemplateSlotSpec } from '../types/storeListing';
 
 export const STUDIO_ASSETS = {
-  gamePopout: '/src/assets/images/template_game_popout_1797639904871.jpg',
-  editorialAi: '/src/assets/images/template_editorial_ai_1797639905592.jpg',
-  featureGraphic: '/src/assets/images/template_feature_graphic_1797639906157.jpg',
-  darkPro: '/src/assets/images/template_dark_pro_1797639908090.jpg',
-  demoAppIcon: '/src/assets/images/demo_app_icon_1797639907572.jpg',
+  gamePopout: '/showcase/run.webp',
+  editorialAi: '/showcase/finance.webp',
+  featureGraphic: '/showcase/travel.webp',
+  darkPro: '/showcase/music.webp',
+  demoAppIcon: '/showcase/calm.webp',
 };
 
 function makeSlot(spec: TemplateSlotSpec): TemplateSlotSpec {

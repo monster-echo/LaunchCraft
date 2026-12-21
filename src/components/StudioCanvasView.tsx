@@ -638,6 +638,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     JSON.stringify(serializeChatTurns(loadProjectChatHistory(project)))
   );
 
+  const projectChatCount = Array.isArray(project.chatHistory) ? project.chatHistory.length : 0;
   useEffect(() => {
     if (hydratedProjectIdRef.current !== project.id) {
       hydratedProjectIdRef.current = project.id;
@@ -645,8 +646,17 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
       lastSyncedChatJsonRef.current = JSON.stringify(serializeChatTurns(loaded));
       setMessages(loaded);
       setChatError('');
+      return;
     }
-  }, [project.id]);
+    if (projectChatCount > 0) {
+      setMessages((current) => {
+        const incoming = loadProjectChatHistory(project);
+        if (incoming.length <= current.length) return current;
+        lastSyncedChatJsonRef.current = JSON.stringify(serializeChatTurns(incoming));
+        return incoming;
+      });
+    }
+  }, [project.id, projectChatCount]);
 
   useEffect(() => {
     if (hydratedProjectIdRef.current !== project.id) return;
@@ -668,10 +678,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   const thread = messages;
   const imageCost=IMAGE_PRICES[workbenchImageSize];
   const chatEndRef = useRef<HTMLDivElement | null>(null);
-  useEffect(()=>{
-    const log=chatEndRef.current?.parentElement;
-    if(log)log.scrollTop=log.scrollHeight;
-  },[project.id,thread.length,editing,chatError]);
+  useEffect(() => {
+    const log = chatEndRef.current?.parentElement;
+    if (!log) return;
+    log.scrollTop = thread.length > 0 || editing || Boolean(chatError) ? log.scrollHeight : 0;
+  }, [project.id, thread.length, editing, chatError]);
   const slotUploadRef = useRef<HTMLInputElement | null>(null);
 
   const activeTemplate = useMemo(

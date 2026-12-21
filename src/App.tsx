@@ -282,7 +282,10 @@ function StudioApp() {
       const resp = await fetch(
         `/api/store/curated?country=${encodeURIComponent(region)}${refresh ? '&refresh=1' : ''}`
       );
-      if (!resp.ok) return;
+      if (!resp.ok) {
+        if (hydratedRegionRef.current === region) hydratedRegionRef.current = null;
+        return;
+      }
       const data = (await resp.json()) as {
         listings?: Record<string, RealStoreListingSnapshot>;
       };
@@ -290,6 +293,7 @@ function StudioApp() {
         setCuratedListings(data.listings);
       }
     } catch {
+      if (hydratedRegionRef.current === region) hydratedRegionRef.current = null;
       // Offline / network fallback cleanly preserves static curated definitions
     } finally {
       setHydratingStore(false);
@@ -318,15 +322,24 @@ function StudioApp() {
     };
   }, [surface,openSheet,activeProjectId,hydrated]);
 
+  const hydratedRegionRef = useRef<StoreRegion | null>(null);
   useEffect(() => {
-    if (surface !== 'studio'||(openSheet!=='references'&&openSheet!=='templates')) return;
-    void hydrateCuratedStoreListings(storeRegion, false);
+    if (
+      surface !== 'studio' ||
+      (openSheet !== 'references' && openSheet !== 'templates' && openSheet !== 'editor')
+    ) {
+      return;
+    }
+    if (hydratedRegionRef.current !== storeRegion) {
+      hydratedRegionRef.current = storeRegion;
+      void hydrateCuratedStoreListings(storeRegion, false);
+    }
     try {
       window.localStorage.setItem(LOCAL_REGION_KEY, JSON.stringify(storeRegion));
     } catch {
       // ignore storage quota errors
     }
-  }, [storeRegion, surface,openSheet]);
+  }, [storeRegion, surface, openSheet]);
 
   useEffect(() => {
     let cancelled = false;
