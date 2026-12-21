@@ -1,7 +1,6 @@
 import { templateStyle, type VisualStyle } from './data/visualStyles';
-import { usePromoQueue } from './lib/usePromoQueue';
-import { recordPromo, withSourceVersion, editPromo, type PromoTask } from './utils/promo';
-import { createProjectDraft, mergeCloudProject, setSources } from './utils/projectDraft';
+import { withSourceVersion } from './utils/promo';
+import { createProjectDraft, mergeCloudProject } from './utils/projectDraft';
 import type { FrameStyle } from './utils/frameStyles';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
@@ -22,7 +21,6 @@ import {
   Search,
   ShieldCheck,
   Smartphone,
-  PanelsTopLeft,
   HardDrive,
   Trash2,
   X,
@@ -77,8 +75,7 @@ const McpAuditHubView = lazy(() =>
 );
 
 type AppSurface = 'landing' | 'studio';
-const PromoStudio = lazy(() => import('./components/PromoStudio').then(m=>({default:m.PromoStudio})));
-type StudioSheet = null | 'editor' | 'templates' | 'references' | 'import' | 'mcp';
+type StudioSheet = 'editor' | 'templates' | 'references' | 'import' | 'mcp';
 
 interface CommandAction {
   id: string;
@@ -118,12 +115,11 @@ function route() {
   const [, sheet] = window.location.hash.split('/');
   return {
     surface: (window.location.hash.split('/')[0] === '#studio' ? 'studio' : 'landing') as AppSurface,
-    sheet: (['editor','templates','references', 'import', 'mcp'].includes(sheet) ? sheet : null) as StudioSheet,
+    sheet: (['templates', 'references', 'import', 'mcp'].includes(sheet) ? sheet : 'editor') as StudioSheet,
   };
 }
 
 function StudioApp() {
-  const queue=usePromoQueue();
   const [editorScreen,setEditorScreen]=useState(1);
   const [surface, changeSurface] = useState<AppSurface>(() => route().surface);
   const [openSheet, changeSheet] = useState<StudioSheet>(() => route().sheet);
@@ -139,7 +135,7 @@ function StudioApp() {
   const [deleting, setDeleting] = useState(false);
   const setSurface = useCallback((next: AppSurface) => {
     changeSurface(next);
-    if (next === 'landing') changeSheet(null);
+    if (next === 'landing') changeSheet('editor');
   }, []);
   const setOpenSheet = (next:StudioSheet) => {setEditorScreen(1);changeSheet(next)};
   useEffect(() => {
@@ -152,7 +148,7 @@ function StudioApp() {
     return () => window.removeEventListener('popstate', back);
   }, []);
   useEffect(() => {
-    const hash = surface === 'landing' ? '' : '#studio' + (openSheet ? '/' + openSheet : '');
+    const hash = surface === 'landing' ? '' : '#studio' + (openSheet === 'editor' ? '' : '/' + openSheet);
     if (surface !== route().surface || (surface === 'studio' && route().sheet !== openSheet)) {
       history.pushState(null, '', location.pathname + location.search + hash);
       window.scrollTo({ top: 0, behavior: 'instant' });
@@ -484,23 +480,7 @@ function StudioApp() {
     setProjects(prev => prev.map(item => item.id === activeProject.id ? { ...withSourceVersion(item,updater(item)), updatedAtIso } : item));
   };
 
-  useEffect(() => {
-    if (creating || openSheet === 'templates') void import('./components/PromoStudio');
-  }, [creating, openSheet]);
   const handleCreateBlankProject = () => setCreating(true);
-  const openEditor=(task?:PromoTask)=>{
-    if(task){
-      const listing=task.platform==='apple'?activeProject.apple:task.platform==='google_play'?activeProject.googlePlay:activeProject.harmonyOs;
-      const slot=listing.screenshots[task.index];
-      if(!slot)return;
-      if((slot.overlay || slot.headline || (slot.imageUrl && slot.imageUrl!==activeProject.uploadedRawScreenshots[task.index])) &&
-         !window.confirm(locale==='zh'?'用这张宣传图替换手动编辑器中的对应画面？原始截图和生成记录会保留。':'Replace this frame in the manual editor? Originals and generated versions will be kept.'))return;
-      handleUpdateProject(prev=>editPromo(prev,task));
-      setPlatform(task.platform);
-    }
-    setEditorScreen((task?.index??0)+1);
-    changeSheet('editor');
-  };
   const openProject=(created:ListingProject, nextSheet: StudioSheet = 'editor')=>{
     if (uid) { dirty.current.add(created.id); newProjects.current.add(created.id); }
     setProjects(prev => [created, ...prev]);
@@ -514,7 +494,7 @@ function StudioApp() {
     template={typeof creating === 'object' ? creating : undefined}
     onClose={() => setCreating(false)} onCreate={(created) => openProject(created, 'editor')} />;
 
-  const canDeleteActive = queue.job?.projectId !== activeProject.id && projects.length > 0;
+  const canDeleteActive = projects.length > 0;
   const handleDeleteActiveProject = async () => {
     if (deleting || !canDeleteActive) return;
     const { id, name, ownerId } = activeProject;
@@ -530,7 +510,7 @@ function StudioApp() {
       }
       setProjects(prev => prev.filter(p => p.id !== id));
       setActiveProjectId(current => current === id ? (projects.find(p => p.id !== id)?.id || '') : current);
-      setOpenSheet(null);
+      setOpenSheet('editor');
     } catch {
       setAuthError(locale === 'zh' ? '未能删除云端项目，已保留本地副本。' : 'Cloud deletion failed. Your local copy was kept.');
     } finally { setDeleting(false); }
@@ -544,22 +524,28 @@ function StudioApp() {
   };
 
   const chooseStyle = (reference:VisualStyle|null) => {
+    const matchedTemplateId =
+      reference && allTemplates.some((tpl) => tpl.id === reference.id) ? reference.id : '';
     if (projects.length === 0) {
       setEmptyDraft(prev => ({
         ...prev,
+        selectedTemplateId: matchedTemplateId,
         promoDraft: { direction: '', stores: ['apple', 'google_play', 'harmonyos'], ...prev.promoDraft, reference, composing: true },
       }));
     } else {
+      if (activeProject.ownerId === uid) dirty.current.add(activeProject.id);
       setProjects(prev=>prev.map(p=>p.id!==activeProject.id?p:{
-        ...p,promoDraft:{direction:'',stores:['apple','google_play','harmonyos'],...p.promoDraft,reference,composing:true}
+        ...p,
+        selectedTemplateId: matchedTemplateId,
+        promoDraft:{direction:'',stores:['apple','google_play','harmonyos'],...p.promoDraft,reference,composing:true}
       }));
     }
-    setOpenSheet(null);
+    setOpenSheet('editor');
     setSurface('studio');
   };
   const handleEnterStudio = () => {
     if (!activeProjectId && projects[0]) setActiveProjectId(projects[0].id);
-    setOpenSheet(null);
+    setOpenSheet('editor');
     setSurface('studio');
   };
 
@@ -569,7 +555,7 @@ function StudioApp() {
   }, []);
 
   const handleOpenPricing = useCallback(() => {
-    setOpenSheet(null);
+    setOpenSheet('editor');
     setSurface('landing');
     window.setTimeout(() => {
       window.location.hash = 'pricing';
@@ -624,7 +610,7 @@ function StudioApp() {
     oneTapPromptedRef.current = true;
     setAccountMenuOpen(false);
     await signOutUser();
-    setOpenSheet(null);
+    setOpenSheet('editor');
     setSurface('landing');
   };
 
@@ -753,9 +739,9 @@ function StudioApp() {
         } else if (accountMenuOpen) {
           event.preventDefault();
           setAccountMenuOpen(false);
-        } else if (openSheet) {
+        } else if (openSheet !== 'editor') {
           event.preventDefault();
-          setOpenSheet(null);
+          setOpenSheet('editor');
         }
       }
     };
@@ -945,7 +931,7 @@ function StudioApp() {
             <button
               type="button"
               onClick={() => {
-                setOpenSheet(null);
+                setOpenSheet('editor');
                 setSurface('landing');
               }}
               className="hover:opacity-80 transition-opacity"
@@ -971,12 +957,6 @@ function StudioApp() {
           {(
             [
               {
-                id: null as StudioSheet,
-                label: locale === 'zh' ? 'AI 宣传图' : 'AI Studio',
-                icon: PanelsTopLeft,
-                badge: null,
-              },
-              {
                 id: 'templates' as StudioSheet,
                 label: locale === 'zh' ? '风格库' : 'Styles',
                 icon: LayoutTemplate,
@@ -988,7 +968,7 @@ function StudioApp() {
             const active = openSheet === item.id || (openSheet==='references'&&item.id==='templates');
             return (
               <button
-                key={item.id ?? 'studio'}
+                key={item.id}
                 type="button"
                 onClick={() => setOpenSheet(item.id)}
                 title={item.label} aria-current={active ? "page" : undefined}
@@ -1178,15 +1158,15 @@ function StudioApp() {
           <div className="flex items-center gap-2.5 min-w-0 max-sm:max-w-[44%]">
             <button
               type="button"
-              onClick={() => openSheet ? setOpenSheet(openSheet==='references'?'templates':null) : setSurface('landing')}
+              onClick={() => openSheet !== 'editor' ? setOpenSheet(openSheet==='references'?'templates':'editor') : setSurface('landing')}
               className="md:hidden w-8 h-8 rounded-lg hover:bg-[var(--lc-studio-surface-2)] inline-flex items-center justify-center text-[var(--lc-studio-muted)]"
               aria-label="Home"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
             <span className="text-sm font-semibold tracking-tight text-[var(--lc-studio-ink)] truncate">
-              {openSheet === 'editor' ? activeProject.name : openSheet === null
-                ? sampleActive ? (locale==='zh'?'AI 工作台':'AI Studio') : activeProject.name
+              {openSheet === 'editor'
+                ? sampleActive ? (locale==='zh'?'对话工作台':'Studio') : activeProject.name
                 : openSheet === 'templates'
                   ? locale === 'zh' ? '风格库' : 'Styles'
                   : openSheet === 'references'
@@ -1237,9 +1217,7 @@ function StudioApp() {
                 </div>
               </details>
             )}
-            {queue.job && (openSheet!==null || queue.job.projectId!==activeProject.id) && projects.some(p=>p.id===queue.job?.projectId) &&
-              <button className="text-xs text-blue-700" onClick={()=>{setActiveProjectId(queue.job!.projectId);setOpenSheet(null)}}>{locale==='zh'?'查看生成进度':'View progress'}</button>}
-            {!(sampleActive && openSheet===null) && <span role="status" className="hidden xl:inline-flex items-center gap-1.5 text-xs text-[var(--lc-studio-muted)] mr-2"><HardDrive size={14}/>
+            {!sampleActive && <span role="status" className="hidden xl:inline-flex items-center gap-1.5 text-xs text-[var(--lc-studio-muted)] mr-2"><HardDrive size={14}/>
               {saveStatus === 'saving' ? (locale === 'zh' ? '保存中…' : 'Saving…') : saveStatus === 'saved' ? (locale === 'zh' ? '已保存到本机' : 'Saved locally') : '—'}
             </span>}
             <button type="button" className="md:hidden text-xs text-slate-600" onClick={() => user ? void handleSignOut() : void handleGoogleSignIn(false)}>
@@ -1273,18 +1251,18 @@ function StudioApp() {
 
         <div className="md:hidden shrink-0 bg-[var(--lc-studio-surface)] border-b border-[var(--lc-studio-border)] px-3 py-1.5 flex items-center gap-1 overflow-x-auto">
           {[
-            { id: null as StudioSheet, label: locale === 'zh' ? 'AI 宣传图' : 'AI Studio' },
+            {
+              id: 'editor' as StudioSheet,
+              label: sampleActive ? (locale === 'zh' ? '对话工作台' : 'Studio') : activeProject.name,
+            },
             { id: 'templates' as StudioSheet, label: locale === 'zh' ? '风格库' : 'Styles' },
-            ...(projects.length > 0
-              ? [{ id: 'editor' as StudioSheet, label: activeProject.name }]
-              : []),
           ].map((tab) => (
             <button
-              key={tab.id ?? 'studio'}
+              key={tab.id}
               type="button"
               onClick={() => setOpenSheet(tab.id)}
               className={`h-7 px-3 rounded-full text-xs font-medium whitespace-nowrap ${
-                openSheet === tab.id
+                openSheet === tab.id || (openSheet === 'references' && tab.id === 'templates')
                   ? 'bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
                   : 'text-[var(--lc-studio-muted)]'
               }`}
@@ -1317,18 +1295,6 @@ function StudioApp() {
               </div>
             }
           >
-            {openSheet===null && <PromoStudio key={activeProject.id}
-              project={activeProject} sample={sampleActive}
-              template={allTemplates.find(t=>t.id===activeProject.selectedTemplateId)}
-              queue={queue} locale={locale} ownerId={uid}
-              onStyle={()=>setOpenSheet('templates')} onClearStyle={()=>chooseStyle(null)}
-              onDraft={promoDraft=>setProjects(prev=>prev.map(item=>item.id===activeProject.id?{...item,promoDraft}:item))}
-              onSources={images=>handleUpdateProject(prev=>setSources(prev,images))}
-              onCreate={(created) => openProject(created, null)} onCredit={setCreditBalanceFromApi} onEdit={openEditor}
-              onRequireSignIn={() => void handleGoogleSignIn(false)}
-              onSave={(id,run)=>setProjects(prev=>prev.map(item=>item.id===id?recordPromo(item,run):item))}
-              onPricing={handleOpenPricing}
-            />}
             {openSheet === 'editor' && (
               <StudioCanvasView key={activeProject.id} initialScreen={editorScreen}
                 project={activeProject}
@@ -1339,13 +1305,14 @@ function StudioApp() {
                 ownerId={user?.uid}
                 onCreditsUpdated={(balanceUsd) => setCreditBalanceFromApi(balanceUsd)}
                 onUpdateProject={handleUpdateProject}
-                onOpenTemplates={() => setOpenSheet('references')}
+                onOpenTemplates={() => setOpenSheet('templates')}
                 onRequireSignIn={() => void handleGoogleSignIn(false)}
               />
             )}
 
             {openSheet === 'templates' && <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-              <StyleLibrary zh={locale==='zh'} templates={allTemplates} current={activeProject.promoDraft?.reference?.id}
+              <button className="flex items-center gap-1 text-blue-600 text-sm mb-4" onClick={()=>setOpenSheet('editor')}><ArrowLeft size={14}/>{locale==='zh'?'返回对话工作台':'Back to studio'}</button>
+              <StyleLibrary zh={locale==='zh'} templates={allTemplates} current={activeProject.promoDraft?.reference?.id || activeProject.selectedTemplateId}
                 choose={chooseStyle} advanced={()=>setOpenSheet('references')}/>
             </div>}
             {openSheet === 'references' && (
@@ -1388,8 +1355,7 @@ function StudioApp() {
                     onCreateBlankProject={handleCreateBlankProject}
                     onUpdateProject={handleUpdateProject}
                     onGoToStudio={() => {
-                      if(!sampleActive)setProjects(prev=>prev.map(p=>p.id!==activeProject.id?p:{...p,promoDraft:{direction:'',stores:['apple','google_play','harmonyos'],...p.promoDraft,composing:true}}));
-                      setOpenSheet(null);
+                      setOpenSheet('editor');
                     }}
                   />
                 </div>

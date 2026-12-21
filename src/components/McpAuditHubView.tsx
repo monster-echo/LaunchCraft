@@ -473,7 +473,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
       {/* SUB-VIEW 1: PRE-FLIGHT COMPLIANCE & APP-ADS.TXT */}
       {subTab === 'audit' && (
         <div className="space-y-5">
-          <p className="text-sm text-slate-500">{locale==='zh'?'检查项目中的商店资料和编辑器素材。单独下载的 AI 宣传图需要另行确认文字和界面。':'Checks cover listing details and editor assets. Review exported AI artwork separately.'}</p>
+          <p className="text-sm text-slate-500">{locale==='zh'?'检查项目中的商店资料和编辑器素材。':'Checks cover listing details and editor assets.'}</p>
           {/* Filter Row */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="inline-flex flex-wrap rounded-xl bg-[var(--lc-light-surface)] border border-[var(--lc-light-border)] p-1">

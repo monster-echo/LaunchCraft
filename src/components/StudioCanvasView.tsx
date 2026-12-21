@@ -1931,6 +1931,16 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                       ? '直接描述你的 App 风格、配色和画面，AI 会按当前官方尺寸生成；也可以点右上角上传图片。'
                       : 'Describe the style, palette, and subject to generate at exact store dimensions — or upload an image anytime.'}
                 </p>
+                <button type="button" onClick={onOpenTemplates}>
+                  <LayoutTemplate size={14} />
+                  {project.promoDraft?.reference || activeTemplate
+                    ? zh
+                      ? `参考风格：${templateName} · 切换风格`
+                      : `Style: ${templateName} · Change`
+                    : zh
+                      ? '先去风格库挑选喜欢的风格'
+                      : 'Pick a style you like first'}
+                </button>
               </>
             )}
             {thread.map((m) => (
