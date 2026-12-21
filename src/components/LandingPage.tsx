@@ -5,7 +5,9 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  Check,
   ChevronDown,
+  Copy,
   Globe,
   LayoutGrid,
   Menu,
@@ -16,6 +18,7 @@ import {
 import type { User } from 'firebase/auth';
 import type { Locale } from '../i18n/dictionary';
 import { PricingView } from './PricingView';
+import { GoogleLogo } from './GoogleLogo';
 import './landing.css';
 import { Workflow } from './Workflow';
 
@@ -28,6 +31,7 @@ interface LandingPageProps {
   onGoogleSignIn: () => void;
   onPricingSignIn: () => void;
   onEnterStudio: () => void;
+  onOpenMcp?: () => void;
   onStyle:(reference:VisualStyle)=>void;
   onBrowseTemplates: () => void;
   onNew: () => void;
@@ -209,7 +213,31 @@ export function LandingPage(props: LandingPageProps) {
   const { locale, onNew, onEnterStudio, onBrowseTemplates, onGoogleSignIn, user, returning } = props;
   const zh = locale === 'zh';
   const [menu, setMenu] = useState(false);
+  const [mcpCopied, setMcpCopied] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const mcpSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        launchcraft: {
+          url: 'https://launch.loopcrafts.app/api/mcp',
+          headers: {
+            'X-LaunchCraft-Key': 'YOUR_KEY',
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+  const copyMcpConfig = async () => {
+    try {
+      await navigator.clipboard.writeText(mcpSnippet);
+      setMcpCopied(true);
+      window.setTimeout(() => setMcpCopied(false), 1800);
+    } catch {
+      /* ignore clipboard denial */
+    }
+  };
   useEffect(() => {
     const anchor = window.location.hash.slice(1);
     if (['pricing', 'faq', 'workflow'].includes(anchor))
@@ -243,6 +271,7 @@ export function LandingPage(props: LandingPageProps) {
     <>
       <a href="#workflow">{zh ? '工作流程' : 'How it works'}</a>
       <button onClick={onBrowseTemplates}>{zh ? '模板库' : 'Templates'}</button>
+      <a href="#mcp">MCP</a>
       <a href="#pricing">{zh ? '定价' : 'Pricing'}</a>
       <a href="#faq">{zh ? '常见问题' : 'FAQ'}</a>
     </>
@@ -269,7 +298,8 @@ export function LandingPage(props: LandingPageProps) {
               {links}
               {!user && (
                 <button className="mobile-login" onClick={onGoogleSignIn}>
-                  {zh ? '登录' : 'Sign in'}
+                  <GoogleLogo size={16} />
+                  <span>{zh ? 'Google 登录' : 'Sign in with Google'}</span>
                 </button>
               )}
             </nav>
@@ -280,7 +310,8 @@ export function LandingPage(props: LandingPageProps) {
               </button>
               {!user && (
                 <button disabled={props.authLoading} onClick={onGoogleSignIn} className="login">
-                  {props.authLoading ? '…' : zh ? '登录' : 'Sign in'}
+                  <GoogleLogo size={16} />
+                  <span>{props.authLoading ? '…' : zh ? '登录' : 'Sign in'}</span>
                 </button>
               )}
               <button className="studio-link" onClick={onEnterStudio}>
@@ -331,6 +362,56 @@ export function LandingPage(props: LandingPageProps) {
           <Showcase zh={zh} onStyle={props.onStyle} />
         </div>
         <Workflow zh={zh} onUseFrame={props.onUseFrame} />
+        <section id="mcp" data-reveal className="landing-section mcp-section">
+          <div className="mcp-copy">
+            <h2>
+              {zh ? (
+                <>
+                  也在你的<em>编辑器</em>里工作
+                </>
+              ) : (
+                <>
+                  Also works in your <em>editor.</em>
+                </>
+              )}
+            </h2>
+            <p className="mcp-lead">
+              {zh
+                ? '通过 MCP 接入 Cursor、Claude Code、Antigravity 或 Codex。写完版本后，直接在对话里检查上架规范、更新宣传图或导出商店素材包。'
+                : 'Connect via MCP from Cursor, Claude Code, Antigravity, or Codex. Check store rules, update screenshots, or export release assets without leaving your editor.'}
+            </p>
+            <div className="mcp-meta">
+              <span>{zh ? '标准 HTTP 端点' : 'HTTP endpoint'}</span>
+              <span>{zh ? '查询与预审免费' : 'Free checks & lookup'}</span>
+              <span>{zh ? '登录即赠 100 积分' : '100 credits on sign-in'}</span>
+            </div>
+            <button
+              type="button"
+              className="text-link"
+              onClick={props.onOpenMcp || onEnterStudio}
+            >
+              {zh ? '获取 MCP Key' : 'Get your MCP key'}
+              <ArrowRight size={17} />
+            </button>
+          </div>
+          <div className="mcp-card">
+            <div className="mcp-card-head">
+              <span>mcp.json</span>
+              <button type="button" className="mcp-copy-btn" onClick={() => void copyMcpConfig()}>
+                {mcpCopied ? <Check size={14} /> : <Copy size={14} />}
+                <span>{mcpCopied ? (zh ? '已复制' : 'Copied') : zh ? '复制' : 'Copy'}</span>
+              </button>
+            </div>
+            <pre className="mcp-code">
+              <code>{mcpSnippet}</code>
+            </pre>
+            <p className="mcp-foot">
+              {zh
+                ? '模板参考 · 截图诊断与改图 · 三端合规预审 · 素材包导出'
+                : 'Templates · Screenshot edits · Store checks · Release export'}
+            </p>
+          </div>
+        </section>
         <section id="pricing" data-reveal className="landing-section">
           {new URLSearchParams(location.search).get('billing') === 'success' && (
             <p role="status" className="mb-6 text-blue-700">

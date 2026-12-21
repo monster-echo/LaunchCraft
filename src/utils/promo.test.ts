@@ -34,7 +34,8 @@ function finished(): PromoRun {
 test('estimates one 2K render per source and distinct selected store and names PNGs by actual target size', () => {
   const run = batch();
   assert.equal(run.tasks.length, 6);
-  assert.equal(promoCost(run.tasks.length), '$0.54');
+  assert.equal(promoCost(run.tasks.length), '54 credits');
+  assert.equal(promoCost(run.tasks.length, true), '54 积分');
   assert.equal(promoTasks(12, ['apple', 'apple']).length, 5);
   assert.deepEqual(run.tasks.slice(3).map(promoPath), [
     'apple/02_1206x2622.png',

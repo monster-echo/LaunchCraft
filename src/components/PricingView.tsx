@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import type { Locale } from '../i18n/dictionary';
 import type { BillingSku } from '../utils/billingProvider';
+import { formatCredits } from '../utils/renderPrice';
 
 type Props = { locale: Locale; user: User | null; onSignIn: () => void; onStart: () => void };
 
@@ -63,11 +64,11 @@ export function PricingView({ locale, user, onSignIn, onStart }: Props) {
 
   return (
     <>
-      <h2>{zh ? '免费设计，按需购买额度' : 'Design for free. Pay for generation.'}</h2>
+      <h2>{zh ? '免费设计，按需购买积分' : 'Design for free. Pay for generation.'}</h2>
       <p className="pricing-intro">
         {zh
-          ? '手动排版和导出 PNG、ZIP 免费。使用智能改图和部分 MCP 工具会消耗额度。'
-          : 'Manual editing and PNG or ZIP exports are free. Generative edits and select MCP tools use credits.'}
+          ? '手动排版和导出 ZIP 免费。使用智能改图和部分 MCP 工具会消耗积分（$1 USD = 100 积分）。'
+          : 'Manual editing and ZIP exports are free. Generative edits and select MCP tools use credits ($1 USD = 100 credits).'}
       </p>
       {failed ? (
         <button className="mt-6 underline" onClick={() => setRetries((r) => r + 1)}>
@@ -138,8 +139,8 @@ export function PricingView({ locale, user, onSignIn, onStart }: Props) {
                   </div>
                   <p>
                     {zh
-                      ? `含 $${sku.creditGrantCents / 100} 额度${sku.neverExpires ? '，长期有效' : ''}`
-                      : `$${sku.creditGrantCents / 100} in ${sku.neverExpires ? 'non-expiring ' : ''}AI and MCP credits`}
+                      ? `含 ${formatCredits(sku.creditGrantCents, true)}${sku.neverExpires ? '，长期有效' : ''}`
+                      : `${formatCredits(sku.creditGrantCents, false)} in ${sku.neverExpires ? 'non-expiring ' : ''}AI and MCP usage`}
                   </p>
                   <button
                     className="lc-primary"

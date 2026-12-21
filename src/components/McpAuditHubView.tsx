@@ -24,6 +24,8 @@ import type {
   ValidationSummary,
 } from '../types/storeListing';
 import type { Locale, StudioStrings } from '../i18n/dictionary';
+import { GoogleLogo } from './GoogleLogo';
+import { formatCredits, parseCreditsFromValue } from '../utils/renderPrice';
 import { buildAuditManifestJson, buildListingPackageJson } from '../utils/storeValidator';
 
 interface McpAuditHubViewProps {
@@ -138,7 +140,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
         videoUrl?: string;
         applePreviewSpec?: string;
         error?: string;
-        credits?: { balanceUsd?: string };
+        credits?: { balanceCents?: number; balanceCredits?: number; balanceUsd?: string };
       };
       if (!resp.ok || !data.videoUrl) {
         setVideoNote(data.error || 'Video generation failed.');
@@ -146,8 +148,12 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
       }
       setGeneratedVideoUrl(data.videoUrl);
       setVideoNote(data.applePreviewSpec || 'App Preview MP4 ready.');
-      if (data.credits?.balanceUsd) {
-        setBalanceUsd(data.credits.balanceUsd);
+      const nextCents =
+        data.credits?.balanceCredits ??
+        data.credits?.balanceCents ??
+        parseCreditsFromValue(data.credits?.balanceUsd);
+      if (nextCents !== null && nextCents !== undefined) {
+        setBalanceCents(nextCents);
       }
     } catch (err) {
       setVideoNote(err instanceof Error ? err.message : 'Video generation failed.');
@@ -612,16 +618,16 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                       />
                       {mcpKey
                         ? locale === 'zh'
-                          ? `余额 ${balanceUsd}/${grantedUsd}`
-                          : `Balance ${balanceUsd}/${grantedUsd}`
+                          ? `余额 ${balanceCents.toLocaleString('en-US')}/${grantedCents.toLocaleString('en-US')} 积分`
+                          : `Balance ${balanceCents.toLocaleString('en-US')}/${grantedCents.toLocaleString('en-US')} credits`
                         : locale === 'zh'
-                          ? '赠 $1.00 额度'
-                          : '$1.00 Credit'}
+                          ? '赠 100 积分'
+                          : '100 Free Credits'}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>{locale === 'zh' ? '诊断 $0.02' : 'Diagnose $0.02'}</span>
+                    <span>{locale === 'zh' ? '诊断 2 积分' : 'Diagnose 2 credits'}</span>
                     <span aria-hidden="true">·</span>
-                    <span>{locale === 'zh' ? '重绘 $0.08' : 'Remake $0.08'}</span>
+                    <span>{locale === 'zh' ? '重绘 8 积分' : 'Remake 8 credits'}</span>
                     <span aria-hidden="true">·</span>
                     <span className="truncate max-w-[220px]" title={mcpEndpoint}>
                       /api/mcp
@@ -681,10 +687,10 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                 <button
                   type="button"
                   onClick={onGoogleSignIn}
-                  className="h-9 px-4 rounded-xl bg-[var(--lc-accent)] hover:bg-[var(--lc-dark-surface-hover)] text-[var(--lc-accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                  className="h-9 px-4 rounded-xl bg-white hover:bg-slate-50 border border-[var(--lc-light-border-strong)] text-[var(--lc-light-text)] text-xs font-semibold inline-flex items-center gap-2 shrink-0 transition-colors shadow-xs"
                 >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  {locale === 'zh' ? '登录获取 MCP Key' : 'Sign In to Get MCP Key'}
+                  <GoogleLogo size={15} />
+                  {locale === 'zh' ? 'Google 登录获取 MCP Key' : 'Sign In with Google for MCP Key'}
                 </button>
               )}
             </div>
@@ -894,7 +900,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                           : 'text-[var(--lc-light-text-muted)]'
                       }`}
                     >
-                      {res} ({res === '720p' ? '$0.55' : '$0.85'})
+                      {res} ({formatCredits(res === '720p' ? 55 : 85, locale === 'zh')})
                     </button>
                   ))}
                 </div>

@@ -658,7 +658,19 @@ function inferLayerRoleFromText(
 const MCP_KEYS_FILE = path.resolve(DATA_DIR, 'mcp_keys.json');
 const mcpKeyStore = new McpKeyStore(MCP_KEYS_FILE);
 
-function resolveRestBillingRecord(req: express.Request, ownerId?: string): McpKeyRecord | null {
+const INTERNAL_MCP_SECRET = crypto.randomBytes(24).toString('hex');
+
+function resolveRestBillingRecord(
+  req: express.Request,
+  ownerId?: string,
+  res?: express.Response
+): McpKeyRecord | null {
+  if (res?.locals?.internalMcp) {
+    return null;
+  }
+  if (res?.locals?.apiKeyRecord) {
+    return res.locals.apiKeyRecord as McpKeyRecord;
+  }
   const rawKey = extractBearerOrHeaderKey(
     {
       authorization: req.get('authorization'),
@@ -671,9 +683,16 @@ function resolveRestBillingRecord(req: express.Request, ownerId?: string): McpKe
     const found = mcpKeyStore.verifyAndTouch(rawKey);
     if (found) return found;
   }
-  const safeOwner = safePackageId(String(ownerId || ''));
+  const verifiedAccount = res?.locals?.account as
+    | { uid?: string; email?: string; name?: string }
+    | undefined;
+  const safeOwner = safePackageId(String(verifiedAccount?.uid || ownerId || ''));
   if (safeOwner) {
-    return mcpKeyStore.getActiveByOwner(safeOwner);
+    return mcpKeyStore.issueOrGet(
+      safeOwner,
+      String(verifiedAccount?.email || req.body?.ownerEmail || '').slice(0, 200),
+      String(verifiedAccount?.name || req.body?.ownerName || '').slice(0, 120)
+    );
   }
   return null;
 }
@@ -684,11 +703,22 @@ function checkRestCreditsOr402(
   costCents: number,
   action: string
 ): boolean {
+  if (res.locals?.internalMcp) {
+    return true;
+  }
+  if (costCents > 0 && !billingRecord) {
+    res.status(401).json({
+      error: 'Sign in with Google to use AI editing (includes 100 free credits).',
+    });
+    return false;
+  }
   if (billingRecord && costCents > 0 && !mcpKeyStore.hasSufficientCredits(billingRecord, costCents)) {
     res.status(402).json({
-      error: `Insufficient credits for ${action}: requires ${formatUsdFromCents(costCents)}, remaining balance ${formatUsdFromCents(billingRecord.balanceCents)}.`,
+      error: `Insufficient credits for ${action}: requires ${costCents} credits, remaining balance ${billingRecord.balanceCents} credits.`,
       requiredCents: costCents,
+      requiredCredits: costCents,
       balanceCents: billingRecord.balanceCents,
+      balanceCredits: billingRecord.balanceCents,
     });
     return false;
   }
@@ -704,6 +734,7 @@ function buildMeteringResponseFields(
   const metering = {
     action,
     costCents,
+    costCredits: costCents,
     costUsd: formatUsdFromCents(costCents),
     ...(resolution ? { resolution } : {}),
   };
@@ -715,8 +746,10 @@ function buildMeteringResponseFields(
     metering,
     credits: {
       costCents,
+      costCredits: costCents,
       costUsd: formatUsdFromCents(costCents),
       balanceCents: charged.balanceCents,
+      balanceCredits: charged.balanceCents,
       balanceUsd: formatUsdFromCents(charged.balanceCents),
       ...(resolution ? { resolution } : {}),
     },
@@ -755,8 +788,27 @@ async function startServer() {
   const account = requireAccount(token => firebase.verifyIdToken(token));
   app.use(['/api/mcp/keys', '/api/billing/checkout', '/api/mcp/publish'], account);
   app.use('/api/ai', (req, res, next) => {
-    // Anonymous and API-key calls must not be able to select a user's balance.
-    if (!req.body?.ownerId) return next();
+    const internalToken = req.get('x-internal-mcp-token');
+    if (
+      internalToken &&
+      internalToken.length === INTERNAL_MCP_SECRET.length &&
+      crypto.timingSafeEqual(Buffer.from(internalToken), Buffer.from(INTERNAL_MCP_SECRET))
+    ) {
+      res.locals.internalMcp = true;
+      return next();
+    }
+    const rawApiKey = extractBearerOrHeaderKey({
+      'x-launchcraft-key': req.get('x-launchcraft-key'),
+      'x-api-key': req.get('x-api-key'),
+    });
+    if (rawApiKey) {
+      const verified = mcpKeyStore.verifyAndTouch(rawApiKey);
+      if (verified) {
+        res.locals.apiKeyRecord = verified;
+        return next();
+      }
+      return res.status(401).json({ error: 'Invalid API key.' });
+    }
     return account(req, res, next);
   });
 
@@ -1038,11 +1090,9 @@ async function startServer() {
           ? CREDIT_COSTS_CENTS.preview_video_720p
           : CREDIT_COSTS_CENTS.preview_video_1080p;
       const ownerId = String(req.body?.ownerId || '').trim();
-      const ownerRecord = ownerId ? mcpKeyStore.getActiveByOwner(ownerId) : null;
-      if (ownerRecord && !mcpKeyStore.hasSufficientCredits(ownerRecord, costCents)) {
-        return res.status(402).json({
-          error: `Insufficient credits (${formatUsdFromCents(ownerRecord.balanceCents)} remaining; ${resolution} App Preview video costs ${formatUsdFromCents(costCents)}).`,
-        });
+      const ownerRecord = resolveRestBillingRecord(req, ownerId, res);
+      if (!checkRestCreditsOr402(res, ownerRecord, costCents, `preview_video_${resolution}`)) {
+        return;
       }
       const videoModeration = await screenPromptWithCreemModeration({
         prompt: `App Preview video generation (${resolution}): ${String(req.body?.prompt || req.body?.appName || 'App Store preview video')}`,
@@ -1072,6 +1122,9 @@ async function startServer() {
         ...result,
         credits: ownerRecord
           ? {
+              chargedCredits: costCents,
+              balanceCredits: ownerRecord.balanceCents,
+              balanceCents: ownerRecord.balanceCents,
               chargedUsd: formatUsdFromCents(costCents),
               balanceUsd: formatUsdFromCents(ownerRecord.balanceCents),
             }
@@ -1734,7 +1787,7 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
       const requestedImageSize = parseRequestedImageSize(imageSize);
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const costCents = getRemakeVisualCostCents(requestedImageSize);
-      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, billingRecord, costCents, 'generate_visual')) {
         return;
       }
@@ -1856,7 +1909,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
       } = req.body as {
         message?: string;
         history?: { role: 'user' | 'assistant'; text: string }[];
-        targetKind?: 'screenshot' | 'icon' | 'feature_graphic' | 'header';
+        targetKind?: 'screenshot' | 'icon' | 'feature_graphic' | 'header' | 'search_banner';
         platform?: PlatformId;
         slotIndex?: number;
         currentImageUrl?: string;
@@ -1878,7 +1931,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         return;
       }
 
-      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
       const requestedImageSize = parseRequestedImageSize(imageSize);
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
 
@@ -1998,19 +2051,27 @@ Return strict JSON.`;
 
       let newImageUrl = '';
       if (needsImageModel) {
-        const aspectRatio: '1:1' | '16:9' | '9:16' =
+        const aspectRatio: '1:1' | '16:9' | '9:16' | '21:9' | '3:2' =
           targetKind === 'icon'
             ? '1:1'
-            : targetKind === 'feature_graphic' || targetKind === 'header'
-              ? '16:9'
-              : '9:16';
+            : targetKind === 'header'
+              ? '21:9'
+              : targetKind === 'search_banner'
+                ? '3:2'
+                : targetKind === 'feature_graphic'
+                  ? '16:9'
+                  : '9:16';
 
         const platformGuard =
           platform === 'google_play'
             ? 'Strictly NO iPhone Dynamic Island, NO iOS Home Indicator, opaque commercial artwork.'
             : platform === 'harmonyos'
               ? 'Strictly NO Apple hardware frame, NO iPhone notch, NO cross-store logos, static opaque artwork.'
-              : 'Commercial Apple App Store 6.3-inch aesthetic, frameless or ultra-thin glass edge, opaque artwork, zero fake badges.';
+              : targetKind === 'header'
+                ? 'Apple App Store Product Page Header (21:9, 3840x1646). Keep primary logo, title, and focal artwork inside the centered art safe area (middle 43% width x 40% height), opaque full-bleed background, zero transparency.'
+                : targetKind === 'search_banner'
+                  ? 'Apple App Store Search Results asset (3:2, 3840x2560). Keep primary logo, title, and focal artwork inside the centered art safe area (middle 56% width x 40% height), opaque full-bleed background, zero transparency.'
+                  : 'Commercial Apple App Store 6.3-inch aesthetic, frameless or ultra-thin glass edge, opaque artwork, zero fake badges.';
 
         const finalEditPrompt = `${plan.imageEditPrompt || trimmedMsg}\n${platformGuard}\nPreserve authentic app identity for "${appName}", clean upper 20% headroom, no messy garbled text, no heavy black phone bezel.`;
 
@@ -2131,7 +2192,7 @@ Return strict JSON.`;
       }
 
       const costCents = CREDIT_COSTS_CENTS.compare_diagnose;
-      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, billingRecord, costCents, 'compare_diagnose')) {
         return;
       }
@@ -2270,8 +2331,8 @@ ${langInstruction}
         referenceImageUrl?: string;
         appName?: string;
         platform?: PlatformId;
-        targetKind?: 'screenshot' | 'ipad_screenshot' | 'icon' | 'feature_graphic' | 'header';
-        aspectRatio?: '1:1' | '9:16' | '16:9' | '3:4';
+        targetKind?: 'screenshot' | 'ipad_screenshot' | 'icon' | 'feature_graphic' | 'header' | 'search_banner';
+        aspectRatio?: '1:1' | '9:16' | '16:9' | '3:4' | '21:9' | '3:2';
         slotIndex?: number;
         remakePrompt?: string;
         layerKind?: VisualLayerKind;
@@ -2314,27 +2375,35 @@ ${langInstruction}
       const requestedImageSize = parseRequestedImageSize(imageSize);
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const costCents = getRemakeVisualCostCents(requestedImageSize);
-      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, billingRecord, costCents, 'remake_visual')) {
         return;
       }
 
-      const aspectRatio: '1:1' | '16:9' | '9:16' | '3:4' =
+      const aspectRatio: '1:1' | '16:9' | '9:16' | '3:4' | '21:9' | '3:2' =
         requestedAspectRatio ||
         (targetKind === 'icon'
           ? '1:1'
           : targetKind === 'ipad_screenshot'
             ? '3:4'
-            : targetKind === 'feature_graphic' || targetKind === 'header'
-              ? '16:9'
-              : '9:16');
+            : targetKind === 'header'
+              ? '21:9'
+              : targetKind === 'search_banner'
+                ? '3:2'
+                : targetKind === 'feature_graphic'
+                  ? '16:9'
+                  : '9:16');
 
       const platformGuard =
         platform === 'google_play'
           ? 'Strictly NO iPhone Dynamic Island, NO iOS Home Indicator, opaque commercial artwork, zero fake store badges.'
           : platform === 'harmonyos'
             ? 'Strictly NO Apple hardware frame, NO iPhone notch, NO cross-store logos, static opaque artwork.'
-            : 'Commercial Apple App Store 6.3-inch aesthetic, full-bleed frameless layout, opaque artwork, zero fake 5-star badges.';
+            : targetKind === 'header'
+              ? 'Apple App Store Product Page Header (21:9, 3840x1646). Keep focal subject and copy centered within the middle 43% x 40% art safe area, opaque full-bleed artwork, zero transparency.'
+              : targetKind === 'search_banner'
+                ? 'Apple App Store Search Results asset (3:2, 3840x2560). Keep focal subject and copy centered within the middle 56% x 40% art safe area, opaque full-bleed artwork, zero transparency.'
+                : 'Commercial Apple App Store 6.3-inch aesthetic, full-bleed frameless layout, opaque artwork, zero fake 5-star badges.';
 
       const edit = local && regionBox
         ? await prepareMaskedEdit(Buffer.from(userImg.data, 'base64'), regionBox)
@@ -2508,7 +2577,7 @@ ${platformGuard}`;
       const requestedImageSize = parseRequestedImageSize(imageSize);
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const costCents = getRemakeVisualCostCents(requestedImageSize);
-      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, billingRecord, costCents, 'reframe')) {
         return;
       }
@@ -2623,7 +2692,7 @@ ${platformGuard}`;
       }
 
       const costCents = CREDIT_COSTS_CENTS.layer_decompose;
-      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
       if (!checkRestCreditsOr402(res, billingRecord, costCents, 'layer_decompose')) {
         return;
       }
@@ -2762,7 +2831,7 @@ Output each layer as a separate image in exact z-order (Layer 0 first, followed 
         return;
       }
 
-      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
       const rawBuffer = Buffer.from(img.data, 'base64');
       const cacheKey = ElementDetectionCache.buildKey(rawBuffer, locale, GEMINI_TEXT_MODEL);
 
@@ -2954,7 +3023,7 @@ ${includeFullDescription ? `- Description:\n${String(metadata?.description || ''
 Source Screenshot Slots:
 ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | subline="${s.subline}"`).join('\n')}`;
 
-      const billingRecord = resolveRestBillingRecord(req, ownerId);
+      const billingRecord = resolveRestBillingRecord(req, ownerId, res);
       const ai = getAiClient();
       const interaction = await ai.interactions.create({
         model: GEMINI_TEXT_MODEL,
@@ -3119,14 +3188,26 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       callCount: rec.callCount,
       mcpEndpoint: `${origin}/api/mcp`,
       credits: {
+        welcomeGrantCredits: WELCOME_CREDIT_CENTS,
         welcomeGrantUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
         grantedCents: rec.grantedCents,
         balanceCents: rec.balanceCents,
         spentCents: rec.spentCents,
+        grantedCredits: rec.grantedCents,
+        balanceCredits: rec.balanceCents,
+        spentCredits: rec.spentCents,
         grantedUsd: formatUsdFromCents(rec.grantedCents),
         balanceUsd: formatUsdFromCents(rec.balanceCents),
         spentUsd: formatUsdFromCents(rec.spentCents),
         pricing: {
+          compareDiagnoseCredits: CREDIT_COSTS_CENTS.compare_diagnose,
+          remakeVisualCredits: CREDIT_COSTS_CENTS.remake_visual,
+          remakeVisual1kCredits: CREDIT_COSTS_CENTS.remake_visual_1k,
+          remakeVisual2kCredits: CREDIT_COSTS_CENTS.remake_visual_2k,
+          remakeVisual4kCredits: CREDIT_COSTS_CENTS.remake_visual_4k,
+          remakeVisual8kCredits: CREDIT_COSTS_CENTS.remake_visual_8k,
+          layerDecomposeCredits: CREDIT_COSTS_CENTS.layer_decompose,
+          templatesAndAuditCredits: 0,
           compareDiagnoseUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.compare_diagnose),
           remakeVisualUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual),
           remakeVisual1kUsd: formatUsdFromCents(CREDIT_COSTS_CENTS.remake_visual_1k),
@@ -3161,6 +3242,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
       res.json({
         hasKey: false,
         mcpEndpoint: `${origin}/api/mcp`,
+        welcomeBonusCredits: WELCOME_CREDIT_CENTS,
         welcomeBonusUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
       });
       return;
@@ -3177,7 +3259,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     };
     const ownerId = safePackageId(rawOwner);
     if (!ownerId) {
-      res.status(400).json({ error: '请先登录后再领取专属 MCP API Key 与 $1.00 新用户额度' });
+      res.status(400).json({ error: '请先登录后再领取专属 MCP API Key 与 100 积分新用户额度' });
       return;
     }
     const rec = mcpKeyStore.issueOrGet(
@@ -3380,7 +3462,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     {
       name: 'get_account_credits',
       description:
-        'Check your remaining LaunchCraft USD credit balance (every new account receives $1.00 free welcome credit), per-tool pricing, and recent usage ledger.',
+        'Check your remaining LaunchCraft credit balance (every new account receives 100 free welcome credits; 1 USD = 100 credits), per-tool pricing, and recent usage ledger.',
       inputSchema: { type: 'object', properties: {}, required: [] },
     },
     {
@@ -3410,7 +3492,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     {
       name: 'generate_app_preview_video',
       description:
-        'Generate a 3-10s 720p ($0.55) or 1080p ($0.85) App Store / Google Play Preview video from first/last keyframe screenshots using Gemini Omni 1.2 Flash.',
+        'Generate a 3-10s 720p (55 credits) or 1080p (85 credits) App Store / Google Play Preview video from first/last keyframe screenshots using Gemini Omni 1.2 Flash.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -3455,7 +3537,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           id,
           error: {
             code: -32001,
-            message: 'Missing MCP API Key. Sign in to LaunchCraft to get your lc_live_... key ($1.00 free credit included) and pass Authorization: Bearer <key>.',
+            message: 'Missing MCP API Key. Sign in to LaunchCraft to get your lc_live_... key (100 free credits included) and pass Authorization: Bearer <key>.',
           },
         });
         return;
@@ -3546,7 +3628,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           id,
           error: {
             code: -32002,
-            message: `Insufficient LaunchCraft credits (${formatUsdFromCents(verifiedRecord.balanceCents)} remaining; ${toolName} costs ${formatUsdFromCents(toolCostCents)}). Top up in LaunchCraft Studio to continue.`,
+            message: `Insufficient LaunchCraft credits (${verifiedRecord.balanceCents} credits remaining; ${toolName} costs ${toolCostCents} credits). Top up in LaunchCraft Studio to continue.`,
           },
         });
         return;
@@ -3649,7 +3731,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           const localPort = PORT;
           const diagResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/compare-diagnose`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'x-internal-mcp-token': INTERNAL_MCP_SECRET },
             body: JSON.stringify({
               userImageUrl,
               referenceImageUrl: refUrl,
@@ -3669,7 +3751,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           const localPort = PORT;
           const remakeResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/remake-visual`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'x-internal-mcp-token': INTERNAL_MCP_SECRET },
             body: JSON.stringify({
               mode: String(args.mode || 'full_remake'),
               userImageUrl: String(args.userImageUrl || ''),
@@ -3700,7 +3782,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           const localPort = PORT;
           const decompResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/decompose-layers`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'x-internal-mcp-token': INTERNAL_MCP_SECRET },
             body: JSON.stringify({
               userImageUrl: String(args.userImageUrl || ''),
               platform: String(args.platform || 'apple'),
@@ -3729,7 +3811,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           const localPort = PORT;
           const reframeResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/reframe`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'x-internal-mcp-token': INTERNAL_MCP_SECRET },
             body: JSON.stringify({
               userImageUrl: String(args.userImageUrl || ''),
               targetAspectRatio: args.targetAspectRatio || '9:16',
@@ -3751,7 +3833,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           const localPort = PORT;
           const transResp = await fetch(`http://127.0.0.1:${localPort}/api/ai/translate-batch`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'x-internal-mcp-token': INTERNAL_MCP_SECRET },
             body: JSON.stringify({
               platform: String(args.platform || 'apple'),
               appName: String(args.appName || project.name),
@@ -3808,7 +3890,8 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
                 recentTransactions: verifiedRecord.recentTransactions.slice(0, 10),
               }
             : {
-                welcomeBonusUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
+                welcomeBonusCredits: WELCOME_CREDIT_CENTS,
+        welcomeBonusUsd: formatUsdFromCents(WELCOME_CREDIT_CENTS),
                 note: 'Pass your personal Authorization: Bearer lc_live_... key to inspect your live balance.',
               };
         } else if (toolName === 'export_fastlane_metadata') {

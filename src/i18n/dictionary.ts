@@ -306,7 +306,7 @@ export const DICTIONARY: Record<Locale, StudioStrings> = {
         },
       ],
       overlayToggle: '文字与设备框',
-      overlayEnabled: '确定性文字叠加 ($0)',
+      overlayEnabled: '确定性文字叠加 (0 积分)',
       overlayPosition: '位置',
       overlayTop: '顶部',
       overlayCenter: '居中',

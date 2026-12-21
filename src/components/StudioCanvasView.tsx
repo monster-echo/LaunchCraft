@@ -2,7 +2,7 @@ import {cssBox,PendingEditsBar,RegionLayer,useRegionPicker} from './RegionPicker
 import {buildBatchRegionPayload,regionPayload,renderedSource,type PendingEdit} from '../utils/regionSelection';
 import {prepareChatEdit,restoreFrame,canRestoreFrame,type FrameUndo} from '../utils/chatEdit';
 import {EditComposer} from './EditComposer';
-import {IMAGE_PRICES} from '../utils/renderPrice';
+import {formatCredits,IMAGE_PRICES} from '../utils/renderPrice';
 import { getDefaultCanvasFill, renderOpaquePngBlob } from '../utils/opaquePng';
 import { accountFetch } from '../lib/firebase';
 import { readScreenshots } from '../utils/readScreenshots';
@@ -68,6 +68,7 @@ import {
 import { downloadZip, type ZipEntryInput } from '../utils/zipExporter';
 import './studio.css';
 import { SafeImage } from './SafeImage';
+import { GoogleLogo } from './GoogleLogo';
 import type { BatchRemakeProgress } from './VisualWorkbenchPanel';
 
 interface StudioCanvasViewProps extends StudioCanvasCreditProps {
@@ -79,6 +80,7 @@ interface StudioCanvasViewProps extends StudioCanvasCreditProps {
   strings: StudioStrings['studio'];
   onUpdateProject: (updater: (prev: ListingProject) => ListingProject) => void;
   onOpenTemplates: () => void;
+  onRequireSignIn?: () => void;
 }
 
 interface ChatTurn {
@@ -391,6 +393,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   initialScreen = 1,
   onUpdateProject,
   onOpenTemplates,
+  onRequireSignIn,
   ownerId,
   onCreditsUpdated,
 }) => {
@@ -525,9 +528,18 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     }
     if (target.kind === 'header') {
       return {
-        label: locale === 'zh' ? 'Apple 商店头图 16:9' : 'Apple Header 16:9',
-        width: 1920,
-        height: 1080,
+        label: locale === 'zh' ? '产品页头图 · 3840×1646 (21:9)' : 'Header · 3840×1646 (21:9)',
+        width: 3840,
+        height: 1646,
+        headline: project.apple.title,
+        subline: project.apple.subtitle,
+      };
+    }
+    if (target.kind === 'search_banner') {
+      return {
+        label: locale === 'zh' ? '搜索结果图 · 3840×2560 (3:2)' : 'Search Results · 3840×2560 (3:2)',
+        width: 3840,
+        height: 2560,
         headline: project.apple.title,
         subline: project.apple.subtitle,
       };
@@ -575,7 +587,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   }, [target, project]);
 
   const canPick=!!currentTargetImage&&!showFieldsDrawer&&!showLocalizePanel&&!storeView;
-  const picker=useRegionPicker({source:canPick?(activeSlot||currentTargetImage):null,scope:scope+activePreviewLocale,zh:locale==='zh',platform,ownerId,slotIndex:activeSlot?.slotIndex||1,render:renderSelectionPng,autoDetect:true});
+  const picker=useRegionPicker({source:canPick&&ownerId?(activeSlot||currentTargetImage):null,scope:scope+activePreviewLocale,zh:locale==='zh',platform,ownerId,slotIndex:activeSlot?.slotIndex||1,render:renderSelectionPng,autoDetect:Boolean(ownerId)});
   const preparePicker=()=>{setEditing(false);setChatError('')};
 
   const availableTranslatedLocales = useMemo(
@@ -612,6 +624,15 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
 
   const applyPendingEdits = async (editsToApply: PendingEdit[], extraInstruction = '') => {
     if (!editsToApply.length || chatBusy || batchProgress.active) return;
+    if (!ownerId) {
+      setChatError(
+        zh
+          ? '请先使用 Google 登录后再进行 AI 改图（注册即赠 100 积分）。'
+          : 'Please sign in with Google to use AI editing (includes 100 free credits).'
+      );
+      onRequireSignIn?.();
+      return;
+    }
     setChatError('');
     const previousUrl = getTargetImageUrl(project, target);
     const activeTargetCopy: EditableAssetTarget = { ...target };
@@ -701,6 +722,15 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   const sendChatMessage = async (promptText: string) => {
     const cleaned = promptText.trim();
     if (!cleaned || chatBusy || batchProgress.active) return;
+    if (!ownerId) {
+      setChatError(
+        zh
+          ? '请先使用 Google 登录后再进行 AI 改图（注册即赠 100 积分）。'
+          : 'Please sign in with Google to use AI editing (includes 100 free credits).'
+      );
+      onRequireSignIn?.();
+      return;
+    }
     if (picker.pendingEdits.length > 0 && !picker.selection) {
       setChatInput('');
       await applyPendingEdits(picker.pendingEdits, cleaned);
@@ -854,7 +884,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   const hasExportableAsset =
     hasArtwork ||
     (platform === 'apple'
-      ? project.apple.iconUrl || project.apple.headerUrl
+      ? project.apple.iconUrl || project.apple.headerUrl || project.apple.searchBannerUrl
       : platform === 'google_play'
         ? project.googlePlay.iconUrl || project.googlePlay.featureGraphicUrl
         : project.harmonyOs.iconUrl);
@@ -951,12 +981,22 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
       }
     }
 
-    if (platform === 'apple' && project.apple.headerUrl) {
-      try {
-        const headerBlob = await renderOpaquePngBlob(project.apple.headerUrl, 1920, 1080);
-        entries.push({ name: 'apple_header_1920x1080.png', data: headerBlob });
-      } catch {
-        warnings.push('Skipped Apple header (CORS/load error)');
+    if (platform === 'apple') {
+      if (project.apple.headerUrl) {
+        try {
+          const headerBlob = await renderOpaquePngBlob(project.apple.headerUrl, 3840, 1646);
+          entries.push({ name: 'apple_header_3840x1646.png', data: headerBlob });
+        } catch {
+          warnings.push('Skipped Apple Header 3840x1646 (CORS/load error)');
+        }
+      }
+      if (project.apple.searchBannerUrl) {
+        try {
+          const searchBlob = await renderOpaquePngBlob(project.apple.searchBannerUrl, 3840, 2560);
+          entries.push({ name: 'apple_search_results_3840x2560.png', data: searchBlob });
+        } catch {
+          warnings.push('Skipped Apple Search Results 3840x2560 (CORS/load error)');
+        }
       }
     } else if (platform === 'google_play' && project.googlePlay.featureGraphicUrl) {
       try {
@@ -1035,6 +1075,13 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
 
   const handleTranslateBatch = async () => {
     if (translateBusy || selectedLocales.length === 0) return;
+    if (!ownerId) {
+      setTranslateError(
+        zh ? '请先使用 Google 登录后再批量翻译。' : 'Please sign in with Google to translate.'
+      );
+      onRequireSignIn?.();
+      return;
+    }
     setTranslateBusy(true);
     setTranslateError('');
     setTranslateSuccessMsg('');
@@ -1101,8 +1148,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
       const count = Object.keys(incoming).length;
       setTranslateSuccessMsg(
         locale === 'zh'
-          ? `已完成 ${count} 个语言变体（1 次调用 · 预览切换 $0）`
-          : `Translated ${count} locales in 1 call · Switch preview at $0`
+          ? `已完成 ${count} 个语言变体（1 次调用 · 预览切换 0 积分）`
+          : `Translated ${count} locales in 1 call · Switch preview at 0 credits`
       );
     } catch (err) {
       setTranslateError(err instanceof Error ? err.message : 'Batch translation failed');
@@ -1271,7 +1318,9 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     setUploadError('');
   };
   const extras: EditableAssetTarget[] = [{ kind: 'icon', platform }];
-  if (platform === 'apple') extras.push({ kind: 'header', platform });
+  if (platform === 'apple') {
+    extras.push({ kind: 'header', platform }, { kind: 'search_banner', platform });
+  }
   if (platform === 'google_play') extras.push({ kind: 'feature_graphic', platform });
   const addLabel = currentTargetImage
     ? zh
@@ -1334,6 +1383,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               aria-pressed={storeView && !inPanel}
               onClick={() => {
                 if (activeIndex > 2 || target.kind === 'header') setAppleMode('product_page');
+                else if (target.kind === 'search_banner') setAppleMode('search_3up');
                 setStoreView(true);
                 setShowFieldsDrawer(false);
                 setShowLocalizePanel(false);
@@ -1508,11 +1558,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                   </div>
                 </div>
 
-                {/* Active Preview Locale Switcher ($0) */}
+                {/* Active Preview Locale Switcher (0 credits) */}
                 {availableTranslatedLocales.length > 0 && (
                   <div className="pt-2 border-t border-[var(--lc-light-border)] flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px] font-medium text-[var(--lc-light-text-muted)] mr-1">
-                      {strings.activeLocaleLabel} ($0):
+                      {strings.activeLocaleLabel} ({zh ? '0 积分' : '0 credits'}):
                     </span>
                     <button
                       type="button"
@@ -2005,6 +2055,16 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 <ChevronDown size={14} />
               </button>
               <span className="flex items-center gap-2">
+                {(target.kind === 'header' || target.kind === 'search_banner') && (
+                  <button
+                    type="button"
+                    aria-pressed={showSafeGuides}
+                    onClick={() => setShowSafeGuides((v) => !v)}
+                    className="safe-guide-toggle"
+                  >
+                    {zh ? (showSafeGuides ? '隐藏安全区' : '显示安全区') : showSafeGuides ? 'Hide safe area' : 'Show safe area'}
+                  </button>
+                )}
                 <span>{targetMeta.label}</span>
                 {currentTargetImage && (
                   <button
@@ -2134,6 +2194,27 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     alt={targetMeta.label}
                     className="w-full h-full object-cover"
                   />
+                  {showSafeGuides && (target.kind === 'header' || target.kind === 'search_banner') && (
+                    <span
+                      className="apple-safe-zone"
+                      aria-hidden="true"
+                      style={
+                        target.kind === 'header'
+                          ? { width: '42.86%', height: '40.16%' }
+                          : { width: '56.46%', height: '40.23%' }
+                      }
+                    >
+                      <span>
+                        {target.kind === 'header'
+                          ? zh
+                            ? '安全区 1646×661'
+                            : 'Safe area 1646×661'
+                          : zh
+                            ? '安全区 2168×1030'
+                            : 'Safe area 2168×1030'}
+                      </span>
+                    </span>
+                  )}
                 </div>
               ) : (
                 <button
@@ -2181,11 +2262,15 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                       : 'App icon'
                     : item.kind === 'header'
                       ? zh
-                        ? '商店头图'
-                        : 'Header'
-                      : zh
-                        ? '置顶大图'
-                        : 'Feature graphic';
+                        ? '产品页头图 (21:9 · 3840×1646)'
+                        : 'Header (21:9 · 3840×1646)'
+                      : item.kind === 'search_banner'
+                        ? zh
+                          ? '搜索结果图 (3:2 · 3840×2560)'
+                          : 'Search Results (3:2 · 3840×2560)'
+                        : zh
+                          ? '置顶大图 (1024×500)'
+                          : 'Feature graphic (1024×500)';
                 const src = getTargetImageUrl(project, item);
                 return (
                   <button
@@ -2200,6 +2285,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                       <SafeImage src={src} alt="" className="w-full h-full object-cover" />
                     ) : item.kind === 'icon' ? (
                       <LayoutGrid size={17} />
+                    ) : item.kind === 'search_banner' ? (
+                      <Search size={16} />
                     ) : (
                       <ImagePlus size={17} />
                     )}
@@ -2299,7 +2386,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                     <button
                       type="button"
                       onClick={() => selectAsset({ kind: 'header', platform: 'apple' })}
-                      className={`relative w-full aspect-video rounded-2xl overflow-hidden block text-left transition-all bg-[var(--lc-dark-bg)] ${
+                      className={`relative w-full aspect-[3840/1646] rounded-2xl overflow-hidden block text-left transition-all bg-[var(--lc-dark-bg)] ${
                         isSelected({ kind: 'header', platform: 'apple' })
                           ? 'ring-2 ring-[var(--lc-accent)] ring-offset-2 ring-offset-[var(--lc-light-surface)]'
                           : 'border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
@@ -2316,7 +2403,42 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                         </div>
                       )}
                       <div className="absolute bottom-2.5 left-3 px-2.5 py-1 rounded-md bg-[var(--lc-dark-bg)]/75 text-[11px] font-mono text-[var(--lc-dark-text)]">
-                        Header · 1920×1080
+                        Header · 3840×1646 (21:9)
+                      </div>
+                    </button>
+                  )}
+
+                  {appleMode === 'search_3up' && (
+                    <button
+                      type="button"
+                      onClick={() => selectAsset({ kind: 'search_banner', platform: 'apple' })}
+                      className={`relative w-full max-w-[540px] mx-auto aspect-[3840/2560] rounded-2xl overflow-hidden block text-left transition-all bg-[var(--lc-light-surface-subtle)] ${
+                        isSelected({ kind: 'search_banner', platform: 'apple' })
+                          ? 'ring-2 ring-[var(--lc-accent)] ring-offset-2 ring-offset-[var(--lc-light-surface)]'
+                          : 'border border-[var(--lc-light-border)] hover:border-[var(--lc-light-border-strong)]'
+                      }`}
+                    >
+                      {project.apple.searchBannerUrl ? (
+                        <SafeImage
+                          src={project.apple.searchBannerUrl}
+                          alt="Apple Search Results Asset"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-xs text-[var(--lc-light-text-muted)]">
+                          <Search size={22} />
+                          <span>
+                            {zh ? '添加搜索结果图 · 3840×2560 (3:2)' : 'Add Search Results Asset · 3840×2560 (3:2)'}
+                          </span>
+                        </div>
+                      )}
+                      {isSlotScanning({ kind: 'search_banner', platform: 'apple' }) && (
+                        <div className="absolute inset-0 bg-[var(--lc-dark-bg)]/45 overflow-hidden">
+                          <div className="absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-[var(--lc-accent-on-dark)]/40 to-transparent animate-scan-sweep" />
+                        </div>
+                      )}
+                      <div className="absolute bottom-2.5 left-3 px-2.5 py-1 rounded-md bg-[var(--lc-dark-bg)]/75 text-[11px] font-mono text-[var(--lc-dark-text)]">
+                        Search Results · 3840×2560 (3:2)
                       </div>
                     </button>
                   )}
@@ -2644,9 +2766,27 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               {chatBusy&&thread.at(-1)?.role==='user'&&<p role="status">{zh?'正在处理这张图…':'Working on your image…'}</p>}
               <span ref={chatEndRef}/>
             </div>
-            <EditComposer zh={zh} picker={picker}
-              onSelect={canPick?()=>{preparePicker();void picker.start()}:undefined}
-              busy={chatBusy||batchProgress.active} value={chatInput} change={setChatInput} submit={()=>void sendChatMessage(chatInput)} price={'$'+((picker.selection?IMAGE_PRICES['2K']:imageCost)/100).toFixed(2)} suggest={!thread.length&&!chatInput}/>
+            {!ownerId ? (
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-center space-y-3">
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {zh
+                    ? '使用 Google 登录后即可直接点选画布对象或通过对话 AI 改图，新用户赠送 100 积分。'
+                    : 'Sign in with Google to edit objects on the canvas or chat with AI. New accounts include 100 free credits.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onRequireSignIn?.()}
+                  className="w-full h-10 px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-colors"
+                >
+                  <GoogleLogo size={16} />
+                  <span>{zh ? 'Google 登录开始改图' : 'Sign in with Google to edit'}</span>
+                </button>
+              </div>
+            ) : (
+              <EditComposer zh={zh} picker={picker}
+                onSelect={canPick?()=>{preparePicker();void picker.start()}:undefined}
+                busy={chatBusy||batchProgress.active} value={chatInput} change={setChatInput} submit={()=>void sendChatMessage(chatInput)} price={formatCredits(picker.selection?IMAGE_PRICES['2K']:imageCost,zh)} suggest={!thread.length&&!chatInput}/>
+            )}
           </div>
         )}
       </div>

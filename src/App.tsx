@@ -50,14 +50,18 @@ import {
 import {
   auth,
   accountFetch,
+  cancelGoogleOneTap,
   deleteProjectFromCloud,
   fetchUserProjects,
   fetchUserTemplates,
+  promptGoogleOneTap,
   saveCustomTemplateToCloud,
   saveProjectToCloud,
   signInWithGoogle,
   signOutUser,
 } from './lib/firebase';
+import { GoogleLogo } from './components/GoogleLogo';
+import { formatCredits, parseCreditsFromValue } from './utils/renderPrice';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingPage } from './components/LandingPage';
 
@@ -88,15 +92,6 @@ interface CommandAction {
   icon: 'store' | 'templates' | 'import' | 'mcp' | 'pricing' | 'lang';
   run: () => void;
 }
-
-const GoogleMiniIcon = () => (
-  <svg viewBox="0 0 24 24" aria-hidden="true" className="w-3.5 h-3.5 shrink-0">
-    <path
-      fill="currentColor"
-      d="M21.35 11.1H12v2.92h5.35c-.24 1.48-1.67 4.34-5.35 4.34-3.22 0-5.85-2.67-5.85-5.96S8.78 6.44 12 6.44c1.84 0 3.07.78 3.77 1.45l2.57-2.48C16.69 3.88 14.55 3 12 3 6.98 3 2.9 7.03 2.9 12s4.08 9 9.1 9c5.25 0 8.73-3.69 8.73-8.89 0-.6-.06-1.01-.15-1.01z"
-    />
-  </svg>
-);
 
 const LOCAL_REGION_KEY = 'launchcraft_store_region_v1';
 
@@ -186,7 +181,13 @@ function StudioApp() {
   const [authError, setAuthError] = useState('');
 
   // Live MCP credit balance + account popover state
-  const [creditBalanceUsd, setCreditBalanceUsd] = useState<string>('—');
+  const [creditBalanceCents, setCreditBalanceCents] = useState<number | null>(null);
+  const creditBalanceLabel =
+    creditBalanceCents === null ? '—' : formatCredits(creditBalanceCents, locale === 'zh');
+  const setCreditBalanceFromApi = useCallback((value?: string | number | null) => {
+    const parsed = parseCreditsFromValue(value);
+    if (parsed !== null) setCreditBalanceCents(parsed);
+  }, []);
   const [hubTab,setHubTab]=useState<'audit'|'mcp'>('audit');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -315,7 +316,7 @@ function StudioApp() {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       if (!nextUser) {
-        setCreditBalanceUsd('—');
+        setCreditBalanceCents(null);
         setAccountMenuOpen(false);
       }
       setAuthReady(true);
@@ -336,12 +337,20 @@ function StudioApp() {
         );
         if (!resp.ok) return;
         const data = (await resp.json()) as {
+          welcomeBonusCredits?: number;
           welcomeBonusUsd?: string;
-          credits?: { balanceUsd?: string };
+          credits?: { balanceCents?: number; balanceCredits?: number; balanceUsd?: string };
         };
         if (cancelled) return;
-        const nextBalance = data.credits?.balanceUsd || data.welcomeBonusUsd || '—';
-        setCreditBalanceUsd(nextBalance);
+        const nextCredits =
+          data.credits?.balanceCredits ??
+          data.credits?.balanceCents ??
+          parseCreditsFromValue(data.credits?.balanceUsd) ??
+          data.welcomeBonusCredits ??
+          parseCreditsFromValue(data.welcomeBonusUsd);
+        if (nextCredits !== null && nextCredits !== undefined) {
+          setCreditBalanceCents(nextCredits);
+        }
       } catch {
         // retain default balance on offline / transient error
       }
@@ -548,7 +557,32 @@ function StudioApp() {
     }, 60);
   }, []);
 
+  const oneTapPromptedRef = useRef(false);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (user) {
+      cancelGoogleOneTap();
+      return;
+    }
+    if (oneTapPromptedRef.current) return;
+    oneTapPromptedRef.current = true;
+    void promptGoogleOneTap({
+      onSuccess: () => {
+        setAuthError('');
+      },
+      onError: () => {
+        setAuthError(
+          locale === 'zh'
+            ? 'Google 一键登录失败，请点击登录按钮重试。'
+            : 'Google One Tap failed. Please use the Sign in button.'
+        );
+      },
+    });
+  }, [authReady, user, locale]);
+
   const handleGoogleSignIn = async (enterStudioOnSuccess = true) => {
+    cancelGoogleOneTap();
     setAuthError('');
     setAuthLoading(true);
     try {
@@ -568,6 +602,7 @@ function StudioApp() {
   };
 
   const handleSignOut = async () => {
+    oneTapPromptedRef.current = true;
     setAccountMenuOpen(false);
     await signOutUser();
     setOpenSheet(null);
@@ -644,7 +679,7 @@ function StudioApp() {
       {
         id: 'open-mcp',
         label: isZh ? '打开 MCP 密钥与合规体检中心' : 'Open MCP Keys & Audit Hub',
-        hint: creditBalanceUsd,
+        hint: creditBalanceLabel,
         keywords: 'mcp api key audit credits compliance 密钥 体检',
         group: 'workspace',
         icon: 'mcp',
@@ -672,7 +707,7 @@ function StudioApp() {
         run: () => setLocale((prev) => (prev === 'en' ? 'zh' : 'en')),
       },
     ];
-  }, [locale, creditBalanceUsd, handleOpenPricing]);
+  }, [locale, creditBalanceLabel, handleOpenPricing]);
 
   const filteredCommands = useMemo(() => {
     const q = cmdQuery.trim().toLowerCase();
@@ -873,6 +908,11 @@ function StudioApp() {
           onGoogleSignIn={() => void handleGoogleSignIn(true)}
           onPricingSignIn={() => void handleGoogleSignIn(false)}
           onEnterStudio={handleEnterStudio}
+          onOpenMcp={() => {
+            setSurface('studio');
+            setHubTab('mcp');
+            setOpenSheet('mcp');
+          }}
           onBrowseTemplates={handleBrowseTemplates}
           onDismissError={() => setAuthError('')}
         />
@@ -1034,7 +1074,7 @@ function StudioApp() {
           >
             <span className="inline-flex items-center gap-1.5 text-[var(--lc-studio-ink)]">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--lc-status-ok)] shrink-0" />
-              {!railCollapsed && <span>{creditBalanceUsd}</span>}
+              {!railCollapsed && <span>{creditBalanceLabel}</span>}
             </span>
             {!railCollapsed && (
               <span className="text-[10px] text-[var(--lc-studio-muted)]">
@@ -1116,7 +1156,7 @@ function StudioApp() {
               onClick={() => void handleGoogleSignIn(false)}
               className="w-full h-9 px-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 transition-opacity"
             >
-              <GoogleMiniIcon />
+              <GoogleLogo size={15} />
               {!railCollapsed && <span>{authLoading ? '...' : t.nav.signIn}</span>}
             </button>
           )}
@@ -1277,7 +1317,8 @@ function StudioApp() {
               onStyle={()=>setOpenSheet('templates')} onClearStyle={()=>chooseStyle(null)}
               onDraft={promoDraft=>setProjects(prev=>prev.map(item=>item.id===activeProject.id?{...item,promoDraft}:item))}
               onSources={images=>handleUpdateProject(prev=>setSources(prev,images))}
-              onCreate={openProject} onCredit={setCreditBalanceUsd} onEdit={openEditor}
+              onCreate={openProject} onCredit={setCreditBalanceFromApi} onEdit={openEditor}
+              onRequireSignIn={() => void handleGoogleSignIn(false)}
               onSave={(id,run)=>setProjects(prev=>prev.map(item=>item.id===id?recordPromo(item,run):item))}
               onPricing={handleOpenPricing}
             />}
@@ -1289,9 +1330,10 @@ function StudioApp() {
                 locale={locale}
                 strings={t.studio}
                 ownerId={user?.uid}
-                onCreditsUpdated={(balanceUsd) => setCreditBalanceUsd(balanceUsd)}
+                onCreditsUpdated={(balanceUsd) => setCreditBalanceFromApi(balanceUsd)}
                 onUpdateProject={handleUpdateProject}
                 onOpenTemplates={() => setOpenSheet('references')}
+                onRequireSignIn={() => void handleGoogleSignIn(false)}
               />
             )}
 

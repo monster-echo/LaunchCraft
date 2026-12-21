@@ -28,48 +28,48 @@ export const BILLING_SKUS: Record<BillingSkuId, BillingSku> = {
     kind: 'credit_pack',
     name: 'Indie Credit Pack',
     priceUsd: 9,
-    creditGrantCents: 1000, // $10.00 credit
+    creditGrantCents: 1000, // 1,000 credits ($10 value)
     neverExpires: true,
     badge: 'Most Popular',
-    description: '$10.00 non-expiring AI & MCP credits (~125 Banana 3 renders).',
+    description: '1,000 non-expiring AI & MCP credits (~125 Banana 3 renders).',
   },
   pack_30: {
     id: 'pack_30',
     kind: 'credit_pack',
     name: 'Launch Pack',
     priceUsd: 25,
-    creditGrantCents: 3000, // $30.00 credit
+    creditGrantCents: 3000, // 3,000 credits ($30 value)
     neverExpires: true,
     badge: 'Save 17%',
-    description: '$30.00 non-expiring AI & MCP credits (~375 renders + App Preview videos).',
+    description: '3,000 non-expiring AI & MCP credits (~375 renders + App Preview videos).',
   },
   pack_100: {
     id: 'pack_100',
     kind: 'credit_pack',
     name: 'Studio Pack',
     priceUsd: 79,
-    creditGrantCents: 10000, // $100.00 credit
+    creditGrantCents: 10000, // 10,000 credits ($100 value)
     neverExpires: true,
     badge: 'Best Value',
-    description: '$100.00 non-expiring AI & MCP credits for multi-app studios.',
+    description: '10,000 non-expiring AI & MCP credits for multi-app studios.',
   },
   pro_monthly: {
     id: 'pro_monthly',
     kind: 'subscription',
     name: 'Pro Studio (Monthly)',
     priceUsd: 19,
-    creditGrantCents: 1500, // $15 monthly included credits
+    creditGrantCents: 1500, // 1,500 monthly included credits
     neverExpires: false,
-    description: 'Pro Studio + $15.00/mo AI & MCP credits.',
+    description: 'Pro Studio + 1,500 AI & MCP credits/mo.',
   },
   pro_annual: {
     id: 'pro_annual',
     kind: 'subscription',
     name: 'Pro Studio (Annual)',
     priceUsd: 180,
-    creditGrantCents: 18000, // $180/yr credits
+    creditGrantCents: 18000, // 18,000/yr credits
     neverExpires: false,
-    description: 'Pro Studio ($15/mo billed annually) + $15/mo AI & MCP credits.',
+    description: 'Pro Studio ($15/mo billed annually) + 1,500 AI & MCP credits/mo.',
   },
   publisher_monthly: {
     id: 'publisher_monthly',
@@ -78,7 +78,7 @@ export const BILLING_SKUS: Record<BillingSkuId, BillingSku> = {
     priceUsd: 49,
     creditGrantCents: 4500,
     neverExpires: false,
-    description: 'Publisher Studio + $45.00/mo AI & MCP credits.',
+    description: 'Publisher Studio + 4,500 AI & MCP credits/mo.',
   },
   publisher_annual: {
     id: 'publisher_annual',
@@ -87,7 +87,7 @@ export const BILLING_SKUS: Record<BillingSkuId, BillingSku> = {
     priceUsd: 468,
     creditGrantCents: 54000,
     neverExpires: false,
-    description: 'Publisher Studio ($39/mo billed annually) + $45/mo AI & MCP credits.',
+    description: 'Publisher Studio ($39/mo billed annually) + 4,500 AI & MCP credits/mo.',
   },
 };
 

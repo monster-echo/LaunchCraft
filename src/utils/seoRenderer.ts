@@ -332,12 +332,12 @@ export function renderVsAppScreensHtml(baseUrl: string): string {
   const rows: Array<[string, string, string]> = [
     ['Visual Elevation (Raw Screenshot → Commercial Art)', 'Nano Banana 3 full remake, RGBA layer decomposition, PNG hard-mask edit & spatial move', 'Template frame wrapper only — cannot enhance in-app graphics or VFX'],
     ['Real Top-Chart Storefront Blueprints', '253+ real published App Store / Play teardowns with 5-slot funnel guides', 'Generic blank layout templates'],
-    ['Deterministic Typography & Device Bezels', 'Hybrid SVG/Canvas overlay + Frameless / iPhone / iPad / Android bezels ($0 marginal cost)', 'WYSIWYG editor with 2D/3D device frames'],
+    ['Deterministic Typography & Device Bezels', 'Hybrid SVG/Canvas overlay + Frameless / iPhone / iPad / Android bezels (0 credit marginal cost)', 'WYSIWYG editor with 2D/3D device frames'],
     ['Multi-Locale & Multi-Size Export', '84+ store locales + iPhone 6.9"/6.5"/iPad 13"/Android one-click ZIP + Fastlane', '80+ locales + responsive multi-size canvas'],
     ['Pre-Flight Rejection Compliance Audit', '46 automated checks (app-ads.txt live probe, Dynamic Island, Privacy Manifest, Play 16KB/AD_ID, HarmonyOS)', 'Basic ASO review only'],
     ['App Preview Video Generation', 'Built-in Gemini Omni 1.2 Flash keyframe-to-video (720p/1080p MP4)', 'Not included'],
-    ['Direct Store Upload & AI Agent MCP', 'App Store Connect v1 + Google Play v3 + 13-tool Web MCP ($1.00 free credit)', 'ASC & Play upload + MCP'],
-    ['Pricing Flexibility for Indie Devs', 'Free $1.00 credit + $9 non-expiring credit pack (no annual lock-in)', '$8.25/mo annual lock-in ($99/yr) or ~$25/mo monthly'],
+    ['Direct Store Upload & AI Agent MCP', 'App Store Connect v1 + Google Play v3 + 13-tool Web MCP (100 free credits)', 'ASC & Play upload + MCP'],
+    ['Pricing Flexibility for Indie Devs', '100 free credits + $9 non-expiring 1,000-credit pack (no annual lock-in)', '$8.25/mo annual lock-in ($99/yr) or ~$25/mo monthly'],
   ];
 
   const rowsHtml = rows
@@ -360,7 +360,7 @@ export function renderVsAppScreensHtml(baseUrl: string): string {
           <h1>Move Beyond Generic Screenshot Frames.</h1>
           <p class="muted" style="max-width:720px;">AppScreens is great for wrapping finished screenshots in device frames if you pay annually. LaunchCraft gives indie developers and AI-native teams everything needed to turn raw screenshots into top-chart storefront visuals, pass App Review on the first try, and ship directly from your IDE.</p>
           <div style="margin-top:20px;display:flex;flex-wrap:wrap;gap:10px;">
-            <a href="/?studio=1" class="btn btn-primary">Try LaunchCraft Free ($1.00 Credit)</a>
+            <a href="/?studio=1" class="btn btn-primary">Try LaunchCraft Free (100 Credits)</a>
             <a href="/audit" class="btn btn-ghost">Run Free 46-Rule Compliance Audit</a>
           </div>
         </div>
@@ -381,7 +381,7 @@ export function renderVsAppScreensHtml(baseUrl: string): string {
       <section class="section">
         <div class="wrap" style="text-align:center;">
           <h2>Ship Your Next Release Without Annual Lock-In</h2>
-          <p class="muted">Start with $1.00 free MCP credit, or grab a $9 non-expiring pack whenever you launch.</p>
+          <p class="muted">Start with 100 free MCP credits, or grab a $9 non-expiring 1,000-credit pack whenever you launch.</p>
           <div style="margin-top:18px;">
             <a href="/?studio=1" class="btn btn-primary">Open LaunchCraft Studio</a>
           </div>

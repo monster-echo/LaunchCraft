@@ -178,6 +178,7 @@ export function mergeCloudProject(cloud: ListingProject, local?: ListingProject)
     apple: {
       ...withLocalAssets(cloud.apple, local.apple),
       headerUrl: restore(cloud.apple.headerUrl, local.apple.headerUrl),
+      searchBannerUrl: restore(cloud.apple.searchBannerUrl, local.apple.searchBannerUrl),
     },
     googlePlay: {
       ...withLocalAssets(cloud.googlePlay, local.googlePlay),

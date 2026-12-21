@@ -29,7 +29,7 @@ export const PRICING_TIERS: PricingTier[] = [
     name: { en: 'Starter', zh: 'Starter 免费版' },
     monthlyUsd: 0,
     annualMonthlyUsd: 0,
-    creditsPerMonth: '$1.00 (~12)',
+    creditsPerMonth: '100 credits (~12)',
     projectsLimit: '2',
     mcpEndpoints: '1 (Personal)',
     resolutionCap: '1K PNG',
@@ -37,13 +37,13 @@ export const PRICING_TIERS: PricingTier[] = [
       en: [
         '253+ Real Templates & 3-Store Mirror preview',
         '46-rule Apple / Play / HarmonyOS compliance audit',
-        '$1.00 welcome credit (~12 Banana 3 renders or 50 audits)',
+        '100 welcome credits (~12 Banana 3 renders or 50 audits)',
         'Batch 5-Slot ZIP & listing-package.json export',
       ],
       zh: [
         '253+ 真实上架模板与三端实景映射预览',
         '46 项 Apple / Google Play / 鸿蒙防拒审实时校验',
-        '注册即赠 $1.00 额度（约 12 次 Banana 3 生图或 50 次诊断）',
+        '注册即赠 100 积分（约 12 次 Banana 3 生图或 50 次诊断）',
         '支持 5 槽位打包 ZIP 与标准 listing-package.json 导出',
       ],
     },
@@ -55,21 +55,21 @@ export const PRICING_TIERS: PricingTier[] = [
     monthlyUsd: 19,
     annualMonthlyUsd: 15,
     highlighted: true,
-    creditsPerMonth: '235 ($0.08/ea)',
+    creditsPerMonth: '235 (8 credits/ea)',
     projectsLimit: 'Unlimited',
     mcpEndpoints: 'Unlimited Live MCP',
     resolutionCap: '4K Opaque PNG',
     highlights: {
       en: [
         'Banana 3 Layered Remake + masked local region refine',
-        '235 Nano Banana 3 renders / mo ($0.08 per render)',
+        '235 Nano Banana 3 renders / mo (8 credits per render)',
         'Batch 5-Slot ZIP Export (24-bit opaque PNG + Fastlane)',
         '253+ Real Templates & 46-rule 3-Store Audit',
         'Live Streamable HTTP Web MCP for Cursor & Claude',
       ],
       zh: [
         'Banana 3 分层重绘与框选局部精修工作台',
-        '每月 235 次 Nano Banana 3 商业级高清生图（$0.08/次）',
+        '每月 235 次 Nano Banana 3 商业级高清生图（8 积分/次）',
         '5 槽位一键打包 ZIP（24-bit 无 Alpha PNG + Fastlane）',
         '253+ 真实上架模板与 46 项三端合规红线校验',
         '无限实时 Web MCP 端点（直连 Cursor / Claude）',
@@ -82,19 +82,19 @@ export const PRICING_TIERS: PricingTier[] = [
     name: { en: 'Publisher', zh: 'Publisher 矩阵版' },
     monthlyUsd: 79,
     annualMonthlyUsd: 59,
-    creditsPerMonth: '950 ($0.08/ea)',
+    creditsPerMonth: '950 (8 credits/ea)',
     projectsLimit: 'Unlimited + Teams',
     mcpEndpoints: 'Dedicated + CI/CD',
     resolutionCap: '4K + Batch ZIP',
     highlights: {
       en: [
-        '950 Nano Banana 3 renders / mo ($0.08 per render) + priority queue',
+        '950 Nano Banana 3 renders / mo (8 credits per render) + priority queue',
         'Batch 5-Slot ZIP Export across Apple, Play & HarmonyOS',
         '253+ Real Templates, Banana 3 Layered Remake & 46-rule 3-Store Audit',
         'Automated app-ads.txt probe & Fastlane MCP automation pack',
       ],
       zh: [
-        '每月 950 次 Nano Banana 3 优先队列生图（$0.08/次）',
+        '每月 950 次 Nano Banana 3 优先队列生图（8 积分/次）',
         '三端 5 槽位一键批量重绘与全量 ZIP 打包导出',
         '253+ 真实模板、Banana 3 分层精修与 46 项三端合规审核',
         '批量 app-ads.txt 根域名探测与 Fastlane MCP 自动化',
@@ -115,7 +115,8 @@ export type EditableAssetTarget =
   | { kind: 'screenshot'; platform: PlatformId; slotIndex: number }
   | { kind: 'icon'; platform: PlatformId }
   | { kind: 'feature_graphic'; platform: 'google_play' }
-  | { kind: 'header'; platform: 'apple' };
+  | { kind: 'header'; platform: 'apple' }
+  | { kind: 'search_banner'; platform: 'apple' };
 
 export interface StudioCopyPatch {
   headline?: string;
@@ -142,6 +143,9 @@ export function getTargetImageUrl(
   }
   if (target.kind === 'header') {
     return project.apple.headerUrl;
+  }
+  if (target.kind === 'search_banner') {
+    return project.apple.searchBannerUrl;
   }
   const list =
     target.platform === 'apple'
@@ -187,6 +191,13 @@ export function applyStudioChatPatch(
         apple: {
           ...next.apple,
           headerUrl: newImageUrl,
+        },
+      };
+    } else if (target.kind === 'search_banner') {
+      next = {
+        ...next,
+        apple: {
+          ...next.apple,
           searchBannerUrl: newImageUrl,
         },
       };

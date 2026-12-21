@@ -869,3 +869,41 @@
   max-height: none;
   cursor: zoom-out;
 }
+
+.apple-safe-zone {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border: 1.5px dashed rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.35);
+  border-radius: 10px;
+  pointer-events: none;
+  z-index: 6;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 6px;
+}
+.apple-safe-zone span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.72);
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.safe-guide-toggle {
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: white;
+  color: var(--muted);
+}
+.safe-guide-toggle[aria-pressed='true'] {
+  color: var(--blue);
+  border-color: #bfd4fb;
+  background: var(--soft);
+}

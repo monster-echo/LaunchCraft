@@ -1,6 +1,6 @@
 import type { ListingProject, PlatformId, StoreTemplate } from '../types/storeListing';
 import { frameStyles } from './frameStyles';
-import { PROMO_2K_CENTS } from './renderPrice';
+import { formatCredits, PROMO_2K_CENTS } from './renderPrice';
 
 export const destinations = [
   { id: 'apple', name: 'App Store', width: 1206, height: 2622 },
@@ -39,8 +39,8 @@ export function promoTasks(count: number, stores: PlatformId[]): PromoTask[] {
       .map(({ id, width, height }) => ({ platform: id, index, width, height }))
   ).flat();
 }
-export function promoCost(count: number) {
-  return '$' + ((count * PROMO_2K_CENTS) / 100).toFixed(2);
+export function promoCost(count: number, zh = false) {
+  return formatCredits(count * PROMO_2K_CENTS, zh);
 }
 export function promoStyle(project: ListingProject, template?: StoreTemplate) {
   const style = project.apple.screenshots[0]?.overlay?.frameStyle;

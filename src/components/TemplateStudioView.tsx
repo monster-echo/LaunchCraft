@@ -28,6 +28,7 @@ import type {
   TemplateSlotSpec,
 } from '../types/storeListing';
 import type { Locale, StudioStrings } from '../i18n/dictionary';
+import { accountFetch } from '../lib/firebase';
 import { applyTemplateBlueprintToProject } from '../utils/studioHelpers';
 import { parseStoreUrlOrId } from '../utils/storeListingParser';
 import { SafeImage } from './SafeImage';
@@ -307,7 +308,7 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
     setStoreError('');
     setStoreNotice('');
     try {
-      const resp = await fetch('/api/ai/template-from-store', {
+      const resp = await accountFetch('/api/ai/template-from-store', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -397,7 +398,7 @@ export const TemplateStudioView: React.FC<TemplateStudioViewProps> = ({
     setErrorMsg('');
     setExtracting(true);
     try {
-      const resp = await fetch('/api/ai/extract-template', {
+      const resp = await accountFetch('/api/ai/extract-template', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -18,7 +18,7 @@ import {
 import type { Locale } from '../i18n/dictionary';
 import type { ListingProject, PlatformId, StoreTemplate } from '../types/storeListing';
 import type { usePromoQueue } from '../lib/usePromoQueue';
-import { PROMO_720P_CENTS } from '../utils/renderPrice';
+import { formatCredits, PROMO_720P_CENTS } from '../utils/renderPrice';
 import {
   promoClipPayload,
   revisePromo,
@@ -52,6 +52,7 @@ type Props = {
   onStyle: () => void;
   onClearStyle: () => void;
   onPricing: () => void;
+  onRequireSignIn?: () => void;
 };
 function storeName(task: PromoTask) {
   return destinations.find((s) => s.id === task.platform)!.name;
@@ -172,7 +173,7 @@ function Review({
         <EditComposer
           direct
           zh={zh}
-          price={promoCost(1)}
+          price={promoCost(1, zh)}
           value={instruction}
           change={setInstruction}
           busy={busy}
@@ -209,6 +210,7 @@ export function PromoStudio({
   onStyle,
   onClearStyle,
   onPricing,
+  onRequireSignIn,
 }: Props) {
   const zh = locale === 'zh';
   const draft = project.promoDraft;
@@ -302,6 +304,15 @@ export function PromoStudio({
 
   function launch(existing?: PromoRun) {
     if (disabled || !images.length || configured !== true || (!existing && !count)) return;
+    if (!ownerId) {
+      setWarning(
+        zh
+          ? '请先使用 Google 登录后再生成宣传图（注册即赠 100 积分）。'
+          : 'Please sign in with Google to generate artwork (includes 100 free credits).'
+      );
+      onRequireSignIn?.();
+      return;
+    }
     const current = project;
     const run = existing || {
       id: crypto.randomUUID(),
@@ -476,7 +487,7 @@ export function PromoStudio({
                   disabled={disabled || !configured}
                   onClick={() => launch(batch)}
                 >
-                  {zh ? '继续生成' : 'Continue'} · {promoCost(missing)}
+                  {zh ? '继续生成' : 'Continue'} · {promoCost(missing, zh)}
                 </button>
               )}
               {batch.tasks.some((t) => t.failure === 'credits') && (
@@ -535,7 +546,7 @@ export function PromoStudio({
                     </>
                   ) : (
                     <>
-                      {zh ? '制作短片' : 'Create video'} · ${(PROMO_720P_CENTS / 100).toFixed(2)}
+                      {zh ? '制作短片' : 'Create video'} · {formatCredits(PROMO_720P_CENTS, zh)}
                     </>
                   )}
                 </button>
@@ -772,7 +783,7 @@ export function PromoStudio({
                 onClick={() => launch()}
               >
                 {count
-                  ? (zh ? '生成 ' + count + ' 张' : 'Generate ' + count) + ' · ' + promoCost(count)
+                  ? (zh ? '生成 ' + count + ' 张' : 'Generate ' + count) + ' · ' + promoCost(count, zh)
                   : zh
                     ? '生成宣传图'
                     : 'Generate artwork'}
@@ -786,10 +797,10 @@ export function PromoStudio({
               <span>
                 {zh
                   ? '每张原图为每个所选商店生成一张，按每张成品 ' +
-                    promoCost(1) +
+                    promoCost(1, zh) +
                     ' 估算。点击生成后会将截图发送到 AI 服务。'
                   : 'One image per source per selected store, estimated at ' +
-                    promoCost(1) +
+                    promoCost(1, zh) +
                     ' each. Generating sends your screenshots to the AI service.'}
               </span>
             ) : (

@@ -65,6 +65,11 @@ export function formatUsdFromCents(cents: number): string {
   return `$${(Math.max(0, cents) / 100).toFixed(2)}`;
 }
 
+export function formatCreditsFromCents(cents: number, locale: 'en' | 'zh' = 'en'): string {
+  const n = Math.max(0, Math.round(cents)).toLocaleString('en-US');
+  return locale === 'zh' ? `${n} 积分` : `${n} credits`;
+}
+
 export function hashMcpKey(rawKey: string): string {
   return crypto.createHash('sha256').update(rawKey.trim()).digest('hex');
 }
