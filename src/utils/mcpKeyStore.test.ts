@@ -9,11 +9,14 @@ import {
   WELCOME_CREDIT_CENTS,
   extractBearerOrHeaderKey,
   formatUsdFromCents,
+  getLayerDecomposeCostCredits,
+  getPreviewVideoCostCredits,
   getRemakeVisualCostCents,
+  getTranslateBatchCostCredits,
   maskMcpKey,
 } from './mcpKeyStore';
 
-test('McpKeyStore grants $1.00 welcome credit, charges per call, blocks overspend, and carries over balance on rotate', () => {
+test('McpKeyStore grants welcome credits, charges per call, blocks overspend, and carries over balance on rotate', () => {
   const tmpFile = path.join(os.tmpdir(), `lc-keys-test-${Date.now()}.json`);
   try {
     const store = new McpKeyStore(tmpFile);
@@ -21,8 +24,8 @@ test('McpKeyStore grants $1.00 welcome credit, charges per call, blocks overspen
     assert.ok(issued.key.startsWith('lc_live_'));
     assert.equal(issued.callCount, 0);
     assert.equal(issued.grantedCents, WELCOME_CREDIT_CENTS);
-    assert.equal(issued.balanceCents, 100);
-    assert.equal(formatUsdFromCents(issued.balanceCents), '$1.00');
+    assert.equal(issued.balanceCents, 75);
+    assert.equal(formatUsdFromCents(issued.balanceCents), '$0.75');
 
     // Calling issueOrGet again returns the same active key
     const same = store.issueOrGet('uid_user_1', 'dev@example.com', 'Echo');
@@ -35,21 +38,20 @@ test('McpKeyStore grants $1.00 welcome credit, charges per call, blocks overspen
 
     const charged = store.chargeCredits(verified, 'remake_store_visual', CREDIT_COSTS_CENTS.remake_visual);
     assert.equal(charged.ok, true);
-    assert.equal(charged.balanceCents, 92);
-    assert.equal(formatUsdFromCents(charged.balanceCents), '$0.92');
+    assert.equal(charged.balanceCents, 60);
 
-    // Rotating revokes old key AND preserves remaining $0.92 (prevents farming $1.00)
+    // Rotating revokes old key AND preserves remaining 60 credits (prevents farming welcome bonus)
     const rotated = store.rotate('uid_user_1', 'dev@example.com', 'Echo');
     assert.notEqual(rotated.key, issued.key);
-    assert.equal(rotated.balanceCents, 92);
-    assert.equal(rotated.spentCents, 8);
+    assert.equal(rotated.balanceCents, 60);
+    assert.equal(rotated.spentCents, 15);
     assert.equal(store.verifyAndTouch(issued.key), null);
     assert.ok(store.verifyAndTouch(rotated.key));
 
     // Rejects charge exceeding remaining balance
     const over = store.chargeCredits(rotated, 'huge_op', 500);
     assert.equal(over.ok, false);
-    assert.equal(rotated.balanceCents, 92);
+    assert.equal(rotated.balanceCents, 60);
   } finally {
     if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
   }
@@ -69,58 +71,78 @@ test('extractBearerOrHeaderKey parses Bearer, X-LaunchCraft-Key, and masks clean
   assert.equal(maskMcpKey('lc_live_1234567890abcdef1234'), 'lc_live_1234••••1234');
 });
 
-test('getRemakeVisualCostCents and CREDIT_COSTS_CENTS return exact Phase 2 tiered pricing', () => {
-  assert.equal(CREDIT_COSTS_CENTS.compare_diagnose, 2);
-  assert.equal(CREDIT_COSTS_CENTS.remake_visual, 8);
-  assert.equal(CREDIT_COSTS_CENTS.remake_visual_1k, 6);
-  assert.equal(CREDIT_COSTS_CENTS.remake_visual_2k, 9);
-  assert.equal(CREDIT_COSTS_CENTS.remake_visual_4k, 18);
-  assert.equal(CREDIT_COSTS_CENTS.remake_visual_8k, 45);
-  assert.equal(CREDIT_COSTS_CENTS.layer_decompose, 12);
+test('dynamic pricing helpers return exact tiered image, layer, video, and translation costs', () => {
+  assert.equal(CREDIT_COSTS_CENTS.compare_diagnose, 3);
+  assert.equal(CREDIT_COSTS_CENTS.remake_visual, 15);
+  assert.equal(CREDIT_COSTS_CENTS.remake_visual_1k, 10);
+  assert.equal(CREDIT_COSTS_CENTS.remake_visual_2k, 15);
+  assert.equal(CREDIT_COSTS_CENTS.remake_visual_4k, 35);
+  assert.equal(CREDIT_COSTS_CENTS.remake_visual_8k, 100);
+  assert.equal(CREDIT_COSTS_CENTS.layer_decompose, 45);
+  assert.equal(CREDIT_COSTS_CENTS.preview_video_720p, 120);
+  assert.equal(CREDIT_COSTS_CENTS.preview_video_1080p, 180);
   assert.equal(CREDIT_COSTS_CENTS.free_tool, 0);
 
-  const cases: Array<[string | undefined, number]> = [
-    ['1K', 6],
-    ['2K', 9],
-    ['4K', 18],
-    ['8K', 45],
-    [undefined, 8],
-    ['', 8],
-    ['2k', 9],
-    ['unknown', 8],
+  const imageCases: Array<[string | undefined, number]> = [
+    ['1K', 10],
+    ['2K', 15],
+    ['4K', 35],
+    ['8K', 100],
+    [undefined, 15],
+    ['', 15],
+    ['2k', 15],
+    ['unknown', 15],
   ];
-
-  for (const [tier, expectedCents] of cases) {
-    assert.equal(
-      getRemakeVisualCostCents(tier),
-      expectedCents,
-      `Expected ${String(tier)} -> ${expectedCents} cents`
-    );
+  for (const [tier, expected] of imageCases) {
+    assert.equal(getRemakeVisualCostCents(tier), expected);
   }
+
+  // Layer decomposition scales by mode and resolution
+  assert.equal(getLayerDecomposeCostCredits('cutout', '1K'), 15);
+  assert.equal(getLayerDecomposeCostCredits('cutout', '2K'), 22);
+  assert.equal(getLayerDecomposeCostCredits('cutout', '4K'), 45);
+  assert.equal(getLayerDecomposeCostCredits('layers', '1K'), 45);
+  assert.equal(getLayerDecomposeCostCredits('layers', '2K'), 65);
+  assert.equal(getLayerDecomposeCostCredits('layers', '4K'), 140);
+
+  // Preview video scales per second (clamped 3..10s)
+  assert.equal(getPreviewVideoCostCredits('720p', 6), 120);
+  assert.equal(getPreviewVideoCostCredits('720p', 10), 200);
+  assert.equal(getPreviewVideoCostCredits('720p', 15), 200); // clamped at 10s
+  assert.equal(getPreviewVideoCostCredits('720p', 1), 60); // clamped at 3s
+  assert.equal(getPreviewVideoCostCredits('1080p', 6), 180);
+  assert.equal(getPreviewVideoCostCredits('1080p', 10), 300);
+
+  // Batch translation tiers
+  assert.equal(getTranslateBatchCostCredits(1), 0);
+  assert.equal(getTranslateBatchCostCredits(5), 0);
+  assert.equal(getTranslateBatchCostCredits(6), 15);
+  assert.equal(getTranslateBatchCostCredits(30), 15);
+  assert.equal(getTranslateBatchCostCredits(31), 40);
+  assert.equal(getTranslateBatchCostCredits(85), 40);
 });
 
-test('McpKeyStore enforces tiered 4K/8K and layer_decompose credit deductions accurately', () => {
+test('McpKeyStore enforces tiered credit deductions accurately', () => {
   const tmpFile = path.join(os.tmpdir(), `lc-keys-tiered-${Date.now()}.json`);
   try {
     const store = new McpKeyStore(tmpFile);
     const rec = store.issueOrGet('uid_tiered_1', 'tier@example.com', 'Tier');
-    assert.equal(rec.balanceCents, 100);
+    assert.equal(rec.balanceCents, 75);
 
-    // 8K render ($0.45) + 4K render ($0.18) + layer_decompose ($0.12) + 2K ($0.09) + 1K ($0.06) = 90 cents
-    assert.equal(store.chargeCredits(rec, 'remake_8k', getRemakeVisualCostCents('8K')).balanceCents, 55);
-    assert.equal(store.chargeCredits(rec, 'remake_4k', getRemakeVisualCostCents('4K')).balanceCents, 37);
-    assert.equal(store.chargeCredits(rec, 'decompose', CREDIT_COSTS_CENTS.layer_decompose).balanceCents, 25);
-    assert.equal(store.chargeCredits(rec, 'remake_2k', getRemakeVisualCostCents('2K')).balanceCents, 16);
-    assert.equal(store.chargeCredits(rec, 'remake_1k', getRemakeVisualCostCents('1K')).balanceCents, 10);
+    // 4K (35) + 2K (15) + 1K (10) + compare (3) = 63 credits -> remaining 12
+    assert.equal(store.chargeCredits(rec, 'remake_4k', getRemakeVisualCostCents('4K')).balanceCents, 40);
+    assert.equal(store.chargeCredits(rec, 'remake_2k', getRemakeVisualCostCents('2K')).balanceCents, 25);
+    assert.equal(store.chargeCredits(rec, 'remake_1k', getRemakeVisualCostCents('1K')).balanceCents, 15);
+    assert.equal(store.chargeCredits(rec, 'compare', CREDIT_COSTS_CENTS.compare_diagnose).balanceCents, 12);
 
-    // Remaining 10 cents is insufficient for layer_decompose (12 cents) or 4K (18 cents)
-    assert.equal(store.hasSufficientCredits(rec, CREDIT_COSTS_CENTS.layer_decompose), false);
+    // Remaining 12 credits is insufficient for 2K (15) or layers (45)
+    assert.equal(store.hasSufficientCredits(rec, getRemakeVisualCostCents('2K')), false);
     assert.equal(store.chargeCredits(rec, 'decompose_fail', CREDIT_COSTS_CENTS.layer_decompose).ok, false);
-    assert.equal(rec.balanceCents, 10);
+    assert.equal(rec.balanceCents, 12);
 
     // Free tools never deduct credits
     assert.equal(store.hasSufficientCredits(rec, CREDIT_COSTS_CENTS.free_tool), true);
-    assert.equal(store.chargeCredits(rec, 'translate_batch', CREDIT_COSTS_CENTS.free_tool).balanceCents, 10);
+    assert.equal(store.chargeCredits(rec, 'translate_small', CREDIT_COSTS_CENTS.free_tool).balanceCents, 12);
   } finally {
     if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
   }

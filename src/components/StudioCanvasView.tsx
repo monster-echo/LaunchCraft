@@ -818,8 +818,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     if (!ownerId) {
       setChatError(
         zh
-          ? '请先登录后再进行 AI 改图（新用户即赠 100 积分）。'
-          : 'Please sign in to use AI editing (includes 100 free credits).'
+          ? '请先登录后再进行 AI 改图（新用户即赠 75 积分）。'
+          : 'Please sign in to use AI editing (includes 75 free credits).'
       );
       onRequireSignIn?.();
       return;
@@ -916,8 +916,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     if (!ownerId) {
       setChatError(
         zh
-          ? '请先登录后再进行 AI 改图（新用户即赠 100 积分）。'
-          : 'Please sign in to use AI editing (includes 100 free credits).'
+          ? '请先登录后再进行 AI 改图（新用户即赠 75 积分）。'
+          : 'Please sign in to use AI editing (includes 75 free credits).'
       );
       onRequireSignIn?.();
       return;
@@ -2769,8 +2769,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-center space-y-3">
               <p className="text-xs text-slate-600 leading-relaxed">
                 {zh
-                  ? '登录后即可通过对话直接生成或修改图片，新用户赠送 100 积分。'
-                  : 'Sign in to generate or edit store assets via chat. New accounts include 100 free credits.'}
+                  ? '登录后即可通过对话直接生成或修改图片，新用户赠送 75 积分。'
+                  : 'Sign in to generate or edit store assets via chat. New accounts include 75 free credits.'}
               </p>
               <button
                 type="button"

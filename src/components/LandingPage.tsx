@@ -403,7 +403,7 @@ export function LandingPage(props: LandingPageProps) {
             <div className="mcp-meta">
               <span>{zh ? '标准 HTTP 端点' : 'HTTP endpoint'}</span>
               <span>{zh ? '查询与预审免费' : 'Free checks & lookup'}</span>
-              <span>{zh ? '登录即赠 100 积分' : '100 credits on sign-in'}</span>
+              <span>{zh ? '登录即赠 75 积分' : '75 free credits on sign-in'}</span>
             </div>
             <button
               type="button"

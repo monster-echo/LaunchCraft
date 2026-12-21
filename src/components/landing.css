@@ -410,6 +410,62 @@
   font-size: 15px;
   margin-bottom: auto;
 }
+.offer-grid article.offer-featured {
+  background: #ffffff;
+  border: 1.5px solid #2563eb;
+  box-shadow: 0 12px 32px rgba(37, 99, 235, 0.1);
+}
+.offer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.offer-badge {
+  font-size: 11px;
+  font-weight: 650;
+  color: #1d4ed8;
+  background: #dbeafe;
+  padding: 4px 10px;
+  border-radius: 999px;
+  letter-spacing: -0.01em;
+}
+.credit-rates {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin: 0 0 22px;
+  text-align: left;
+}
+.credit-rate-item {
+  background: #f5f8fc;
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.credit-rate-item span {
+  font-size: 12px;
+  color: var(--copy);
+}
+.credit-rate-item strong {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+@media (max-width: 900px) {
+  .credit-rates {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (max-width: 560px) {
+  .credit-rates {
+    grid-template-columns: 1fr;
+  }
+}
 .price-tabs {
   display: inline-flex;
   background: #edf2f9;

@@ -1,4 +1,10 @@
 import { accountFetch } from '../lib/apiClient';
+import {
+  COMPARE_DIAGNOSE_CREDITS,
+  IMAGE_PRICES,
+  formatCredits,
+  getLayerDecomposeCostCredits,
+} from '../utils/renderPrice';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -87,9 +93,9 @@ const RESOLUTION_OPTIONS: Array<{
   credits: number;
   cost: string;
 }> = [
-  { tier: '1K', label: '1K', credits: 6, cost: '6' },
-  { tier: '2K', label: '2K', credits: 9, cost: '9' },
-  { tier: '4K', label: '4K', credits: 18, cost: '18' },
+  { tier: '1K', label: '1K', credits: IMAGE_PRICES['1K'], cost: String(IMAGE_PRICES['1K']) },
+  { tier: '2K', label: '2K', credits: IMAGE_PRICES['2K'], cost: String(IMAGE_PRICES['2K']) },
+  { tier: '4K', label: '4K', credits: IMAGE_PRICES['4K'], cost: String(IMAGE_PRICES['4K']) },
 ];
 
 const REFRAME_RATIOS: Array<{
@@ -1399,7 +1405,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
             <span>
               {locale === 'zh' ? '重新生成图片' : 'Generate new version'}
               {ownerId &&
-                ` · ${RESOLUTION_OPTIONS.find((option) => option.tier === effectiveImageSize)?.credits ?? 45} ${locale === 'zh' ? '积分' : 'credits'}`}
+                ` · ${RESOLUTION_OPTIONS.find((option) => option.tier === effectiveImageSize)?.credits ?? IMAGE_PRICES['8K']} ${locale === 'zh' ? '积分' : 'credits'}`}
             </span>
           </button>
 
@@ -1412,7 +1418,11 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
               className="h-9 rounded-xl border border-[var(--lc-studio-border)] bg-[var(--lc-studio-bg)] hover:bg-[var(--lc-studio-surface-2)] text-[11px] font-medium text-[var(--lc-studio-ink)] inline-flex items-center justify-center gap-1.5"
             >
               <ScanSearch className="w-3.5 h-3.5 text-[var(--lc-studio-muted)]" />
-              <span>{locale === 'zh' ? '对比 (2 积分)' : 'Score (2 credits)'}</span>
+              <span>
+                {locale === 'zh'
+                  ? `对比 (${COMPARE_DIAGNOSE_CREDITS} 积分)`
+                  : `Score (${COMPARE_DIAGNOSE_CREDITS} credits)`}
+              </span>
             </button>
             {onBatchRemakeAll && (
               <button
@@ -2182,7 +2192,7 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
             </button>
           </div>
 
-          {/* RGBA Layer Decomposition Section ($0.12) */}
+          {/* RGBA Layer Decomposition Section (Dynamic by mode & resolution) */}
           <div className="pt-2.5 border-t border-[var(--lc-light-border)] space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -2190,7 +2200,14 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                   {locale === 'zh' ? 'RGBA 透明图层拆解' : 'RGBA Layer Decomposition'}
                 </div>
                 <div className="text-[10px] font-mono text-[var(--lc-light-text-muted)]">
-                  {locale === 'zh' ? '12 积分' : '12 credits'} · Gemini Nano Banana 3
+                  {formatCredits(
+                    getLayerDecomposeCostCredits(
+                      decomposeMode,
+                      effectiveImageSize === '8K' ? '4K' : effectiveImageSize
+                    ),
+                    locale === 'zh'
+                  )}{' '}
+                  · Gemini Nano Banana 3
                 </div>
               </div>
               <div className="inline-flex items-center gap-1 rounded-lg bg-[var(--lc-light-bg)] p-0.5 border border-[var(--lc-light-border)] shrink-0">
@@ -2233,7 +2250,13 @@ export const VisualWorkbenchPanel: React.FC<WorkbenchTabProps> = ({
                 </span>
               </span>
               <span className="font-mono text-[10px] text-[var(--lc-light-text-muted)] tabular-nums">
-                {locale === 'zh' ? '12 积分' : '12 credits'}
+                {formatCredits(
+                  getLayerDecomposeCostCredits(
+                    decomposeMode,
+                    effectiveImageSize === '8K' ? '4K' : effectiveImageSize
+                  ),
+                  locale === 'zh'
+                )}
               </span>
             </button>
 

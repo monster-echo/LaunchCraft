@@ -24,7 +24,15 @@ import type {
   ValidationSummary,
 } from '../types/storeListing';
 import type { Locale, StudioStrings } from '../i18n/dictionary';
-import { formatCredits, parseCreditsFromValue } from '../utils/renderPrice';
+import {
+  COMPARE_DIAGNOSE_CREDITS,
+  IMAGE_PRICES,
+  PROMO_1080P_CENTS,
+  PROMO_720P_CENTS,
+  WELCOME_CREDITS,
+  formatCredits,
+  parseCreditsFromValue,
+} from '../utils/renderPrice';
 import { buildAuditManifestJson, buildListingPackageJson } from '../utils/storeValidator';
 
 interface McpAuditHubViewProps {
@@ -189,10 +197,10 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
           setMaskedMcpKey(data.maskedKey || '');
           setKeyCallCount(Number(data.callCount || 0));
           if (data.credits) {
-            setBalanceUsd(data.credits.balanceUsd || '$1.00');
-            setGrantedUsd(data.credits.grantedUsd || '$1.00');
-            setBalanceCents(Number(data.credits.balanceCents ?? 100));
-            setGrantedCents(Number(data.credits.grantedCents ?? 100));
+            setBalanceUsd(data.credits.balanceUsd || '$0.75');
+            setGrantedUsd(data.credits.grantedUsd || '$0.75');
+            setBalanceCents(Number(data.credits.balanceCents ?? WELCOME_CREDITS));
+            setGrantedCents(Number(data.credits.grantedCents ?? WELCOME_CREDITS));
           }
         }
       } catch {
@@ -620,13 +628,21 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                           ? `余额 ${balanceCents.toLocaleString('en-US')}/${grantedCents.toLocaleString('en-US')} 积分`
                           : `Balance ${balanceCents.toLocaleString('en-US')}/${grantedCents.toLocaleString('en-US')} credits`
                         : locale === 'zh'
-                          ? '赠 100 积分'
-                          : '100 Free Credits'}
+                          ? `赠 ${WELCOME_CREDITS} 积分`
+                          : `${WELCOME_CREDITS} Free Credits`}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>{locale === 'zh' ? '诊断 2 积分' : 'Diagnose 2 credits'}</span>
+                    <span>
+                      {locale === 'zh'
+                        ? `诊断 ${COMPARE_DIAGNOSE_CREDITS} 积分`
+                        : `Diagnose ${COMPARE_DIAGNOSE_CREDITS} credits`}
+                    </span>
                     <span aria-hidden="true">·</span>
-                    <span>{locale === 'zh' ? '重绘 8 积分' : 'Remake 8 credits'}</span>
+                    <span>
+                      {locale === 'zh'
+                        ? `2K 重绘 ${IMAGE_PRICES['2K']} 积分`
+                        : `2K Remake ${IMAGE_PRICES['2K']} credits`}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span className="truncate max-w-[220px]" title={mcpEndpoint}>
                       /api/mcp
@@ -834,7 +850,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
 
           <button type="button" onClick={onOpenPricing}
             className="inline-flex items-center gap-2 rounded-xl border border-white/15 py-3 px-4 text-sm hover:bg-white/5">
-            <Wallet size={16}/>{locale === 'zh' ? '查看额度包与订阅价格' : 'View credit packs and subscriptions'}
+            <Wallet size={16}/>{locale === 'zh' ? '查看积分包价格' : 'View credit packs'}
           </button>
 
           {/* Phase 3: Direct Store Upload (MCP #12) + Omni 1.2 Flash App Preview Video (MCP #13) */}
@@ -899,7 +915,7 @@ export const McpAuditHubView: React.FC<McpAuditHubViewProps> = ({
                           : 'text-[var(--lc-light-text-muted)]'
                       }`}
                     >
-                      {res} ({formatCredits(res === '720p' ? 55 : 85, locale === 'zh')})
+                      {res} ({formatCredits(res === '720p' ? PROMO_720P_CENTS : PROMO_1080P_CENTS, locale === 'zh')})
                     </button>
                   ))}
                 </div>

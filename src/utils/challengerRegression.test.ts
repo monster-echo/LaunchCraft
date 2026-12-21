@@ -280,7 +280,7 @@ test('Concurrency probes: boundary chargeCredits, idempotent topUpCredits, and c
 
     // 1. Exact boundary chargeCredits: balance=10, 5 concurrent charges of 6 -> strictly 1 succeeds, 4 fail
     const user = await store.upsertUserFromEmail(`boundary_${label}@example.com`, 'Boundary');
-    const drain = await store.chargeCredits({ userId: user.id, action: 'drain', costCents: 90 });
+    const drain = await store.chargeCredits({ userId: user.id, action: 'drain', costCents: 65 });
     assert.equal(drain.ok, true);
     assert.equal(drain.balanceCents, 10);
 
@@ -298,7 +298,7 @@ test('Concurrency probes: boundary chargeCredits, idempotent topUpCredits, and c
 
     const afterCharge = await store.getUserById(user.id);
     assert.equal(afterCharge?.balanceCents, 4);
-    assert.equal(afterCharge?.spentCents, 96);
+    assert.equal(afterCharge?.spentCents, 71);
     const txs = await store.getRecentTransactions(user.id, 50);
     assert.equal(txs.filter((tx) => tx.action.startsWith('race_charge_')).length, 1);
 
@@ -318,7 +318,7 @@ test('Concurrency probes: boundary chargeCredits, idempotent topUpCredits, and c
     assert.equal(topupResults.filter((r) => r.ok && r.duplicate).length, 4);
     const afterTopup = await store.getUserById(user.id);
     assert.equal(afterTopup?.balanceCents, 504);
-    assert.equal(afterTopup?.grantedCents, 600);
+    assert.equal(afterTopup?.grantedCents, 575);
 
     // 3. Parallel consumeEmailOtp with identical valid OTP -> strictly 1 succeeds
     const otpEmail = `otp_race_${label}@example.com`;

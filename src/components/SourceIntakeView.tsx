@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowRight, FolderGit2, Loader2, Plus } from 'lucide-react';
 import { setSources } from '../utils/projectDraft';
+import { accountFetch } from '../lib/apiClient';
 import { ImagePicker } from './ProjectDialog';
 import type { ListingProject } from '../types/storeListing';
 import type { Locale, StudioStrings } from '../i18n/dictionary';
@@ -62,7 +63,7 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
     setAnalyzing(true);
     try {
       const uploadedDataUrls = project.uploadedRawScreenshots.filter((u) => u.startsWith('data:image/'));
-      const resp = await fetch('/api/github/analyze', {
+      const resp = await accountFetch('/api/github/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -72,6 +73,11 @@ export const SourceIntakeView: React.FC<SourceIntakeViewProps> = ({
         }),
       });
       const data = await resp.json();
+      if (resp.status === 401) {
+        throw new Error(
+          zh ? '请先登录后再使用智能分析功能。' : 'Please sign in first to run AI analysis.'
+        );
+      }
       if (!resp.ok) {
         throw new Error(data.error || 'Analysis failed');
       }

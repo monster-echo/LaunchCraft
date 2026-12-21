@@ -13,35 +13,35 @@ function setupStore() {
   return { db, store };
 }
 
-test('D1Store grants 100 welcome credits and enforces atomic chargeCredits with concurrency safety', async (t) => {
+test('D1Store grants welcome credits and enforces atomic chargeCredits and refundCredits with concurrency safety', async (t) => {
   const { db, store } = setupStore();
   t.after(() => db.close());
 
   const user = await store.upsertUserFromEmail('maker@example.com', 'Maker');
   assert.equal(user.grantedCents, WELCOME_CREDIT_CENTS);
-  assert.equal(user.balanceCents, 100);
+  assert.equal(user.balanceCents, 75);
   assert.equal(user.spentCents, 0);
 
   const txsInitial = await store.getRecentTransactions(user.id);
   assert.equal(txsInitial.length, 1);
   assert.equal(txsInitial[0].action, 'welcome_bonus');
-  assert.equal(txsInitial[0].costCents, -100);
+  assert.equal(txsInitial[0].costCents, -75);
 
-  // Charge 60 cents -> succeeds (remaining 40)
+  // Charge 30 credits -> succeeds (remaining 45)
   const firstCharge = await store.chargeCredits({
     userId: user.id,
-    action: 'preview_video_720p',
-    costCents: 55,
+    action: 'remake_visual_2k_pair',
+    costCents: 30,
   });
   assert.equal(firstCharge.ok, true);
   assert.equal(firstCharge.balanceCents, 45);
-  assert.equal(firstCharge.spentCents, 55);
+  assert.equal(firstCharge.spentCents, 30);
 
-  // Attempt to charge 50 cents -> fails atomically, balance stays 45, no tx row inserted
+  // Attempt to charge 120 credits -> fails atomically, balance stays 45, no tx row inserted
   const failCharge = await store.chargeCredits({
     userId: user.id,
-    action: 'preview_video_1080p',
-    costCents: 85,
+    action: 'preview_video_720p',
+    costCents: 120,
   });
   assert.equal(failCharge.ok, false);
   assert.equal(failCharge.insufficientBalance, true);
@@ -49,11 +49,11 @@ test('D1Store grants 100 welcome credits and enforces atomic chargeCredits with 
 
   const afterFail = await store.getUserById(user.id);
   assert.equal(afterFail?.balanceCents, 45);
-  assert.equal(afterFail?.spentCents, 55);
+  assert.equal(afterFail?.spentCents, 30);
   const txsAfterFail = await store.getRecentTransactions(user.id);
   assert.equal(txsAfterFail.length, 2);
 
-  // Concurrent charges: 45 remaining, 3 concurrent 20-cent calls -> at most 2 succeed, balance >= 0
+  // Concurrent charges: 45 remaining, 3 concurrent 20-credit calls -> at most 2 succeed, balance >= 0
   const results = await Promise.all([
     store.chargeCredits({ userId: user.id, action: 'c1', costCents: 20 }),
     store.chargeCredits({ userId: user.id, action: 'c2', costCents: 20 }),
@@ -66,7 +66,17 @@ test('D1Store grants 100 welcome credits and enforces atomic chargeCredits with 
 
   const finalUser = await store.getUserById(user.id);
   assert.equal(finalUser?.balanceCents, 5);
-  assert.equal(finalUser?.spentCents, 95);
+  assert.equal(finalUser?.spentCents, 70);
+
+  // Atomic refund restores balance and reduces spentCents
+  const refunded = await store.refundCredits({
+    userId: user.id,
+    action: 'c1',
+    refundCents: 20,
+  });
+  assert.equal(refunded.ok, true);
+  assert.equal(refunded.balanceCents, 25);
+  assert.equal(refunded.spentCents, 50);
 });
 
 test('D1Store issues encrypted MCP keys, verifies, and rotates without altering balance', async (t) => {
@@ -74,11 +84,11 @@ test('D1Store issues encrypted MCP keys, verifies, and rotates without altering 
   t.after(() => db.close());
 
   const user = await store.upsertUserFromEmail('keys@example.com');
-  await store.chargeCredits({ userId: user.id, action: 'remake_visual', costCents: 18 });
+  await store.chargeCredits({ userId: user.id, action: 'remake_visual', costCents: 15 });
 
   const k1 = await store.issueOrGetMcpKey(user.id, user.email, user.displayName);
   assert.match(k1.key, /^lc_live_[a-f0-9]{48}$/);
-  assert.equal(k1.balanceCents, 82);
+  assert.equal(k1.balanceCents, 60);
 
   // Re-issuing returns the exact same decrypted key
   const k1Again = await store.issueOrGetMcpKey(user.id);
@@ -87,12 +97,12 @@ test('D1Store issues encrypted MCP keys, verifies, and rotates without altering 
   const verified1 = await store.verifyAndTouchMcpKey(k1.key);
   assert.ok(verified1);
   assert.equal(verified1.callCount, 1);
-  assert.equal(verified1.balanceCents, 82);
+  assert.equal(verified1.balanceCents, 60);
 
-  // Rotate revokes k1 and preserves balance (82)
+  // Rotate revokes k1 and preserves balance (60)
   const k2 = await store.rotateMcpKey(user.id);
   assert.notEqual(k2.key, k1.key);
-  assert.equal(k2.balanceCents, 82);
+  assert.equal(k2.balanceCents, 60);
   assert.equal(await store.verifyAndTouchMcpKey(k1.key), null);
   assert.ok(await store.verifyAndTouchMcpKey(k2.key));
 });
@@ -104,27 +114,27 @@ test('D1Store topUpCredits is strictly idempotent and rolls back duplicate idemp
   const user = await store.upsertUserFromEmail('billing@example.com');
   const first = await store.topUpCredits({
     ownerId: user.id,
-    addCents: 1000,
+    addCents: 600,
     provider: 'creem',
     skuId: 'pack_10',
     idempotencyKey: 'evt_12345',
   });
   assert.equal(first.ok, true);
   assert.equal(first.duplicate, false);
-  assert.equal(first.balanceCents, 1100);
-  assert.equal(first.grantedCents, 1100);
+  assert.equal(first.balanceCents, 675);
+  assert.equal(first.grantedCents, 675);
 
   const dup = await store.topUpCredits({
     ownerId: user.id,
-    addCents: 1000,
+    addCents: 600,
     provider: 'creem',
     skuId: 'pack_10',
     idempotencyKey: 'evt_12345',
   });
   assert.equal(dup.ok, true);
   assert.equal(dup.duplicate, true);
-  assert.equal(dup.balanceCents, 1100);
-  assert.equal(dup.grantedCents, 1100);
+  assert.equal(dup.balanceCents, 675);
+  assert.equal(dup.grantedCents, 675);
 
   const txs = await store.getRecentTransactions(user.id);
   assert.equal(txs.length, 2); // welcome_bonus + 1 topup

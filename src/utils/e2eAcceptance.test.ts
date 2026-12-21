@@ -427,7 +427,7 @@ test('LaunchCraft black-box E2E acceptance suite (Auth OTP, D1 workspace, MCP, C
       user: { uid: string; email: string; balanceCents: number };
     };
     assert.equal(verifyAliceJson.ok, true);
-    assert.equal(verifyAliceJson.user.balanceCents, 100);
+    assert.equal(verifyAliceJson.user.balanceCents, 75);
     aliceUid = verifyAliceJson.user.uid;
 
     // GET /api/auth/me with cookie returns authenticated user & 100 credits
@@ -442,7 +442,7 @@ test('LaunchCraft black-box E2E acceptance suite (Auth OTP, D1 workspace, MCP, C
     };
     assert.equal(meJson.authenticated, true);
     assert.equal(meJson.user.uid, aliceUid);
-    assert.equal(meJson.user.balanceCents, 100);
+    assert.equal(meJson.user.balanceCents, 75);
 
     // Logout clears lc_session
     const logoutResp = await fetch(`${baseUrl}/api/auth/logout`, {
@@ -483,7 +483,7 @@ test('LaunchCraft black-box E2E acceptance suite (Auth OTP, D1 workspace, MCP, C
       user: { uid: string; balanceCents: number };
     };
     assert.equal(verifyAgainJson.user.uid, aliceUid);
-    assert.equal(verifyAgainJson.user.balanceCents, 100);
+    assert.equal(verifyAgainJson.user.balanceCents, 75);
   });
 
   // Helper to sign in a second user (Bob) via Email OTP
@@ -668,7 +668,7 @@ test('LaunchCraft black-box E2E acceptance suite (Auth OTP, D1 workspace, MCP, C
       credits: { balanceCents: number };
     };
     assert.equal(keysMeBeforeJson.hasKey, false);
-    assert.equal(keysMeBeforeJson.credits.balanceCents, 100);
+    assert.equal(keysMeBeforeJson.credits.balanceCents, 75);
 
     const issueResp = await fetch(`${baseUrl}/api/mcp/keys/issue`, {
       method: 'POST',
@@ -687,7 +687,7 @@ test('LaunchCraft black-box E2E acceptance suite (Auth OTP, D1 workspace, MCP, C
     };
     assert.equal(issueJson.hasKey, true);
     assert.match(issueJson.key, /^lc_live_[a-f0-9]{48}$/);
-    assert.equal(issueJson.credits.balanceCents, 100);
+    assert.equal(issueJson.credits.balanceCents, 75);
     const firstKey = issueJson.key;
 
     const keysMeAfterIssue = await fetch(`${baseUrl}/api/mcp/keys/me`, {
@@ -701,7 +701,7 @@ test('LaunchCraft black-box E2E acceptance suite (Auth OTP, D1 workspace, MCP, C
     };
     assert.equal(keysMeAfterJson.hasKey, true);
     assert.ok(keysMeAfterJson.maskedKey.startsWith('lc_live_'));
-    assert.equal(keysMeAfterJson.credits.balanceCents, 100);
+    assert.equal(keysMeAfterJson.credits.balanceCents, 75);
 
     const rotateResp = await fetch(`${baseUrl}/api/mcp/keys/rotate`, {
       method: 'POST',
@@ -719,7 +719,7 @@ test('LaunchCraft black-box E2E acceptance suite (Auth OTP, D1 workspace, MCP, C
     };
     assert.match(rotateJson.key, /^lc_live_[a-f0-9]{48}$/);
     assert.notEqual(rotateJson.key, firstKey);
-    assert.equal(rotateJson.credits.balanceCents, 100);
+    assert.equal(rotateJson.credits.balanceCents, 75);
     const activeKey = rotateJson.key;
 
     // Revoked key is rejected on POST /api/mcp

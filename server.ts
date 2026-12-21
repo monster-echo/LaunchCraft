@@ -51,7 +51,10 @@ import {
   WELCOME_CREDIT_CENTS,
   extractBearerOrHeaderKey,
   formatUsdFromCents,
+  getLayerDecomposeCostCredits,
+  getPreviewVideoCostCredits,
   getRemakeVisualCostCents,
+  getTranslateBatchCostCredits,
   maskMcpKey,
   type McpKeyRecord,
 } from './src/utils/mcpKeyStore';
@@ -742,69 +745,82 @@ function insufficientCreditsPayload(action: string, requiredCents: number, balan
   };
 }
 
-function checkRestCreditsOr402(
+class SlidingWindowUserLimiter {
+  private readonly buckets = new Map<string, number[]>();
+
+  consume(key: string, maxRequests: number, windowMs: number): { allowed: boolean; retryAfterSeconds: number } {
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const prev = this.buckets.get(key) || [];
+    const recent = prev.filter((ts) => ts > cutoff);
+    if (recent.length >= maxRequests) {
+      this.buckets.set(key, recent);
+      const retryAfterSeconds = Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000));
+      return { allowed: false, retryAfterSeconds };
+    }
+    recent.push(now);
+    this.buckets.set(key, recent);
+    if (this.buckets.size > 4000) {
+      for (const [k, stamps] of this.buckets.entries()) {
+        if (stamps.length === 0 || stamps[stamps.length - 1] <= cutoff) {
+          this.buckets.delete(k);
+        }
+      }
+    }
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+}
+
+const freeAiRateLimiter = new SlidingWindowUserLimiter();
+
+function checkFreeAiRateLimitOr429(
+  req: express.Request,
   res: express.Response,
-  billingRecord: D1BillingRecord | null,
-  costCents: number,
-  action: string
+  bucket: string,
+  maxPerHour: number
 ): boolean {
-  if (res.locals?.internalMcp) {
-    return true;
-  }
-  if (costCents > 0 && !billingRecord) {
-    res.status(401).json({
-      error: 'Sign in to use AI editing (includes 100 free credits).',
+  if (res.locals?.internalMcp) return true;
+  const acct = res.locals?.account as { uid?: string } | undefined;
+  const apiRec = res.locals?.apiKeyRecord as D1BillingRecord | undefined;
+  const userKey = acct?.uid || apiRec?.userId || req.ip || 'anon';
+  const result = freeAiRateLimiter.consume(`${bucket}:${userKey}`, maxPerHour, 60 * 60 * 1000);
+  if (!result.allowed) {
+    res.setHeader('Retry-After', String(result.retryAfterSeconds));
+    res.status(429).json({
+      error: `Rate limit reached for ${bucket}. Please retry in ${result.retryAfterSeconds}s.`,
+      retryAfterSeconds: result.retryAfterSeconds,
     });
-    return false;
-  }
-  if (billingRecord && costCents > 0 && billingRecord.balanceCents < costCents) {
-    res.status(402).json(insufficientCreditsPayload(action, costCents, billingRecord.balanceCents));
     return false;
   }
   return true;
 }
 
-async function buildMeteringResponseFields(
+interface CreditReservation {
+  ok: true;
+  reserved: boolean;
+  balanceCents?: number;
+  refund: () => Promise<void>;
+}
+
+async function reserveRestCreditsOr402(
+  res: express.Response,
   billingRecord: D1BillingRecord | null,
-  action: string,
   costCents: number,
-  resolution?: ImageResolutionTier
-): Promise<
-  | {
-      ok: true;
-      fields: {
-        metering: {
-          action: string;
-          costCents: number;
-          costCredits: number;
-          costUsd: string;
-          resolution?: ImageResolutionTier;
-        };
-        credits?: {
-          costCents: number;
-          costCredits: number;
-          costUsd: string;
-          balanceCents: number;
-          balanceCredits: number;
-          balanceUsd: string;
-          resolution?: ImageResolutionTier;
-        };
-      };
-    }
-  | {
-      ok: false;
-      errorBody: ReturnType<typeof insufficientCreditsPayload>;
-    }
-> {
-  const metering = {
-    action,
-    costCents,
-    costCredits: costCents,
-    costUsd: formatUsdFromCents(costCents),
-    ...(resolution ? { resolution } : {}),
-  };
+  action: string
+): Promise<CreditReservation | { ok: false }> {
+  if (res.locals?.internalMcp || costCents <= 0) {
+    return {
+      ok: true,
+      reserved: false,
+      balanceCents: billingRecord?.balanceCents,
+      refund: async () => {},
+    };
+  }
   if (!billingRecord) {
-    return { ok: true, fields: { metering } };
+    res.status(401).json({
+      error: `Sign in to use AI editing (includes ${WELCOME_CREDIT_CENTS} free credits).`,
+    });
+    return { ok: false };
   }
   const charged = await d1Store.chargeCredits({
     userId: billingRecord.userId,
@@ -813,24 +829,57 @@ async function buildMeteringResponseFields(
     costCents,
   });
   if (!charged.ok) {
-    return {
-      ok: false,
-      errorBody: insufficientCreditsPayload(action, costCents, charged.balanceCents),
-    };
+    res.status(402).json(insufficientCreditsPayload(action, costCents, charged.balanceCents));
+    return { ok: false };
   }
+  let refunded = false;
   return {
     ok: true,
-    fields: {
-      metering,
-      credits: {
-        costCents,
-        costCredits: costCents,
-        costUsd: formatUsdFromCents(costCents),
-        balanceCents: charged.balanceCents,
-        balanceCredits: charged.balanceCents,
-        balanceUsd: formatUsdFromCents(charged.balanceCents),
-        ...(resolution ? { resolution } : {}),
-      },
+    reserved: true,
+    balanceCents: charged.balanceCents,
+    refund: async () => {
+      if (refunded) return;
+      refunded = true;
+      await d1Store
+        .refundCredits({
+          userId: billingRecord.userId,
+          mcpKeyId: billingRecord.mcpKeyId,
+          action,
+          refundCents: costCents,
+        })
+        .catch(() => {});
+    },
+  };
+}
+
+function buildReservedMeteringFields(
+  billingRecord: D1BillingRecord | null,
+  action: string,
+  costCents: number,
+  reservation: CreditReservation,
+  resolution?: ImageResolutionTier
+) {
+  const metering = {
+    action,
+    costCents,
+    costCredits: costCents,
+    costUsd: formatUsdFromCents(costCents),
+    ...(resolution ? { resolution } : {}),
+  };
+  if (!billingRecord) {
+    return { metering };
+  }
+  const balanceCents = reservation.balanceCents ?? billingRecord.balanceCents;
+  return {
+    metering,
+    credits: {
+      costCents,
+      costCredits: costCents,
+      costUsd: formatUsdFromCents(costCents),
+      balanceCents,
+      balanceCredits: balanceCents,
+      balanceUsd: formatUsdFromCents(balanceCents),
+      ...(resolution ? { resolution } : {}),
     },
   };
 }
@@ -879,7 +928,14 @@ async function startServer() {
   const account = requireAccount((token) => verifySessionJwt(token, secrets.authJwtSecret));
   app.use('/api/auth', createAuthRouter({ store: d1Store, mailService, secrets }));
   app.use(
-    ['/api/mcp/keys', '/api/billing/checkout', '/api/mcp/publish', '/api/projects', '/api/templates'],
+    [
+      '/api/mcp/keys',
+      '/api/billing/checkout',
+      '/api/mcp/publish',
+      '/api/projects',
+      '/api/templates',
+      '/api/github/analyze',
+    ],
     account
   );
   app.use('/api/ai', async (req, res, next) => {
@@ -1260,23 +1316,19 @@ async function startServer() {
   }
 
   app.post('/api/ai/generate-preview-video', async (req, res) => {
+    let reservation: CreditReservation | null = null;
     try {
       const firstFrameUrl = String(req.body?.firstFrameUrl || '').trim();
       if (!firstFrameUrl) {
         return res.status(400).json({ error: 'firstFrameUrl is required.' });
       }
       const resolution = req.body?.resolution === '720p' ? '720p' : '1080p';
-      const costCents =
-        resolution === '720p'
-          ? CREDIT_COSTS_CENTS.preview_video_720p
-          : CREDIT_COSTS_CENTS.preview_video_1080p;
+      const durationSec = Math.min(10, Math.max(3, Math.round(Number(req.body?.durationSec || 6))));
+      const costCents = getPreviewVideoCostCredits(resolution, durationSec);
       const ownerId = String(req.body?.ownerId || '').trim();
       const ownerRecord = await resolveRestBillingRecord(req, ownerId, res);
-      if (!checkRestCreditsOr402(res, ownerRecord, costCents, `preview_video_${resolution}`)) {
-        return;
-      }
       const videoModeration = await screenPromptWithCreemModeration({
-        prompt: `App Preview video generation (${resolution}): ${String(req.body?.prompt || req.body?.appName || 'App Store preview video')}`,
+        prompt: `App Preview video generation (${resolution}, ${durationSec}s): ${String(req.body?.prompt || req.body?.appName || 'App Store preview video')}`,
         externalId: `video_${ownerId || 'anon'}_${Date.now()}`,
       });
       if (!videoModeration.allowed) {
@@ -1285,6 +1337,16 @@ async function startServer() {
           moderationId: videoModeration.moderationId,
         });
       }
+      const reserved = await reserveRestCreditsOr402(
+        res,
+        ownerRecord,
+        costCents,
+        `generate_preview_video_${resolution}_${durationSec}s`
+      );
+      if (!reserved.ok) {
+        return;
+      }
+      reservation = reserved;
 
       const result = await runOmniAppPreviewVideo({
         firstFrameUrl,
@@ -1292,25 +1354,10 @@ async function startServer() {
         prompt: String(req.body?.prompt || ''),
         aspectRatio: req.body?.aspectRatio === '16:9' ? '16:9' : '9:16',
         resolution,
-        durationSec: Number(req.body?.durationSec || 6),
+        durationSec,
       });
 
-      let nextBalanceCents = ownerRecord?.balanceCents;
-      if (ownerRecord) {
-        const charged = await d1Store.chargeCredits({
-          userId: ownerRecord.userId,
-          mcpKeyId: ownerRecord.mcpKeyId,
-          action: `generate_preview_video_${resolution}`,
-          costCents,
-        });
-        if (!charged.ok) {
-          return res.status(402).json(
-            insufficientCreditsPayload(`preview_video_${resolution}`, costCents, charged.balanceCents)
-          );
-        }
-        nextBalanceCents = charged.balanceCents;
-      }
-
+      const nextBalanceCents = reservation.balanceCents ?? ownerRecord?.balanceCents;
       return res.json({
         ...result,
         credits: ownerRecord
@@ -1324,6 +1371,7 @@ async function startServer() {
           : undefined,
       });
     } catch (error) {
+      if (reservation) await reservation.refund();
       return res.status(500).json({
         error: error instanceof Error ? error.message : 'App Preview video generation failed.',
       });
@@ -1483,6 +1531,9 @@ async function startServer() {
   // 0e. Convert a Real Published Store Listing into a Reusable Commercial Template
   app.post('/api/ai/template-from-store', async (req, res) => {
     try {
+      if (!checkFreeAiRateLimitOr429(req, res, 'template_from_store', 20)) {
+        return;
+      }
       const {
         listing: providedListing,
         queryOrUrl = '',
@@ -1767,6 +1818,9 @@ async function startServer() {
   // 1. GitHub Repository & Multimodal Screenshot Analyzer (Gemini Interactions API)
   app.post('/api/github/analyze', async (req, res) => {
     try {
+      if (!checkFreeAiRateLimitOr429(req, res, 'github_analyze', 15)) {
+        return;
+      }
       const { repoUrl = '', appIdea = '', screenshots = [] } = req.body as {
         repoUrl?: string;
         appIdea?: string;
@@ -2012,6 +2066,9 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
   // 2. Extract reusable visual template from a top-app reference screenshot ("吸图转模板")
   app.post('/api/ai/extract-template', async (req, res) => {
     try {
+      if (!checkFreeAiRateLimitOr429(req, res, 'extract_template', 20)) {
+        return;
+      }
       const { referenceImage, sourceAppName = '' } = req.body as {
         referenceImage?: string;
         sourceAppName?: string;
@@ -2088,6 +2145,7 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
 
   // 3. Nano Banana 3 Commercial Store Asset Generator
   app.post('/api/ai/generate-visual', async (req, res) => {
+    let reservation: CreditReservation | null = null;
     try {
       const {
         targetSlot = 'apple_screenshot',
@@ -2117,9 +2175,6 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const costCents = getRemakeVisualCostCents(requestedImageSize);
       const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
-      if (!checkRestCreditsOr402(res, billingRecord, costCents, 'generate_visual')) {
-        return;
-      }
 
       const visualModeration = await screenPromptWithCreemModeration({
         prompt: `Store visual generation (${targetSlot}) for ${appName}: ${headline} ${subline} ${templatePromptRecipe}`.trim(),
@@ -2132,6 +2187,12 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
         });
         return;
       }
+
+      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'generate_visual');
+      if (!reserved.ok) {
+        return;
+      }
+      reservation = reserved;
 
       const aspectRatioMap: Record<string, '1:1' | '9:16' | '16:9' | '3:4'> = {
         app_icon: '1:1',
@@ -2197,15 +2258,13 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
       const filename = `nb3_${targetSlot}_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
       await r2Storage.putGenerated(filename, Buffer.from(img.data, 'base64'), mimeType);
 
-      const meteringResult = await buildMeteringResponseFields(
+      const meteringFields = buildReservedMeteringFields(
         billingRecord,
         'generate_visual',
         costCents,
+        reservation,
         resolvedImageSize
       );
-      if (!meteringResult.ok) {
-        return res.status(402).json(meteringResult.errorBody);
-      }
 
       res.json({
         imageUrl: `/generated/${filename}`,
@@ -2213,9 +2272,10 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         aspectRatio,
         imageSize: resolvedImageSize,
         model: GEMINI_IMAGE_MODEL,
-        ...meteringResult.fields,
+        ...meteringFields,
       });
     } catch (err) {
+      if (reservation) await reservation.refund();
       const message = err instanceof Error ? err.message : 'Nano Banana 3 生图失败';
       res.status(500).json({ error: message });
     }
@@ -2224,6 +2284,9 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
   // 3a. Upload a lightweight reference image from the Studio chatbox to R2 (avoids sending Base64 into dsh-brain)
   app.post('/api/ai/upload-reference', async (req, res) => {
     try {
+      if (!checkFreeAiRateLimitOr429(req, res, 'upload_reference', 30)) {
+        return;
+      }
       const { dataUrl = '' } = req.body as { dataUrl?: string };
       const match = String(dataUrl || '').match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i);
       if (!match) {
@@ -2387,6 +2450,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
 
   // 3b. Studio Visual Copilot Chatbox (dsh-brain + LaunchCraft Skill + /api/dsh/mcp -> Nano Banana 3)
   app.post('/api/ai/studio-chat', async (req, res) => {
+    let reservation: CreditReservation | null = null;
     try {
       const {
         projectId = '',
@@ -2435,9 +2499,16 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
       if (confirmRenderPlan && typeof confirmRenderPlan.prompt === 'string' && confirmRenderPlan.prompt.trim()) {
         const planSize = normalizeImageSizeTier(confirmRenderPlan.imageSize || imageSize);
         const planCostCents = getRemakeVisualCostCents(planSize);
-        if (!checkRestCreditsOr402(res, billingRecord, planCostCents, 'studio_chat_image')) {
+        const reserved = await reserveRestCreditsOr402(
+          res,
+          billingRecord,
+          planCostCents,
+          'studio_chat_image'
+        );
+        if (!reserved.ok) {
           return;
         }
+        reservation = reserved;
         const planPlatform: PlatformId =
           confirmRenderPlan.platform === 'google_play' || confirmRenderPlan.platform === 'harmonyos'
             ? confirmRenderPlan.platform
@@ -2462,15 +2533,13 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
           imageSize: planSize,
         });
 
-        const meteringResult = await buildMeteringResponseFields(
+        const meteringFields = buildReservedMeteringFields(
           billingRecord,
           'studio_chat_image',
           planCostCents,
+          reservation,
           planSize
         );
-        if (!meteringResult.ok) {
-          return res.status(402).json(meteringResult.errorBody);
-        }
 
         const cleanedPatch: Record<string, string> = {};
         if (confirmRenderPlan.copyPatch) {
@@ -2500,9 +2569,13 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
                   { label: 'Punchier headline (free)', kind: 'followup', prompt: 'Only tighten the headline and subline copy without redrawing the image' },
                   { label: 'Try another color mood', kind: 'followup', prompt: 'Keep this layout and suggest 2 alternative color mood directions' },
                 ],
-          ...meteringResult.fields,
+          ...meteringFields,
           brainEngine: 'dsh-brain-confirmed',
         });
+      }
+
+      if (!checkFreeAiRateLimitOr429(req, res, 'studio_chat', 60)) {
+        return;
       }
 
       const trimmedMsg = String(message || '').trim().slice(0, 1200);
@@ -2659,6 +2732,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
         brainEngine: 'dsh-brain',
       });
     } catch (err) {
+      if (reservation) await reservation.refund();
       const msg = err instanceof Error ? err.message : 'Studio Copilot chat failed';
       console.error('[studio-chat] dsh-brain error:', msg);
       res.status(502).json({ error: msg });
@@ -2667,6 +2741,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
 
   // 3c. Gemini Multimodal Benchmark Comparison & Pros/Cons Diagnosis (对比 -> 找优缺点 -> 生成分层与重做方案)
   app.post('/api/ai/compare-diagnose', async (req, res) => {
+    let reservation: CreditReservation | null = null;
     try {
       const {
         userImageUrl = '',
@@ -2707,9 +2782,11 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
 
       const costCents = CREDIT_COSTS_CENTS.compare_diagnose;
       const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
-      if (!checkRestCreditsOr402(res, billingRecord, costCents, 'compare_diagnose')) {
+      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'compare_diagnose');
+      if (!reserved.ok) {
         return;
       }
+      reservation = reserved;
 
       const ai = getAiClient();
       const inputParts: Array<
@@ -2807,19 +2884,18 @@ ${langInstruction}
         throw new Error('Gemini compare-diagnose returned empty output.');
       }
       const diagnosis = JSON.parse(rawJson);
-      const meteringResult = await buildMeteringResponseFields(
+      const meteringFields = buildReservedMeteringFields(
         billingRecord,
         'compare_diagnose',
-        costCents
+        costCents,
+        reservation
       );
-      if (!meteringResult.ok) {
-        return res.status(402).json(meteringResult.errorBody);
-      }
       res.json({
         diagnosis,
-        ...meteringResult.fields,
+        ...meteringFields,
       });
     } catch (err) {
+      if (reservation) await reservation.refund();
       const msg = err instanceof Error ? err.message : '对比诊断失败';
       res.status(500).json({ error: msg });
     }
@@ -2827,6 +2903,7 @@ ${langInstruction}
 
   // 3d. Nano Banana 3 Remake & Layered / Local-Region Precision Editing (一键重做 + 分层局部精修 + Hard-Mask & Move + Brand Kit)
   app.post('/api/ai/remake-visual', async (req, res) => {
+    let reservation: CreditReservation | null = null;
     try {
       const {
         mode = 'full_remake',
@@ -2898,9 +2975,11 @@ ${langInstruction}
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const costCents = getRemakeVisualCostCents(requestedImageSize);
       const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
-      if (!checkRestCreditsOr402(res, billingRecord, costCents, 'remake_visual')) {
+      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'remake_visual');
+      if (!reserved.ok) {
         return;
       }
+      reservation = reserved;
 
       const aspectRatio: '1:1' | '16:9' | '9:16' | '3:4' | '21:9' | '3:2' =
         requestedAspectRatio ||
@@ -3042,15 +3121,13 @@ ${platformGuard}`;
       const output = Buffer.from(outImg.data, 'base64');
       await r2Storage.putGenerated(fname, edit ? await edit.finish(output) : output, outMime);
 
-      const meteringResult = await buildMeteringResponseFields(
+      const meteringFields = buildReservedMeteringFields(
         billingRecord,
         'remake_visual',
         costCents,
+        reservation,
         resolvedImageSize
       );
-      if (!meteringResult.ok) {
-        return res.status(402).json(meteringResult.errorBody);
-      }
 
       res.json({
         imageUrl: `/generated/${fname}`,
@@ -3058,9 +3135,10 @@ ${platformGuard}`;
         layerKind,
         imageSize: resolvedImageSize,
         model: GEMINI_IMAGE_MODEL,
-        ...meteringResult.fields,
+        ...meteringFields,
       });
     } catch (err) {
+      if (reservation) await reservation.refund();
       const msg = err instanceof Error ? err.message : 'Nano Banana 3 重做失败';
       res.status(500).json({ error: msg });
     }
@@ -3068,6 +3146,7 @@ ${platformGuard}`;
 
   // 3e. Nano Banana 3 Multi-Aspect AI Reframe / Outpaint (9:16 | 3:4 | 16:9 | 1:1)
   app.post('/api/ai/reframe', async (req, res) => {
+    let reservation: CreditReservation | null = null;
     try {
       const {
         userImageUrl = '',
@@ -3106,9 +3185,6 @@ ${platformGuard}`;
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const costCents = getRemakeVisualCostCents(requestedImageSize);
       const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
-      if (!checkRestCreditsOr402(res, billingRecord, costCents, 'reframe')) {
-        return;
-      }
 
       const reframeModeration = await screenPromptWithCreemModeration({
         prompt: `Store visual reframe (${platform} ${aspectRatio} ${visualTrack}) for ${appName}`,
@@ -3121,6 +3197,12 @@ ${platformGuard}`;
         });
         return;
       }
+
+      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'reframe');
+      if (!reserved.ok) {
+        return;
+      }
+      reservation = reserved;
 
       const brandResolution = await resolveBrandIngredientsInputs(brandIngredients, 1);
 
@@ -3165,24 +3247,23 @@ ${platformGuard}`;
       const fname = `nb3_reframe_${Date.now()}_${crypto.randomBytes(16).toString('hex')}.png`;
       await r2Storage.putGenerated(fname, Buffer.from(outImg.data, 'base64'), 'image/png');
 
-      const meteringResult = await buildMeteringResponseFields(
+      const meteringFields = buildReservedMeteringFields(
         billingRecord,
         'reframe',
         costCents,
+        reservation,
         resolvedImageSize
       );
-      if (!meteringResult.ok) {
-        return res.status(402).json(meteringResult.errorBody);
-      }
 
       res.json({
         imageUrl: `/generated/${fname}`,
         aspectRatio,
         imageSize: resolvedImageSize,
         model: GEMINI_IMAGE_MODEL,
-        ...meteringResult.fields,
+        ...meteringFields,
       });
     } catch (err) {
+      if (reservation) await reservation.refund();
       const msg = err instanceof Error ? err.message : 'AI Reframe failed';
       res.status(500).json({ error: msg });
     }
@@ -3190,6 +3271,7 @@ ${platformGuard}`;
 
   // 3f. Nano Banana 3 RGBA Layer Decomposition (3-6 full-canvas registered PNG layers or transparent cutout)
   app.post('/api/ai/decompose-layers', async (req, res) => {
+    let reservation: CreditReservation | null = null;
     try {
       const {
         userImageUrl = '',
@@ -3225,12 +3307,6 @@ ${platformGuard}`;
         return;
       }
 
-      const costCents = CREDIT_COSTS_CENTS.layer_decompose;
-      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
-      if (!checkRestCreditsOr402(res, billingRecord, costCents, 'layer_decompose')) {
-        return;
-      }
-
       const validAspectRatios = ['1:1', '9:16', '16:9', '3:4'] as const;
       const aspectRatio = validAspectRatios.includes(requestedAspectRatio)
         ? requestedAspectRatio
@@ -3240,6 +3316,19 @@ ${platformGuard}`;
         ? (imageSize as '1K' | '2K' | '4K')
         : '1K';
       const validMode: 'layers' | 'cutout' = mode === 'cutout' ? 'cutout' : 'layers';
+
+      const costCents = getLayerDecomposeCostCredits(validMode, resolvedImageSize);
+      const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
+      const reserved = await reserveRestCreditsOr402(
+        res,
+        billingRecord,
+        costCents,
+        `layer_decompose_${validMode}_${resolvedImageSize}`
+      );
+      if (!reserved.ok) {
+        return;
+      }
+      reservation = reserved;
 
       const prompt =
         validMode === 'cutout'
@@ -3327,22 +3416,21 @@ Output each layer as a separate image in exact z-order (Layer 0 first, followed 
         })
       );
 
-      const meteringResult = await buildMeteringResponseFields(
+      const meteringFields = buildReservedMeteringFields(
         billingRecord,
-        'layer_decompose',
+        `layer_decompose_${validMode}_${resolvedImageSize}`,
         costCents,
+        reservation,
         resolvedImageSize
       );
-      if (!meteringResult.ok) {
-        return res.status(402).json(meteringResult.errorBody);
-      }
 
       res.json({
         layers,
         model: GEMINI_IMAGE_MODEL,
-        ...meteringResult.fields,
+        ...meteringFields,
       });
     } catch (err) {
+      if (reservation) await reservation.refund();
       const msg = err instanceof Error ? err.message : 'RGBA layer decomposition failed';
       res.status(500).json({ error: msg });
     }
@@ -3351,6 +3439,9 @@ Output each layer as a separate image in exact z-order (Layer 0 first, followed 
   // 3g. Auto-Detect Editable Store Poster Elements (Bounding Boxes 0..1000 -> 0..100%)
   app.post('/api/ai/detect-elements', async (req, res) => {
     try {
+      if (!checkFreeAiRateLimitOr429(req, res, 'detect_elements', 60)) {
+        return;
+      }
       const {
         imageUrl = '',
         platform = 'apple',
@@ -3483,20 +3574,24 @@ Return up to 8 distinct elements in JSON. Prefer individual objects, labels, cha
           });
       });
 
-      const meteringResult = await buildMeteringResponseFields(
+      const freeReservation: CreditReservation = {
+        ok: true,
+        reserved: false,
+        balanceCents: billingRecord?.balanceCents,
+        refund: async () => {},
+      };
+      const meteringFields = buildReservedMeteringFields(
         billingRecord,
         'detect_elements',
-        CREDIT_COSTS_CENTS.free_tool
+        CREDIT_COSTS_CENTS.free_tool,
+        freeReservation
       );
-      if (!meteringResult.ok) {
-        return res.status(402).json(meteringResult.errorBody);
-      }
 
       res.setHeader('X-Detection-Cache', cached ? 'HIT' : 'MISS');
       res.json({
         elements,
         cached,
-        ...meteringResult.fields,
+        ...meteringFields,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Element detection failed';
@@ -3506,6 +3601,7 @@ Return up to 8 distinct elements in JSON. Prefer individual objects, labels, cha
 
   // 3h. 1-Call Multi-Locale Batch Translation (1..85 App Store / Google Play Locales)
   app.post('/api/ai/translate-batch', async (req, res) => {
+    let reservation: CreditReservation | null = null;
     try {
       const {
         platform = 'apple',
@@ -3575,6 +3671,22 @@ Source Screenshot Slots:
 ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | subline="${s.subline}"`).join('\n')}`;
 
       const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
+      const translateCostCents = getTranslateBatchCostCredits(cleanedLocales.length);
+      if (translateCostCents === 0) {
+        if (!checkFreeAiRateLimitOr429(req, res, 'translate_batch_free', 20)) {
+          return;
+        }
+      }
+      const reserved = await reserveRestCreditsOr402(
+        res,
+        billingRecord,
+        translateCostCents,
+        `translate_batch_${cleanedLocales.length}`
+      );
+      if (!reserved.ok) {
+        return;
+      }
+      reservation = reserved;
       const ai = getAiClient();
       const interaction = await ai.interactions.create({
         model: GEMINI_TEXT_MODEL,
@@ -3661,21 +3773,20 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         translations[clamped.locale] = clamped;
       }
 
-      const meteringResult = await buildMeteringResponseFields(
+      const meteringFields = buildReservedMeteringFields(
         billingRecord,
-        'translate_batch',
-        CREDIT_COSTS_CENTS.free_tool
+        `translate_batch_${cleanedLocales.length}`,
+        translateCostCents,
+        reservation
       );
-      if (!meteringResult.ok) {
-        return res.status(402).json(meteringResult.errorBody);
-      }
 
       res.json({
         translations,
         count: Object.keys(translations).length,
-        ...meteringResult.fields,
+        ...meteringFields,
       });
     } catch (err) {
+      if (reservation) await reservation.refund();
       const msg = err instanceof Error ? err.message : 'Batch translation failed';
       res.status(500).json({ error: msg });
     }
@@ -3858,7 +3969,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     };
     const ownerId = safePackageId(rawOwner);
     if (!ownerId) {
-      res.status(400).json({ error: '请先登录后再领取专属 MCP API Key 与 100 积分新用户额度' });
+      res.status(400).json({ error: `请先登录后再领取专属 MCP API Key 与 ${WELCOME_CREDIT_CENTS} 积分新用户额度` });
       return;
     }
     try {
@@ -4069,7 +4180,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     {
       name: 'get_account_credits',
       description:
-        'Check your remaining LaunchCraft credit balance (every new account receives 100 free welcome credits; 1 USD = 100 credits), per-tool pricing, and recent usage ledger.',
+        `Check your remaining LaunchCraft credit balance (every new account receives ${WELCOME_CREDIT_CENTS} free welcome credits), per-tool pricing, and recent usage ledger.`,
       inputSchema: { type: 'object', properties: {}, required: [] },
     },
     {
@@ -4099,7 +4210,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     {
       name: 'generate_app_preview_video',
       description:
-        'Generate a 3-10s 720p (55 credits) or 1080p (85 credits) App Store / Google Play Preview video from first/last keyframe screenshots using Gemini Omni 1.2 Flash.',
+        'Generate a 3-10s 720p (20 credits/s; 120 credits for 6s) or 1080p (30 credits/s; 180 credits for 6s) App Store / Google Play Preview video from first/last keyframe screenshots using Gemini Omni 1.2 Flash.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -4144,7 +4255,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           id,
           error: {
             code: -32001,
-            message: 'Missing MCP API Key. Sign in to LaunchCraft to get your lc_live_... key (100 free credits included) and pass Authorization: Bearer <key>.',
+            message: `Missing MCP API Key. Sign in to LaunchCraft to get your lc_live_... key (${WELCOME_CREDIT_CENTS} free credits included) and pass Authorization: Bearer <key>.`,
           },
         });
         return;
@@ -4222,23 +4333,43 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           : toolName === 'remake_store_visual' || toolName === 'reframe_store_visual'
             ? getRemakeVisualCostCents(typeof args.imageSize === 'string' ? args.imageSize : undefined)
             : toolName === 'decompose_visual_layers'
-              ? CREDIT_COSTS_CENTS.layer_decompose
+              ? getLayerDecomposeCostCredits(
+                  typeof args.mode === 'string' ? args.mode : 'layers',
+                  typeof args.imageSize === 'string' ? args.imageSize : '1K'
+                )
               : toolName === 'generate_app_preview_video'
-                ? args.resolution === '720p'
-                  ? CREDIT_COSTS_CENTS.preview_video_720p
-                  : CREDIT_COSTS_CENTS.preview_video_1080p
-                : CREDIT_COSTS_CENTS.free_tool;
+                ? getPreviewVideoCostCredits(
+                    args.resolution === '720p' ? '720p' : '1080p',
+                    Number(args.durationSec || 6)
+                  )
+                : toolName === 'localize_listing_batch'
+                  ? getTranslateBatchCostCredits(
+                      Array.isArray(args.targetLocales) ? args.targetLocales.length : 0
+                    )
+                  : CREDIT_COSTS_CENTS.free_tool;
 
-      if (verifiedRecord && toolCostCents > 0 && verifiedRecord.balanceCents < toolCostCents) {
-        res.status(402).json({
-          jsonrpc: '2.0',
-          id,
-          error: {
-            code: -32002,
-            message: `Insufficient LaunchCraft credits (${verifiedRecord.balanceCents} credits remaining; ${toolName} costs ${toolCostCents} credits). Top up in LaunchCraft Studio to continue.`,
-          },
+      let nextBalanceCents = verifiedRecord?.balanceCents;
+      let reservedMcpCharge = false;
+      if (verifiedRecord && toolCostCents > 0) {
+        const preCharged = await d1Store.chargeCredits({
+          userId: verifiedRecord.userId,
+          mcpKeyId: verifiedRecord.mcpKeyId,
+          action: toolName,
+          costCents: toolCostCents,
         });
-        return;
+        if (!preCharged.ok) {
+          res.status(402).json({
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32002,
+              message: `Insufficient LaunchCraft credits (${preCharged.balanceCents} credits remaining; ${toolName} costs ${toolCostCents} credits). Top up in LaunchCraft Studio to continue.`,
+            },
+          });
+          return;
+        }
+        reservedMcpCharge = true;
+        nextBalanceCents = preCharged.balanceCents;
       }
 
       let payload: unknown;
@@ -4528,34 +4659,23 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
             durationSec: Number(args.durationSec || 6),
           });
         } else {
+          if (reservedMcpCharge && verifiedRecord && toolCostCents > 0) {
+            reservedMcpCharge = false;
+            await d1Store
+              .refundCredits({
+                userId: verifiedRecord.userId,
+                mcpKeyId: verifiedRecord.mcpKeyId,
+                action: toolName,
+                refundCents: toolCostCents,
+              })
+              .catch(() => {});
+          }
           res.status(400).json({
             jsonrpc: '2.0',
             id,
             error: { code: -32601, message: `Unknown tool: ${toolName}` },
           });
           return;
-        }
-
-        let nextBalanceCents = verifiedRecord?.balanceCents;
-        if (verifiedRecord && toolCostCents > 0) {
-          const charged = await d1Store.chargeCredits({
-            userId: verifiedRecord.userId,
-            mcpKeyId: verifiedRecord.mcpKeyId,
-            action: toolName,
-            costCents: toolCostCents,
-          });
-          if (!charged.ok) {
-            res.status(402).json({
-              jsonrpc: '2.0',
-              id,
-              error: {
-                code: -32002,
-                message: `Insufficient LaunchCraft credits (${charged.balanceCents} credits remaining; ${toolName} costs ${toolCostCents} credits). Top up in LaunchCraft Studio to continue.`,
-              },
-            });
-            return;
-          }
-          nextBalanceCents = charged.balanceCents;
         }
 
         res.json({
@@ -4567,6 +4687,8 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
             ...(verifiedRecord
               ? {
                   credits: {
+                    chargedCredits: toolCostCents,
+                    balanceCredits: nextBalanceCents ?? verifiedRecord.balanceCents,
                     chargedUsd: formatUsdFromCents(toolCostCents),
                     balanceUsd: formatUsdFromCents(nextBalanceCents ?? verifiedRecord.balanceCents),
                   },
@@ -4575,6 +4697,17 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           },
         });
       } catch (err) {
+        if (reservedMcpCharge && verifiedRecord && toolCostCents > 0) {
+          reservedMcpCharge = false;
+          await d1Store
+            .refundCredits({
+              userId: verifiedRecord.userId,
+              mcpKeyId: verifiedRecord.mcpKeyId,
+              action: toolName,
+              refundCents: toolCostCents,
+            })
+            .catch(() => {});
+        }
         res.status(500).json({
           jsonrpc: '2.0',
           id,
@@ -4741,7 +4874,10 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         toolName === 'studio_render_visual' || toolName === 'reframe_store_visual'
           ? getRemakeVisualCostCents(typeof args.imageSize === 'string' ? args.imageSize : undefined)
           : toolName === 'decompose_visual_layers'
-            ? CREDIT_COSTS_CENTS.layer_decompose
+            ? getLayerDecomposeCostCredits(
+                typeof args.mode === 'string' ? args.mode : 'layers',
+                typeof args.imageSize === 'string' ? args.imageSize : '1K'
+              )
             : CREDIT_COSTS_CENTS.free_tool;
 
       // Hard Confirmation Gate: block paid image rendering unless user explicitly confirmed
@@ -4768,24 +4904,35 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         return;
       }
 
-      if (toolCostCents > 0 && billingRecord.balanceCents < toolCostCents) {
-        const msg = `Insufficient LaunchCraft credits (${billingRecord.balanceCents} credits remaining; ${toolName} costs ${toolCostCents} credits). Top up in LaunchCraft Studio to continue.`;
-        const errPayload = {
-          code: 'INSUFFICIENT_CREDITS',
-          message: msg,
-          balanceCents: billingRecord.balanceCents,
-          requiredCents: toolCostCents,
-        };
-        res.json({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            isError: true,
-            content: [{ type: 'text', text: JSON.stringify(errPayload, null, 2) }],
-            structuredContent: errPayload,
-          },
+      let nextBalanceCents = billingRecord.balanceCents;
+      let reservedDshCharge = false;
+      if (toolCostCents > 0) {
+        const preCharged = await d1Store.chargeCredits({
+          userId: billingRecord.userId,
+          action: `dsh_${toolName}`,
+          costCents: toolCostCents,
         });
-        return;
+        if (!preCharged.ok) {
+          const msg = `Insufficient LaunchCraft credits (${preCharged.balanceCents} credits remaining; ${toolName} costs ${toolCostCents} credits). Top up in LaunchCraft Studio to continue.`;
+          const errPayload = {
+            code: 'INSUFFICIENT_CREDITS',
+            message: msg,
+            balanceCents: preCharged.balanceCents,
+            requiredCents: toolCostCents,
+          };
+          res.json({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: JSON.stringify(errPayload, null, 2) }],
+              structuredContent: errPayload,
+            },
+          });
+          return;
+        }
+        reservedDshCharge = true;
+        nextBalanceCents = preCharged.balanceCents;
       }
 
       try {
@@ -4931,6 +5078,16 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
             },
           };
         } else {
+          if (reservedDshCharge && toolCostCents > 0) {
+            reservedDshCharge = false;
+            await d1Store
+              .refundCredits({
+                userId: billingRecord.userId,
+                action: `dsh_${toolName}`,
+                refundCents: toolCostCents,
+              })
+              .catch(() => {});
+          }
           res.status(400).json({
             jsonrpc: '2.0',
             id,
@@ -4939,35 +5096,11 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           return;
         }
 
-        let nextBalanceCents = billingRecord.balanceCents;
-        if (toolCostCents > 0) {
-          const charged = await d1Store.chargeCredits({
-            userId: billingRecord.userId,
-            action: `dsh_${toolName}`,
-            costCents: toolCostCents,
-          });
-          if (!charged.ok) {
-            const errPayload = {
-              code: 'INSUFFICIENT_CREDITS',
-              message: `Insufficient LaunchCraft credits (${charged.balanceCents} remaining).`,
-            };
-            res.json({
-              jsonrpc: '2.0',
-              id,
-              result: {
-                isError: true,
-                content: [{ type: 'text', text: JSON.stringify(errPayload, null, 2) }],
-                structuredContent: errPayload,
-              },
-            });
-            return;
-          }
-          nextBalanceCents = charged.balanceCents;
-        }
-
         const finalPayload = {
           ...payload,
           credits: {
+            chargedCredits: toolCostCents,
+            balanceCredits: nextBalanceCents,
             chargedUsd: formatUsdFromCents(toolCostCents),
             balanceUsd: formatUsdFromCents(nextBalanceCents),
           },
@@ -4982,6 +5115,16 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           },
         });
       } catch (err) {
+        if (reservedDshCharge && toolCostCents > 0) {
+          reservedDshCharge = false;
+          await d1Store
+            .refundCredits({
+              userId: billingRecord.userId,
+              action: `dsh_${toolName}`,
+              refundCents: toolCostCents,
+            })
+            .catch(() => {});
+        }
         res.status(500).json({
           jsonrpc: '2.0',
           id,
@@ -5179,7 +5322,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         'December 19, 2026',
         `<p>LaunchCraft ("Service") is a digital SaaS workspace operated by Zhenwei Ruan (independent software developer) providing app store screenshot templates, visual generation tools, 46-rule store compliance auditing, and Web MCP integration for Apple App Store, Google Play, and HarmonyOS AppGallery.</p>
         <h2>1. Accounts & Credits</h2>
-        <p>Signing in grants starter AI & MCP credits. Additional non-expiring credit packs ($9 Indie Pack, $25 Launch Pack, $79 Studio Pack) are one-time digital purchases processed by our Merchant of Record, Creem.</p>
+        <p>Signing in grants ${WELCOME_CREDIT_CENTS} starter AI & MCP credits (enough for a complete 5-screen 2K store launch). Additional non-expiring credit packs ($9 Indie Pack / 600 credits, $29 Launch Pack / 2,300 credits, $79 Studio Pack / 7,000 credits) are one-time digital purchases processed by our Merchant of Record.</p>
         <h2>2. Acceptable Use</h2>
         <p>You may only use LaunchCraft for lawful software and app store marketing assets. Generating illegal, adult/NSFW, infringing, deceptive, or harmful content is strictly prohibited and may result in immediate account termination.</p>
         <h2>3. Intellectual Property</h2>
@@ -5223,7 +5366,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         'December 19, 2026',
         `<p>Payments for LaunchCraft are processed by our Merchant of Record, Creem. We want you to be confident trying LaunchCraft.</p>
         <h2>1. 14-Day Refund Window</h2>
-        <p>You may request a full refund within <strong>14 days</strong> of purchasing any credit pack ($9, $25, or $79) if the purchased credits are unused or if you experienced a technical issue preventing normal use of the service.</p>
+        <p>You may request a full refund within <strong>14 days</strong> of purchasing any credit pack ($9, $29, or $79) if the purchased credits are unused or if you experienced a technical issue preventing normal use of the service.</p>
         <h2>2. Partial Usage</h2>
         <p>If credits have already been substantially consumed for AI rendering or MCP calls, refunds may be prorated or declined except where required by applicable consumer law (including EU/UK statutory rights).</p>
         <h2>3. How to Request a Refund</h2>

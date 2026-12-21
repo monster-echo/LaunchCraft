@@ -595,7 +595,7 @@ function StudioApp() {
         ...created,
         promoDraft: {
           direction: '',
-          stores: ['apple', 'google_play', 'harmonyos'],
+          stores: ['apple'],
           reference: templateStyle(options.template),
           composing: true,
         },
@@ -656,14 +656,14 @@ function StudioApp() {
       setEmptyDraft(prev => ({
         ...prev,
         selectedTemplateId: matchedTemplateId,
-        promoDraft: { direction: '', stores: ['apple', 'google_play', 'harmonyos'], ...prev.promoDraft, reference, composing: true },
+        promoDraft: { direction: '', stores: ['apple'], ...prev.promoDraft, reference, composing: true },
       }));
     } else {
       if (activeProject.ownerId === uid) dirty.current.add(activeProject.id);
       setProjects(prev=>prev.map(p=>p.id!==activeProject.id?p:{
         ...p,
         selectedTemplateId: matchedTemplateId,
-        promoDraft:{direction:'',stores:['apple','google_play','harmonyos'],...p.promoDraft,reference,composing:true}
+        promoDraft:{direction:'',stores:['apple'],...p.promoDraft,reference,composing:true}
       }));
     }
     setOpenSheet('editor');

@@ -1097,6 +1097,56 @@ export class D1Store {
     }
   }
 
+  async refundCredits(input: {
+    userId: string;
+    mcpKeyId?: string | null;
+    action: string;
+    refundCents: number;
+  }): Promise<ChargeCreditsResult> {
+    const refund = Math.max(0, Math.round(input.refundCents));
+    const user = await this.getUserById(input.userId);
+    if (!user) {
+      return { ok: false, userNotFound: true, balanceCents: 0, spentCents: 0 };
+    }
+    if (refund <= 0) {
+      return { ok: true, balanceCents: user.balanceCents, spentCents: user.spentCents };
+    }
+
+    const now = new Date().toISOString();
+    const txId = `tx_${crypto.randomUUID()}`;
+    const results = await this.db.batch<{ balance_cents: number; spent_cents: number }>([
+      {
+        sql: `UPDATE users
+              SET balance_cents = balance_cents + ?1,
+                  spent_cents = CASE WHEN spent_cents >= ?1 THEN spent_cents - ?1 ELSE 0 END,
+                  updated_at = ?2
+              WHERE id = ?3
+              RETURNING balance_cents, spent_cents;`,
+        params: [refund, now, user.id],
+      },
+      {
+        sql: `INSERT INTO credit_transactions (
+                id, user_id, mcp_key_id, action, cost_cents, balance_after_cents, created_at
+              )
+              SELECT ?1, id, ?2, ?3, ?4, balance_cents, ?5
+              FROM users
+              WHERE id = ?6;`,
+        params: [txId, input.mcpKeyId ?? null, `refund:${input.action}`, -refund, now, user.id],
+      },
+    ]);
+
+    const first = results[0];
+    if (!first || first.results.length === 0) {
+      return { ok: false, userNotFound: true, balanceCents: 0, spentCents: 0 };
+    }
+    const row = first.results[0];
+    return {
+      ok: true,
+      balanceCents: Number(row.balance_cents),
+      spentCents: Number(row.spent_cents),
+    };
+  }
+
   async topUpCredits(input: {
     ownerId: string;
     ownerEmail?: string;

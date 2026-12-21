@@ -1,20 +1,40 @@
-import { IMAGE_PRICES, PROMO_720P_CENTS } from './renderPrice';
+import {
+  COMPARE_DIAGNOSE_CREDITS,
+  IMAGE_PRICES,
+  LAYER_DECOMPOSE_PRICES,
+  PROMO_1080P_CENTS,
+  PROMO_720P_CENTS,
+  TRANSLATE_BATCH_TIERS,
+  WELCOME_CREDITS,
+  getLayerDecomposeCostCredits,
+  getPreviewVideoCostCredits,
+  getTranslateBatchCostCredits,
+} from './renderPrice';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
-export const WELCOME_CREDIT_CENTS = 100; // $1.00 USD gifted to every new user
+export {
+  getLayerDecomposeCostCredits,
+  getPreviewVideoCostCredits,
+  getTranslateBatchCostCredits,
+};
+
+export const WELCOME_CREDIT_CENTS = WELCOME_CREDITS; // 75 free credits gifted to every new user (5 x 2K renders)
 
 export const CREDIT_COSTS_CENTS = {
-  compare_diagnose: 2, // $0.02 per Gemini multimodal comparison
-  remake_visual: 8, // $0.08 default Nano Banana 3 image render / layer edit (1K-2K)
-  remake_visual_1k: IMAGE_PRICES['1K'], // $0.06 per 1K Nano Banana 3 render
-  remake_visual_2k: IMAGE_PRICES['2K'], // $0.09 per 2K Nano Banana 3 render
-  remake_visual_4k: IMAGE_PRICES['4K'], // $0.18 per 4K Nano Banana 3 render / upscale
-  remake_visual_8k: IMAGE_PRICES['8K'], // $0.45 per 8K Nano Banana 3 render / upscale
-  layer_decompose: 12, // $0.12 per Nano Banana 3 multi-layer RGBA decomposition
-  preview_video_720p: PROMO_720P_CENTS, // $0.55 per 5-8s 720p Omni 1.2 Flash App Preview clip
-  preview_video_1080p: 85, // $0.85 per 5-8s 1080p Omni 1.2 Flash App Preview clip
+  compare_diagnose: COMPARE_DIAGNOSE_CREDITS, // 3 credits per Gemini multimodal comparison
+  remake_visual: IMAGE_PRICES['2K'], // 15 credits default Nano Banana 3 image render / edit (2K)
+  remake_visual_1k: IMAGE_PRICES['1K'], // 10 credits per 1K Nano Banana 3 render
+  remake_visual_2k: IMAGE_PRICES['2K'], // 15 credits per 2K Nano Banana 3 render
+  remake_visual_4k: IMAGE_PRICES['4K'], // 35 credits per 4K Nano Banana 3 render / upscale
+  remake_visual_8k: IMAGE_PRICES['8K'], // 100 credits per 8K Nano Banana 3 render / upscale
+  layer_decompose: LAYER_DECOMPOSE_PRICES.layers['1K'], // 45 credits default 1K 4-layer RGBA decomposition (scales by mode & size)
+  layer_decompose_cutout: LAYER_DECOMPOSE_PRICES.cutout['1K'], // 15 credits default 1K single transparent cutout
+  preview_video_720p: PROMO_720P_CENTS, // 120 credits default 6s 720p Omni 1.2 Flash clip (20 credits/sec)
+  preview_video_1080p: PROMO_1080P_CENTS, // 180 credits default 6s 1080p Omni 1.2 Flash clip (30 credits/sec)
+  translate_batch_30: TRANSLATE_BATCH_TIERS.upTo30, // 15 credits for 6..30 locale batch translation
+  translate_batch_85: TRANSLATE_BATCH_TIERS.upTo85, // 40 credits for 31..85 locale batch translation
   free_tool: 0,
 } as const;
 

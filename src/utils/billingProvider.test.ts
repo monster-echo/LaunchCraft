@@ -120,24 +120,24 @@ test('McpKeyStore.topUpCredits credits balance idempotently without double-count
     const first = store.topUpCredits({
       ownerId: 'uid_buyer',
       ownerEmail: 'buyer@indie.dev',
-      addCents: 1000,
+      addCents: BILLING_SKUS.pack_10.creditGrantCents,
       reason: 'creem:pack_10',
       idempotencyKey: 'evt_creem_99',
     });
     assert.equal(first.ok, true);
     assert.equal(first.duplicate, false);
-    assert.equal(first.balanceCents, 1100); // $1.00 welcome + $10.00 pack
+    assert.equal(first.balanceCents, 675); // 75 welcome + 600 Indie Pack
 
     // Replay same webhook event id -> zero duplicate credit
     const replay = store.topUpCredits({
       ownerId: 'uid_buyer',
       ownerEmail: 'buyer@indie.dev',
-      addCents: 1000,
+      addCents: BILLING_SKUS.pack_10.creditGrantCents,
       reason: 'creem:pack_10',
       idempotencyKey: 'evt_creem_99',
     });
     assert.equal(replay.duplicate, true);
-    assert.equal(replay.balanceCents, 1100);
+    assert.equal(replay.balanceCents, 675);
   } finally {
     if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
   }
@@ -149,4 +149,16 @@ test('checkout needs both a webhook secret and an exact product mapping', () => 
   const ready = { ...env, CREEM_WEBHOOK_SECRET: 'test' };
   assert.equal(checkoutAvailable('pack_10', ready), true);
   assert.equal(checkoutAvailable('pack_30', ready), false);
+});
+
+test('BILLING_SKUS maintains strictly monotonic unit price with zero subscription inversion', () => {
+  const unitPrice = (id: keyof typeof BILLING_SKUS) =>
+    BILLING_SKUS[id].priceUsd / BILLING_SKUS[id].creditGrantCents;
+
+  assert.ok(unitPrice('pack_10') > unitPrice('pack_30'));
+  assert.ok(unitPrice('pack_30') > unitPrice('pack_100'));
+  assert.ok(unitPrice('pack_100') > unitPrice('pro_monthly'));
+  assert.ok(unitPrice('pro_monthly') > unitPrice('publisher_monthly'));
+  assert.ok(unitPrice('publisher_monthly') > unitPrice('pro_annual'));
+  assert.ok(unitPrice('pro_annual') > unitPrice('publisher_annual'));
 });

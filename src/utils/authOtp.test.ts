@@ -220,7 +220,7 @@ test('Email OTP flow: send, cooldown 429, 5-attempt lockout, verify, cookie/me, 
 
   const cookiePair = setCookie.split(';')[0];
   const verifyJson = (await verifyResp.json()) as { user: { uid: string; balanceCents: number }; token: string };
-  assert.equal(verifyJson.user.balanceCents, 100);
+  assert.equal(verifyJson.user.balanceCents, 75);
 
   // 6. Replay same OTP -> 400
   const replayResp = await fetch(`${baseUrl}/api/auth/email/verify`, {
@@ -272,7 +272,7 @@ test('Email OTP flow: send, cooldown 429, 5-attempt lockout, verify, cookie/me, 
   assert.equal(googleResp.status, 200);
   const googleJson = (await googleResp.json()) as { user: { uid: string; balanceCents: number } };
   assert.equal(googleJson.user.uid, userOtpAccount.id);
-  assert.equal(googleJson.user.balanceCents, 85);
+  assert.equal(googleJson.user.balanceCents, 60);
 
   // 10. Logout clears cookie
   const logoutResp = await fetch(`${baseUrl}/api/auth/logout`, {
@@ -376,7 +376,7 @@ test('Password auth flow: register with OTP, duplicate 409, login, reset, rate l
   };
   assert.equal(regJson.ok, true);
   assert.equal(regJson.user.displayName, 'Echo Studio');
-  assert.equal(regJson.user.balanceCents, 100);
+  assert.equal(regJson.user.balanceCents, 75);
   assert.equal(regJson.user.hasPassword, true);
   assert.equal('passwordHash' in regJson.user, false);
 
@@ -543,7 +543,7 @@ test('Password auth flow: register with OTP, duplicate 409, login, reset, rate l
     user: { uid: string; balanceCents: number; hasPassword: boolean };
   };
   assert.equal(setInitialJson.user.uid, existingOtpUser.id);
-  assert.equal(setInitialJson.user.balanceCents, 80);
+  assert.equal(setInitialJson.user.balanceCents, 55);
   assert.equal(setInitialJson.user.hasPassword, true);
 
   const legacyPwLogin = await fetch(`${baseUrl}/api/auth/password/login`, {

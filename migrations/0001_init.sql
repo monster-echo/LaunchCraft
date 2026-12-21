@@ -13,8 +13,8 @@ CREATE TABLE IF NOT EXISTS users (
   default_support_email TEXT NOT NULL DEFAULT '',
   default_marketing_url TEXT NOT NULL DEFAULT '',
   default_privacy_url TEXT NOT NULL DEFAULT '',
-  granted_cents INTEGER NOT NULL DEFAULT 100 CHECK (granted_cents >= 0),
-  balance_cents INTEGER NOT NULL DEFAULT 100 CHECK (balance_cents >= 0),
+  granted_cents INTEGER NOT NULL DEFAULT 75 CHECK (granted_cents >= 0),
+  balance_cents INTEGER NOT NULL DEFAULT 75 CHECK (balance_cents >= 0),
   spent_cents INTEGER NOT NULL DEFAULT 0 CHECK (spent_cents >= 0),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
