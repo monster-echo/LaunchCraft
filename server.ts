@@ -1954,6 +1954,7 @@ The user is editing a specific store asset in a visual studio canvas:
 - App: "${appName}" (${visualTrack})
 - Active Platform: ${platform}
 - Active Slot: ${targetKind}${targetKind === 'screenshot' ? ` #${slotIndex}` : ''}
+- Current Asset: ${sourceImg ? 'Existing image provided (edit/refine it)' : 'Empty slot (generate a brand-new commercial store asset from scratch when the user asks to create or design one)'}
 - Current Headline: "${currentHeadline}" | Subline: "${currentSubline}"
 - Active Template Style: ${templateRecipe || 'Commercial high-craft studio'}
 - Brand Palette: ${(Array.isArray(palette) ? palette : []).join(', ')}
@@ -1996,7 +1997,9 @@ Return strict JSON.`;
       directorInput.push({
         type: 'text',
         text: templateRefImg
-          ? `${directorPrompt}\n\nNote: Image 1 is the user's current asset; Image 2 is the real published store reference screenshot from the active template. Emulate the reference's commercial visual hierarchy, framing, and lighting while keeping the user's app identity.`
+          ? sourceImg
+            ? `${directorPrompt}\n\nNote: Image 1 is the user's current asset; Image 2 is the real published store reference screenshot from the active template. Emulate the reference's commercial visual hierarchy, framing, and lighting while keeping the user's app identity.`
+            : `${directorPrompt}\n\nNote: The provided image is a visual style reference from the active template (the user's slot is currently empty). Generate a brand-new asset for "${appName}" inspired by the reference's lighting, color harmony, and composition.`
           : directorPrompt,
       });
 
@@ -2091,7 +2094,9 @@ Return strict JSON.`;
         imgInputParts.push({
           type: 'text',
           text: templateRefImg
-            ? `${finalEditPrompt}\nUse the second provided image (real published top-app store screenshot) purely as visual layout, color lighting, and framing inspiration, while rendering the user's own app "${appName}".`
+            ? sourceImg
+              ? `${finalEditPrompt}\nUse the second provided image (real published top-app store screenshot) purely as visual layout, color lighting, and framing inspiration, while rendering the user's own app "${appName}".`
+              : `${finalEditPrompt}\nUse the provided reference image purely as visual layout, lighting, and color inspiration while generating a brand-new ${targetKind} for "${appName}".`
             : finalEditPrompt,
         });
 

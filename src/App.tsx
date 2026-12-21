@@ -1,13 +1,12 @@
 import { templateStyle, type VisualStyle } from './data/visualStyles';
 import { usePromoQueue } from './lib/usePromoQueue';
 import { recordPromo, withSourceVersion, editPromo, type PromoTask } from './utils/promo';
-import { setSources } from './utils/projectDraft';
+import { createProjectDraft, mergeCloudProject, setSources } from './utils/projectDraft';
 import type { FrameStyle } from './utils/frameStyles';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   ArrowLeft,
-  MessageSquare,
   Ellipsis,
   ChevronDown,
   Command,
@@ -28,7 +27,6 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { createDemoScrewOutProject } from './data/sampleProjects';
 import { DICTIONARY, type Locale } from './i18n/dictionary';
 import type {
   ListingProject,
@@ -40,7 +38,6 @@ import type {
 import { validateListingProject } from './utils/storeValidator';
 import { SafeImage } from './components/SafeImage';
 import { ProjectDialog } from './components/ProjectDialog';
-import { mergeCloudProject } from './utils/projectDraft';
 import {
   loadStoredProjects,
   loadStoredTemplates,
@@ -106,9 +103,8 @@ function loadLocalRegion(): StoreRegion {
   }
 }
 
-function createInitialDemoProjects(): ListingProject[] {
-  return [createDemoScrewOutProject('guest')];
-}
+const LEGACY_SAMPLE_IDS = new Set(['proj_screwout_v2', 'proj_focuscraft_v1']);
+const isLegacySampleId = (id: string) => LEGACY_SAMPLE_IDS.has(id);
 
 function preference(key: string) {
   try { return localStorage.getItem('launchcraft_' + key); } catch { return null; }
@@ -188,7 +184,7 @@ function StudioApp() {
     const parsed = parseCreditsFromValue(value);
     if (parsed !== null) setCreditBalanceCents(parsed);
   }, []);
-  const [hubTab,setHubTab]=useState<'audit'|'mcp'>('audit');
+  const [hubTab,setHubTab]=useState<'audit'|'mcp'>('mcp');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
@@ -199,19 +195,22 @@ function StudioApp() {
   const [cmdIndex, setCmdIndex] = useState(0);
   const cmdInputRef = useRef<HTMLInputElement | null>(null);
 
-  const sample = useMemo(() => createDemoScrewOutProject('guest'), []);
-  const [stored, setProjects] = useState<ListingProject[]>(() =>
-    createInitialDemoProjects()
+  const [emptyDraft, setEmptyDraft] = useState<ListingProject>(() =>
+    createProjectDraft('My App', 'app', 'guest')
   );
-  const [activeProjectId, setActiveProjectId] = useState<string>(() => preference('active') || 'proj_screwout_v2');
+  const [stored, setProjects] = useState<ListingProject[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string>(() => {
+    const saved = preference('active') || '';
+    return isLegacySampleId(saved) ? '' : saved;
+  });
   const [customTemplates, setCustomTemplates] = useState<StoreTemplate[]>([]);
-  const projects = useMemo(() => {
-    const visible = stored.filter(p => p.ownerId === 'guest' || p.ownerId === user?.uid);
-    return visible.length ? visible : [sample];
-  }, [stored, user, sample]);
-  useEffect(() => {
-    if (hydrated && !stored.some(p => p.ownerId === 'guest')) setProjects(prev => [...prev, sample]);
-  }, [hydrated, stored, sample]);
+  const projects = useMemo(
+    () =>
+      stored.filter(
+        (p) => !isLegacySampleId(p.id) && (p.ownerId === 'guest' || p.ownerId === user?.uid)
+      ),
+    [stored, user]
+  );
   const cloudWrites = useRef(new Map<string, Promise<unknown>>());
   const newProjects = useRef(new Set<string>());
   const dirty = useRef(new Set<string>());
@@ -223,10 +222,9 @@ function StudioApp() {
 
   useEffect(() => {
     let cancelled = false;
-    loadStoredProjects(createInitialDemoProjects()).then(items => {
+    loadStoredProjects([]).then(items => {
       if (cancelled) return;
-      // Always keep an accessible sample if a prior session only held account projects.
-      setProjects(items.some(p => p.ownerId === 'guest') ? items : [...items, ...createInitialDemoProjects()]);
+      setProjects(items.filter(p => !isLegacySampleId(p.id)));
       setHydrated(true);
     });
     return () => { cancelled = true; };
@@ -377,7 +375,7 @@ function StudioApp() {
         });
         return [...remote.values(), ...merged];
       });
-      setActiveProjectId(current => current === 'proj_screwout_v2' && cloud.length ? cloud[0].id : current);
+      setActiveProjectId(current => (!current || isLegacySampleId(current)) && cloud.length ? cloud[0].id : current);
     }).catch(() => { if (!cancelled) setSyncError(true); });
     fetchUserTemplates(uid).then(cloud => {
       if (!cancelled) setCustomTemplates(prev => [...prev, ...cloud.filter(t => !prev.some(p => p.id === t.id))]);
@@ -401,13 +399,15 @@ function StudioApp() {
   }, [accountMenuOpen]);
 
   const activeProject = useMemo(
-    () => projects.find((p) => p.id === activeProjectId) || projects[0],
-    [projects, activeProjectId]
+    () => projects.find((p) => p.id === activeProjectId) || projects[0] || emptyDraft,
+    [projects, activeProjectId, emptyDraft]
   );
 
   useEffect(() => {
-    if (hydrated && authReady && activeProjectId === activeProject.id) remember('active', activeProjectId);
-  }, [activeProjectId, hydrated, authReady, activeProject.id]);
+    if (hydrated && authReady && projects.length > 0 && activeProjectId === activeProject.id) {
+      remember('active', activeProjectId);
+    }
+  }, [activeProjectId, hydrated, authReady, activeProject.id, projects.length]);
 
   // Changing the selection must never upload a guest's project or cancel a pending edit.
   useEffect(() => {
@@ -461,12 +461,26 @@ function StudioApp() {
     [activeProject]
   );
 
-  const sampleActive=['proj_screwout_v2','proj_focuscraft_v1'].includes(activeProject.id);
+  const sampleActive = projects.length === 0;
   const handleUpdateProject = (
     updater: (prev: ListingProject) => ListingProject
   ) => {
-    if (activeProject.ownerId === uid) dirty.current.add(activeProject.id);
     const updatedAtIso = new Date().toISOString();
+    if (projects.length === 0) {
+      const base = createProjectDraft(locale === 'zh' ? '我的应用' : 'My App', 'app', uid || 'guest');
+      const promoted: ListingProject = {
+        ...withSourceVersion(base, updater({ ...base, promoDraft: emptyDraft.promoDraft })),
+        updatedAtIso,
+      };
+      if (uid) {
+        dirty.current.add(promoted.id);
+        newProjects.current.add(promoted.id);
+      }
+      setProjects(prev => [promoted, ...prev]);
+      setActiveProjectId(promoted.id);
+      return;
+    }
+    if (activeProject.ownerId === uid) dirty.current.add(activeProject.id);
     setProjects(prev => prev.map(item => item.id === activeProject.id ? { ...withSourceVersion(item,updater(item)), updatedAtIso } : item));
   };
 
@@ -487,21 +501,20 @@ function StudioApp() {
     setEditorScreen((task?.index??0)+1);
     changeSheet('editor');
   };
-  const openProject=(created:ListingProject)=>{
+  const openProject=(created:ListingProject, nextSheet: StudioSheet = 'editor')=>{
     if (uid) { dirty.current.add(created.id); newProjects.current.add(created.id); }
     setProjects(prev => [created, ...prev]);
     setActiveProjectId(created.id);
     setCreating(false);
     setSurface('studio');
-    setOpenSheet(openSheet==='import'?'import':null);
+    setOpenSheet(nextSheet);
   };
   const projectDialog = creating && <ProjectDialog zh={locale === 'zh'} owner={uid}
     frameStyle={typeof creating === "string" ? creating : undefined}
     template={typeof creating === 'object' ? creating : undefined}
-    onClose={() => setCreating(false)} onCreate={openProject} />;
+    onClose={() => setCreating(false)} onCreate={(created) => openProject(created, 'editor')} />;
 
-  const canDeleteActive = queue.job?.projectId!==activeProject.id && projects.length > 1 &&
-    (activeProject.ownerId !== 'guest' || projects.filter(p => p.ownerId === 'guest').length > 1);
+  const canDeleteActive = queue.job?.projectId !== activeProject.id && projects.length > 0;
   const handleDeleteActiveProject = async () => {
     if (deleting || !canDeleteActive) return;
     const { id, name, ownerId } = activeProject;
@@ -516,7 +529,7 @@ function StudioApp() {
         dirty.current.delete(id);
       }
       setProjects(prev => prev.filter(p => p.id !== id));
-      setActiveProjectId(current => current === id ? projects.find(p => p.id !== id)!.id : current);
+      setActiveProjectId(current => current === id ? (projects.find(p => p.id !== id)?.id || '') : current);
       setOpenSheet(null);
     } catch {
       setAuthError(locale === 'zh' ? '未能删除云端项目，已保留本地副本。' : 'Cloud deletion failed. Your local copy was kept.');
@@ -531,15 +544,21 @@ function StudioApp() {
   };
 
   const chooseStyle = (reference:VisualStyle|null) => {
-    setProjects(prev=>prev.map(p=>p.id!==activeProject.id?p:{
-      ...p,promoDraft:{direction:'',stores:['apple','google_play','harmonyos'],...p.promoDraft,reference,composing:true}
-    }));
+    if (projects.length === 0) {
+      setEmptyDraft(prev => ({
+        ...prev,
+        promoDraft: { direction: '', stores: ['apple', 'google_play', 'harmonyos'], ...prev.promoDraft, reference, composing: true },
+      }));
+    } else {
+      setProjects(prev=>prev.map(p=>p.id!==activeProject.id?p:{
+        ...p,promoDraft:{direction:'',stores:['apple','google_play','harmonyos'],...p.promoDraft,reference,composing:true}
+      }));
+    }
     setOpenSheet(null);
     setSurface('studio');
   };
   const handleEnterStudio = () => {
-    const latest = projects.find(p => !['proj_screwout_v2','proj_focuscraft_v1'].includes(p.id));
-    if (latest && activeProject.id === 'proj_screwout_v2') setActiveProjectId(latest.id);
+    if (!activeProjectId && projects[0]) setActiveProjectId(projects[0].id);
     setOpenSheet(null);
     setSurface('studio');
   };
@@ -665,26 +684,15 @@ function StudioApp() {
         },
       },
       {
-        id: 'open-import',
-        label: isZh ? '打开源码与素材导入' : 'Open Source & Asset Import',
-        hint: isZh ? '导入' : 'Import',
-        keywords: 'import source github repo zip 导入',
-        group: 'workspace',
-        icon: 'import',
-        run: () => {
-          setSurface('studio');
-          setOpenSheet('import');
-        },
-      },
-      {
         id: 'open-mcp',
-        label: isZh ? '打开 MCP 密钥与合规体检中心' : 'Open MCP Keys & Audit Hub',
+        label: isZh ? '打开 MCP 密钥与积分' : 'Open MCP Keys & Credits',
         hint: creditBalanceLabel,
-        keywords: 'mcp api key audit credits compliance 密钥 体检',
+        keywords: 'mcp api key credits 密钥 积分',
         group: 'workspace',
         icon: 'mcp',
         run: () => {
           setSurface('studio');
+          setHubTab('mcp');
           setOpenSheet('mcp');
         },
       },
@@ -901,7 +909,7 @@ function StudioApp() {
           authLoading={authLoading}
           authError={authError}
           locale={locale}
-          returning={hydrated && projects.some(p => !p.id.startsWith('proj_screwout') && !p.id.startsWith('proj_focuscraft'))}
+          returning={hydrated && projects.length > 0}
           onNew={handleCreateBlankProject}
           onUseFrame={setCreating} onStyle={chooseStyle}
           onToggleLocale={() => setLocale((prev) => (prev === 'en' ? 'zh' : 'en'))}
@@ -974,12 +982,6 @@ function StudioApp() {
                 icon: LayoutTemplate,
                 badge: null,
               },
-              {
-                id: 'editor' as StudioSheet,
-                label: locale === 'zh' ? '对话改图' : 'Edit with AI',
-                icon: MessageSquare,
-                badge: null,
-              },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -1024,8 +1026,13 @@ function StudioApp() {
               <button type="button" className="mb-3 w-full h-9 px-3 inline-flex items-center gap-2 rounded-lg border border-slate-200 shadow-xs bg-white hover:bg-blue-50 text-blue-600 font-semibold text-xs" onClick={handleCreateBlankProject}>
                 <Plus size={16}/>{locale === 'zh' ? '新建项目' : 'New project'}
               </button>
+              {projects.length === 0 && (
+                <p className="px-2.5 py-2 text-[11px] text-[var(--lc-studio-muted)]">
+                  {locale === 'zh' ? '暂无项目，点击上方新建' : 'No projects yet'}
+                </p>
+              )}
               {projects.map((p) => {
-                const isActive = p.id === activeProject.id && !(sampleActive&&openSheet===null);
+                const isActive = p.id === activeProject.id && openSheet === 'editor';
                 return (
                   <div
                     key={p.id}
@@ -1039,12 +1046,12 @@ function StudioApp() {
                       type="button"
                       onClick={() => {
                         setActiveProjectId(p.id);
-                        setOpenSheet(['proj_screwout_v2','proj_focuscraft_v1'].includes(p.id)?'editor':null);
+                        setOpenSheet('editor');
                       }}
                       className="flex-1 text-left truncate"
                     >
                       {p.apple.iconUrl?<SafeImage src={p.apple.iconUrl} alt="" cacheWidth={96}/>:<Smartphone size={16} className="shrink-0"/>}
-                      <span>{p.id === 'proj_screwout_v2' || p.id === 'proj_focuscraft_v1' ? (locale === 'zh' ? '示例 · ' : 'Sample · ') : ''}{p.name}</span>
+                      <span>{p.name}</span>
                     </button>
                     {canDeleteActive && isActive && (
                       <button
@@ -1189,8 +1196,8 @@ function StudioApp() {
                       ? '项目资料'
                       : 'Project details'
                     : locale === 'zh'
-                      ? '上架检查与开发工具'
-                      : 'Launch & MCP'}
+                      ? 'MCP 密钥与接口'
+                      : 'MCP Keys & API'}
             </span>
           </div>
 
@@ -1220,16 +1227,16 @@ function StudioApp() {
           )}
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <details className="lc-tools" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}
-              onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();e.currentTarget.open=false;e.currentTarget.querySelector('summary')?.focus()}}}>
-              <summary aria-label={locale==='zh'?'更多工具':'More tools'}><Ellipsis size={18}/><span className="hidden lg:inline">{locale==='zh'?'更多工具':'Tools'}</span></summary>
-              <div onClick={e=>{if((e.target as Element).closest('button'))e.currentTarget.parentElement!.removeAttribute('open')}}>
-                <button onClick={()=>setOpenSheet('import')}><FolderGit2 size={16}/>{locale==='zh'?'项目资料与源码导入':'Project & source import'}</button>
-                <button onClick={()=>{setHubTab('audit');setOpenSheet('mcp')}}><ShieldCheck size={16}/>{locale==='zh'?'上架检查与开发工具':'Launch checks & API'}</button>
-                <div className="md:hidden"><strong>{locale==='zh'?'切换项目':'Switch project'}</strong>
-                {projects.map(item=><button key={item.id} onClick={()=>{setActiveProjectId(item.id);setOpenSheet(null)}}>{item.name}</button>)}</div>
-              </div>
-            </details>
+            {projects.length > 0 && (
+              <details className="lc-tools md:hidden" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}
+                onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();e.currentTarget.open=false;e.currentTarget.querySelector('summary')?.focus()}}}>
+                <summary aria-label={locale==='zh'?'切换项目':'Switch project'}><Ellipsis size={18}/></summary>
+                <div onClick={e=>{if((e.target as Element).closest('button'))e.currentTarget.parentElement!.removeAttribute('open')}}>
+                  <div><strong>{locale==='zh'?'切换项目':'Switch project'}</strong>
+                  {projects.map(item=><button key={item.id} onClick={()=>{setActiveProjectId(item.id);setOpenSheet('editor')}}>{item.name}</button>)}</div>
+                </div>
+              </details>
+            )}
             {queue.job && (openSheet!==null || queue.job.projectId!==activeProject.id) && projects.some(p=>p.id===queue.job?.projectId) &&
               <button className="text-xs text-blue-700" onClick={()=>{setActiveProjectId(queue.job!.projectId);setOpenSheet(null)}}>{locale==='zh'?'查看生成进度':'View progress'}</button>}
             {!(sampleActive && openSheet===null) && <span role="status" className="hidden xl:inline-flex items-center gap-1.5 text-xs text-[var(--lc-studio-muted)] mr-2"><HardDrive size={14}/>
@@ -1265,13 +1272,13 @@ function StudioApp() {
         </header>
 
         <div className="md:hidden shrink-0 bg-[var(--lc-studio-surface)] border-b border-[var(--lc-studio-border)] px-3 py-1.5 flex items-center gap-1 overflow-x-auto">
-          {(
-            [
-              { id: null as StudioSheet, label: locale === 'zh' ? 'AI 宣传图' : 'AI Studio' },
-              { id: 'templates' as StudioSheet, label: locale === 'zh' ? '风格库' : 'Styles' },
-              { id: 'editor' as StudioSheet, label: locale === 'zh' ? '对话改图' : 'Edit with AI' },
-            ] as const
-          ).map((tab) => (
+          {[
+            { id: null as StudioSheet, label: locale === 'zh' ? 'AI 宣传图' : 'AI Studio' },
+            { id: 'templates' as StudioSheet, label: locale === 'zh' ? '风格库' : 'Styles' },
+            ...(projects.length > 0
+              ? [{ id: 'editor' as StudioSheet, label: activeProject.name }]
+              : []),
+          ].map((tab) => (
             <button
               key={tab.id ?? 'studio'}
               type="button"
@@ -1317,7 +1324,7 @@ function StudioApp() {
               onStyle={()=>setOpenSheet('templates')} onClearStyle={()=>chooseStyle(null)}
               onDraft={promoDraft=>setProjects(prev=>prev.map(item=>item.id===activeProject.id?{...item,promoDraft}:item))}
               onSources={images=>handleUpdateProject(prev=>setSources(prev,images))}
-              onCreate={openProject} onCredit={setCreditBalanceFromApi} onEdit={openEditor}
+              onCreate={(created) => openProject(created, null)} onCredit={setCreditBalanceFromApi} onEdit={openEditor}
               onRequireSignIn={() => void handleGoogleSignIn(false)}
               onSave={(id,run)=>setProjects(prev=>prev.map(item=>item.id===id?recordPromo(item,run):item))}
               onPricing={handleOpenPricing}
@@ -1358,7 +1365,7 @@ function StudioApp() {
                     }
                     onUpdateProject={handleUpdateProject}
                     onAddCustomTemplate={handleAddCustomTemplate}
-                    onCreateFromTemplate={['proj_screwout_v2','proj_focuscraft_v1'].includes(activeProject.id)
+                    onCreateFromTemplate={sampleActive
                       ? template => setCreating(template) : undefined}
                     onApplied={template=>chooseStyle(templateStyle(template))}
                   />

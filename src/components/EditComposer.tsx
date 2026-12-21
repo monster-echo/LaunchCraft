@@ -10,6 +10,8 @@ type Props = {
   submit: () => void;
   price: string;
   suggest?: boolean;
+  suggestions?: string[];
+  placeholder?: string;
   direct?: boolean;
   picker?: import('./RegionPicker').Picker;
   onSelect?: () => void;
@@ -22,6 +24,8 @@ export function EditComposer({
   submit,
   price,
   suggest,
+  suggestions,
+  placeholder,
   direct,
   picker,
   onSelect,
@@ -30,9 +34,12 @@ export function EditComposer({
   const manualPickMode = Boolean(picker?.active && !picker?.autoDetect);
   const blocked = busy || Boolean(manualPickMode && !selected);
   const field = useRef<HTMLTextAreaElement>(null);
-  const examples = zh
-    ? ['标题再短一点', '背景换成深蓝色', '放大主界面，保留文字']
-    : ['Shorten the headline', 'Make the background navy', 'Enlarge the UI and keep the text'];
+  const examples =
+    suggestions && suggestions.length > 0
+      ? suggestions
+      : zh
+        ? ['标题再短一点', '背景换成深蓝色', '放大主界面，保留文字']
+        : ['Shorten the headline', 'Make the background navy', 'Enlarge the UI and keep the text'];
   const label = zh ? '描述修改要求' : 'Describe your edit';
   return (
     <form
@@ -91,9 +98,10 @@ export function EditComposer({
                 ? zh
                   ? '请先在图片上点选或拖框'
                   : 'Select an area on the image first'
-                : zh
-                  ? '想改哪里？例如，保留布局，把背景换成浅蓝色。'
-                  : 'What would you like to change?'
+                : placeholder ||
+                  (zh
+                    ? '想改哪里？例如，保留布局，把背景换成浅蓝色。'
+                    : 'What would you like to change?')
           }
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
