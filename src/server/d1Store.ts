@@ -8,6 +8,13 @@ import {
   type McpKeyRecord,
 } from '../utils/mcpKeyStore';
 import type { DatabaseClient } from './db';
+import { getActiveBillingProvider } from '../utils/billingProvider';
+import {
+  debitGenerationWallet,
+  ensureGenerationWallet,
+  getGenerationWalletBalance,
+  reverseGenerationWallet,
+} from '../utils/creemCredits';
 
 export interface UserRecord {
   id: string;
@@ -27,6 +34,8 @@ export interface UserRecord {
   grantedCents: number;
   balanceCents: number;
   spentCents: number;
+  creemCustomerId: string | null;
+  creemCreditAccountId: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -54,6 +63,7 @@ export interface ChargeCreditsResult {
   userNotFound?: boolean;
   balanceCents: number;
   spentCents: number;
+  providerTxnId?: string;
 }
 
 export interface TopUpCreditsResult {
@@ -93,6 +103,8 @@ interface RawUserRow {
   granted_cents: number;
   balance_cents: number;
   spent_cents: number;
+  creem_customer_id?: string | null;
+  creem_credit_account_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -282,6 +294,8 @@ function mapUserRow(row: RawUserRow): UserRecord {
     grantedCents: Number(row.granted_cents),
     balanceCents: Number(row.balance_cents),
     spentCents: Number(row.spent_cents),
+    creemCustomerId: row.creem_customer_id ?? null,
+    creemCreditAccountId: row.creem_credit_account_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1031,11 +1045,136 @@ export class D1Store {
     };
   }
 
+  private creemWalletActive(): boolean {
+    // Opt-in: only move the balance to Creem once the pack products carry "AI generation credits".
+    // Until then purchases would not credit the wallet, so the local ledger keeps serving top-ups.
+    return getActiveBillingProvider() === 'creem' && process.env.CREEM_CUSTOMER_CREDITS === '1';
+  }
+
+  /** Placeholder identities (no real email) cannot own a Creem customer; they stay on the local ledger. */
+  private canUseCreemWallet(user: UserRecord): boolean {
+    const email = String(user.email || '').trim();
+    return Boolean(email) && !email.endsWith('@launchcraft.local');
+  }
+
+  /** Get-or-create the moderated `generation` wallet; the local balance is seeded once on creation. */
+  private async resolveCreemWallet(user: UserRecord): Promise<{ customerId: string; accountId: string }> {
+    const wallet = await ensureGenerationWallet({
+      userId: user.id,
+      email: user.email,
+      name: user.displayName || undefined,
+      seedBalanceCents: user.balanceCents,
+      customerId: user.creemCustomerId,
+      accountId: user.creemCreditAccountId,
+    });
+    if (wallet.customerId !== user.creemCustomerId || wallet.accountId !== user.creemCreditAccountId) {
+      await this.db.run(
+        `UPDATE users SET creem_customer_id = ?1, creem_credit_account_id = ?2, updated_at = ?3 WHERE id = ?4;`,
+        [wallet.customerId, wallet.accountId, new Date().toISOString(), user.id]
+      );
+    }
+    return wallet;
+  }
+
+  /** Make the local balance a mirror of Creem's authoritative balance and append a ledger row. */
+  private async mirrorCreemWallet(input: {
+    userId: string;
+    balanceCents: number;
+    spentDelta: number;
+    grantedDelta?: number;
+    mcpKeyId?: string | null;
+    action: string;
+    signedCents: number;
+  }): Promise<{ balanceCents: number; spentCents: number; grantedCents: number }> {
+    const now = new Date().toISOString();
+    const results = await this.db.batch<{
+      balance_cents: number;
+      spent_cents: number;
+      granted_cents: number;
+    }>([
+      {
+        sql: `UPDATE users
+              SET balance_cents = ?1,
+                  spent_cents = CASE WHEN spent_cents + ?2 >= 0 THEN spent_cents + ?2 ELSE 0 END,
+                  granted_cents = granted_cents + ?3,
+                  updated_at = ?4
+              WHERE id = ?5
+              RETURNING balance_cents, spent_cents, granted_cents;`,
+        params: [Math.max(0, input.balanceCents), input.spentDelta, Math.max(0, input.grantedDelta ?? 0), now, input.userId],
+      },
+      {
+        sql: `INSERT INTO credit_transactions (
+                id, user_id, mcp_key_id, action, cost_cents, balance_after_cents, created_at
+              )
+              SELECT ?1, id, ?2, ?3, ?4, balance_cents, ?5 FROM users WHERE id = ?6;`,
+        params: [`tx_${crypto.randomUUID()}`, input.mcpKeyId ?? null, input.action, input.signedCents, now, input.userId],
+      },
+    ]);
+    const row = results[0]?.results[0];
+    return row
+      ? {
+          balanceCents: Number(row.balance_cents),
+          spentCents: Number(row.spent_cents),
+          grantedCents: Number(row.granted_cents),
+        }
+      : { balanceCents: input.balanceCents, spentCents: input.spentDelta, grantedCents: input.grantedDelta ?? 0 };
+  }
+
+  private async chargeViaCreemWallet(
+    user: UserRecord,
+    cost: number,
+    action: string,
+    mcpKeyId: string | null | undefined,
+    moderationId: string | undefined
+  ): Promise<ChargeCreditsResult> {
+    const wallet = await this.resolveCreemWallet(user);
+    // Creem refuses a debit on the `generation` wallet without a moderation result ID — that is the compliance gate.
+    if (!moderationId) {
+      throw new Error(`Creem generation wallet debit requires a moderationId (action: ${action}).`);
+    }
+    const debit = await debitGenerationWallet({
+      accountId: wallet.accountId,
+      amountCents: cost,
+      reference: `lc:${action}`,
+      idempotencyKey: `lc_${crypto.randomUUID()}`,
+      moderationId,
+    });
+    if (!debit.ok) {
+      if (debit.insufficientBalance) {
+        return {
+          ok: false,
+          insufficientBalance: true,
+          balanceCents: debit.balanceCents ?? user.balanceCents,
+          spentCents: user.spentCents,
+        };
+      }
+      throw new Error(
+        `Creem generation wallet debit failed: ${debit.errorCode || 'unknown'} ${debit.errorMessage || ''}`.trim()
+      );
+    }
+    // The user has paid: never throw past this point. Mirror Creem's balance, or local arithmetic if the read failed.
+    const mirrored = await this.mirrorCreemWallet({
+      userId: user.id,
+      balanceCents: debit.balanceCents ?? Math.max(0, user.balanceCents - cost),
+      spentDelta: cost,
+      mcpKeyId,
+      action,
+      signedCents: cost,
+    });
+    return {
+      ok: true,
+      balanceCents: mirrored.balanceCents,
+      spentCents: mirrored.spentCents,
+      providerTxnId: debit.transactionId,
+    };
+  }
+
   async chargeCredits(input: {
     userId: string;
     mcpKeyId?: string | null;
     action: string;
     costCents: number;
+    moderationId?: string;
   }): Promise<ChargeCreditsResult> {
     const cost = Math.max(0, Math.round(input.costCents));
     const user = await this.getUserById(input.userId);
@@ -1044,6 +1183,9 @@ export class D1Store {
     }
     if (cost <= 0) {
       return { ok: true, balanceCents: user.balanceCents, spentCents: user.spentCents };
+    }
+    if (this.creemWalletActive() && this.canUseCreemWallet(user)) {
+      return this.chargeViaCreemWallet(user, cost, input.action, input.mcpKeyId, input.moderationId);
     }
 
     const now = new Date().toISOString();
@@ -1102,6 +1244,7 @@ export class D1Store {
     mcpKeyId?: string | null;
     action: string;
     refundCents: number;
+    providerTxnId?: string;
   }): Promise<ChargeCreditsResult> {
     const refund = Math.max(0, Math.round(input.refundCents));
     const user = await this.getUserById(input.userId);
@@ -1110,6 +1253,29 @@ export class D1Store {
     }
     if (refund <= 0) {
       return { ok: true, balanceCents: user.balanceCents, spentCents: user.spentCents };
+    }
+    if (input.providerTxnId && this.creemWalletActive() && this.canUseCreemWallet(user)) {
+      const wallet = await this.resolveCreemWallet(user);
+      const reversed = await reverseGenerationWallet({
+        accountId: wallet.accountId,
+        transactionId: input.providerTxnId,
+      });
+      if (!reversed.ok) {
+        // Never mirror a refund Creem did not make; these ids allow a manual reversal.
+        console.error(
+          `[creem-credits] reverse failed: account=${wallet.accountId} txn=${input.providerTxnId} user=${user.id}`
+        );
+        return { ok: false, balanceCents: user.balanceCents, spentCents: user.spentCents };
+      }
+      const mirrored = await this.mirrorCreemWallet({
+        userId: user.id,
+        balanceCents: reversed.balanceCents ?? user.balanceCents + refund,
+        spentDelta: -refund,
+        mcpKeyId: input.mcpKeyId ?? null,
+        action: `refund:${input.action}`,
+        signedCents: -refund,
+      });
+      return { ok: true, balanceCents: mirrored.balanceCents, spentCents: mirrored.spentCents };
     }
 
     const now = new Date().toISOString();
@@ -1147,6 +1313,65 @@ export class D1Store {
     };
   }
 
+  /**
+   * Creem credits the `generation` wallet itself on payment, so purchases are never applied locally.
+   * This only re-syncs the local mirror with Creem's balance (checkout.completed / credits.granted webhooks).
+   */
+  async refreshCreemWalletMirror(
+    user: UserRecord,
+    meta: { idempotencyKey?: string; skuId?: string; action?: string } = {}
+  ): Promise<TopUpCreditsResult> {
+    const current = {
+      ok: true as const,
+      duplicate: false,
+      userId: user.id,
+      balanceCents: user.balanceCents,
+      grantedCents: user.grantedCents,
+    };
+    if (!this.canUseCreemWallet(user)) return current;
+
+    let duplicate = false;
+    const key = meta.idempotencyKey?.trim();
+    if (key) {
+      try {
+        await this.db.run(
+          `INSERT INTO processed_topups (idempotency_key, user_id, provider, sku_id, add_cents, created_at)
+           VALUES (?1, ?2, 'creem', ?3, 0, ?4);`,
+          [key, user.id, meta.skuId || 'credits', new Date().toISOString()]
+        );
+      } catch {
+        duplicate = true; // already processed; re-syncing below is still safe and self-heals
+      }
+    }
+
+    const wallet = await this.resolveCreemWallet(user);
+    const creemBalance = await getGenerationWalletBalance({ accountId: wallet.accountId });
+    if (creemBalance === user.balanceCents) return { ...current, duplicate };
+    const grantedDelta = Math.max(0, creemBalance - user.balanceCents);
+    const mirrored = await this.mirrorCreemWallet({
+      userId: user.id,
+      balanceCents: creemBalance,
+      spentDelta: 0,
+      grantedDelta,
+      action: meta.action || 'creem:credits.granted',
+      signedCents: -grantedDelta,
+    });
+    return { ok: true, duplicate, userId: user.id, balanceCents: mirrored.balanceCents, grantedCents: mirrored.grantedCents };
+  }
+
+  /** Provision the Creem wallet before checkout so purchased credits land in this user's `generation` wallet. */
+  async ensureCreemWalletForOwner(
+    ownerId: string,
+    ownerEmail?: string,
+    ownerName?: string
+  ): Promise<string | undefined> {
+    if (!this.creemWalletActive()) return undefined;
+    const user = await this.ensureUserPlaceholder(ownerId, ownerEmail, ownerName);
+    if (!this.canUseCreemWallet(user)) return undefined;
+    const wallet = await this.resolveCreemWallet(user);
+    return wallet.customerId;
+  }
+
   async topUpCredits(input: {
     ownerId: string;
     ownerEmail?: string;
@@ -1163,6 +1388,14 @@ export class D1Store {
       input.ownerEmail || '',
       input.ownerName || ''
     );
+
+    if (input.provider === 'creem' && this.creemWalletActive()) {
+      return this.refreshCreemWalletMirror(user, {
+        idempotencyKey: input.idempotencyKey,
+        skuId: input.skuId,
+        action: input.reason || `creem:${input.skuId}`,
+      });
+    }
 
     if (addCents <= 0) {
       return {

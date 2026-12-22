@@ -794,6 +794,20 @@ function checkFreeAiRateLimitOr429(
   return true;
 }
 
+/**
+ * Creem requires every generation to be screened, including ones without user text (uploads, fixed templates).
+ * Screen only the user-controlled text when present; otherwise the descriptive prompt that drives the tool.
+ */
+function mcpToolModerationPrompt(toolName: string, args: Record<string, unknown>, fallbackName: string): string {
+  const userText = [args.prompt, args.headline, args.subline, args.notes]
+    .filter((value): value is string => typeof value === 'string')
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .join('\n');
+  if (userText) return userText;
+  return `${toolName.replace(/_/g, ' ')} for ${String(args.appName || fallbackName || 'app').trim()}`;
+}
+
 interface CreditReservation {
   ok: true;
   reserved: boolean;
@@ -805,7 +819,8 @@ async function reserveRestCreditsOr402(
   res: express.Response,
   billingRecord: D1BillingRecord | null,
   costCents: number,
-  action: string
+  action: string,
+  moderationId?: string
 ): Promise<CreditReservation | { ok: false }> {
   if (res.locals?.internalMcp || costCents <= 0) {
     return {
@@ -826,6 +841,7 @@ async function reserveRestCreditsOr402(
     mcpKeyId: billingRecord.mcpKeyId,
     action,
     costCents,
+    moderationId,
   });
   if (!charged.ok) {
     res.status(402).json(insufficientCreditsPayload(action, costCents, charged.balanceCents));
@@ -845,6 +861,7 @@ async function reserveRestCreditsOr402(
           mcpKeyId: billingRecord.mcpKeyId,
           action,
           refundCents: costCents,
+          providerTxnId: charged.providerTxnId,
         })
         .catch(() => {});
     },
@@ -1112,11 +1129,14 @@ async function startServer() {
       }
       const base = getTrustedRequestOrigin(req);
       const successUrl = `${base}/?billing=success&sku=${encodeURIComponent(skuId)}#pricing`;
+      // Provision the Creem `generation` wallet first so the purchase credits land in this user's wallet.
+      const providerCustomerId = await d1Store.ensureCreemWalletForOwner(ownerId, ownerEmail);
       const result = await createHostedCheckout({
         skuId,
         ownerId,
         ownerEmail,
         successUrl,
+        providerCustomerId,
       });
       return res.json(result);
     } catch (error) {
@@ -1132,9 +1152,23 @@ async function startServer() {
     if (!secret || !verifyHmacHexSignature(rawBody, req.get('creem-signature'), secret)) {
       return res.status(401).json({ error: 'Invalid Creem webhook signature.' });
     }
-    const parsed = parseCreemWebhook((req.body || {}) as Record<string, unknown>);
-    if (!parsed) return res.status(200).json({ received: true, ignored: 'missing_owner_id' });
-    if (!parsed.paid) return res.status(200).json({ received: true, ignored: parsed.eventType });
+    const payload = (req.body || {}) as Record<string, unknown>;
+    const rawEventType = String(payload.eventType || payload.type || '');
+    const parsed = parseCreemWebhook(payload);
+    if (!parsed) {
+      // `credits.granted` carries no checkout metadata; re-sync the wallet mirror by customer email when possible.
+      const customerEmail = String(
+        ((payload.object as { customer?: { email?: string } } | undefined)?.customer?.email) || ''
+      );
+      const customer =
+        rawEventType === 'credits.granted' && customerEmail ? await d1Store.getUserByEmail(customerEmail) : null;
+      if (customer) await d1Store.refreshCreemWalletMirror(customer);
+      return res.status(200).json({ received: true, ignored: customer ? 'resynced_by_email' : 'missing_owner_id' });
+    }
+    // Creem credits the wallet itself on payment; topUpCredits only re-syncs the local mirror for provider=creem.
+    if (!parsed.paid && rawEventType !== 'credits.granted') {
+      return res.status(200).json({ received: true, ignored: parsed.eventType });
+    }
     const credited = await d1Store.topUpCredits({
       ownerId: parsed.ownerId,
       ownerEmail: parsed.ownerEmail,
@@ -1340,7 +1374,8 @@ async function startServer() {
         res,
         ownerRecord,
         costCents,
-        `generate_preview_video_${resolution}_${durationSec}s`
+        `generate_preview_video_${resolution}_${durationSec}s`,
+        videoModeration.moderationId
       );
       if (!reserved.ok) {
         return;
@@ -2187,7 +2222,7 @@ ${repoContext || '(未提供 GitHub 仓库，基于用户截图与描述分析)'
         return;
       }
 
-      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'generate_visual');
+      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'generate_visual', visualModeration.moderationId);
       if (!reserved.ok) {
         return;
       }
@@ -2503,11 +2538,22 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
       if (confirmRenderPlan && typeof confirmRenderPlan.prompt === 'string' && confirmRenderPlan.prompt.trim()) {
         const planSize = normalizeImageSizeTier(confirmRenderPlan.imageSize || imageSize);
         const planCostCents = getRemakeVisualCostCents(planSize);
+        const planModeration = await screenPromptWithCreemModeration({
+          prompt: confirmRenderPlan.prompt.trim(),
+          externalId: `studio_render_${ownerId || 'anon'}_${Date.now()}`,
+        });
+        if (!planModeration.allowed) {
+          return res.status(403).json({
+            error: planModeration.reason || 'Content blocked by Creem Moderation API.',
+            moderationId: planModeration.moderationId,
+          });
+        }
         const reserved = await reserveRestCreditsOr402(
           res,
           billingRecord,
           planCostCents,
-          'studio_chat_image'
+          'studio_chat_image',
+          planModeration.moderationId
         );
         if (!reserved.ok) {
           return;
@@ -2795,7 +2841,19 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
 
       const costCents = CREDIT_COSTS_CENTS.compare_diagnose;
       const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
-      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'compare_diagnose');
+      // Paid text tool: the `generation` wallet only debits with a moderation result, so screen the user-supplied names.
+      const diagnoseModeration = await screenPromptWithCreemModeration({
+        prompt: `${appName} vs ${referenceAppName}`,
+        externalId: `compare_diagnose_${ownerId || 'anon'}_${Date.now()}`,
+      });
+      if (!diagnoseModeration.allowed) {
+        res.status(403).json({
+          error: diagnoseModeration.reason || 'Content blocked by Creem Moderation API.',
+          moderationId: diagnoseModeration.moderationId,
+        });
+        return;
+      }
+      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'compare_diagnose', diagnoseModeration.moderationId);
       if (!reserved.ok) {
         return;
       }
@@ -2988,7 +3046,7 @@ ${langInstruction}
       const resolvedImageSize = normalizeImageSizeTier(imageSize);
       const costCents = getRemakeVisualCostCents(requestedImageSize);
       const billingRecord = await resolveRestBillingRecord(req, ownerId, res);
-      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'remake_visual');
+      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'remake_visual', remakeModeration.moderationId);
       if (!reserved.ok) {
         return;
       }
@@ -3211,7 +3269,7 @@ ${platformGuard}`;
         return;
       }
 
-      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'reframe');
+      const reserved = await reserveRestCreditsOr402(res, billingRecord, costCents, 'reframe', reframeModeration.moderationId);
       if (!reserved.ok) {
         return;
       }
@@ -3336,7 +3394,8 @@ ${platformGuard}`;
         res,
         billingRecord,
         costCents,
-        `layer_decompose_${validMode}_${resolvedImageSize}`
+        `layer_decompose_${validMode}_${resolvedImageSize}`,
+        decomposeModeration.moderationId
       );
       if (!reserved.ok) {
         return;
@@ -3690,11 +3749,31 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
           return;
         }
       }
+      // Paid text tool: screen the user-supplied listing copy before debiting the `generation` wallet.
+      const translateModeration = await screenPromptWithCreemModeration({
+        prompt: [
+          appName,
+          ...slots.map((slot) => `${slot.headline} ${slot.subline}`),
+          metadata?.subtitle,
+          metadata?.description,
+        ]
+          .filter((part) => typeof part === 'string' && part.trim())
+          .join('\n'),
+        externalId: `translate_batch_${ownerId || 'anon'}_${Date.now()}`,
+      });
+      if (!translateModeration.allowed) {
+        res.status(403).json({
+          error: translateModeration.reason || 'Content blocked by Creem Moderation API.',
+          moderationId: translateModeration.moderationId,
+        });
+        return;
+      }
       const reserved = await reserveRestCreditsOr402(
         res,
         billingRecord,
         translateCostCents,
-        `translate_batch_${cleanedLocales.length}`
+        `translate_batch_${cleanedLocales.length}`,
+        translateModeration.moderationId
       );
       if (!reserved.ok) {
         return;
@@ -4361,14 +4440,38 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
                     )
                   : CREDIT_COSTS_CENTS.free_tool;
 
+      // Every paid tool must be screened before its debit: the `generation` wallet only debits with a moderation result.
+      let mcpModerationId: string | undefined;
+      if (toolCostCents > 0) {
+        const toolModeration = await screenPromptWithCreemModeration({
+          prompt: mcpToolModerationPrompt(toolName, args, project.name),
+          externalId: `mcp_${toolName}_${verifiedRecord?.userId || 'anon'}_${Date.now()}`,
+        });
+        if (!toolModeration.allowed) {
+          res.status(403).json({
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32005,
+              message: toolModeration.reason || 'Content blocked by Creem Moderation API.',
+              data: { moderationId: toolModeration.moderationId },
+            },
+          });
+          return;
+        }
+        mcpModerationId = toolModeration.moderationId;
+      }
+
       let nextBalanceCents = verifiedRecord?.balanceCents;
       let reservedMcpCharge = false;
+      let mcpProviderTxnId: string | undefined;
       if (verifiedRecord && toolCostCents > 0) {
         const preCharged = await d1Store.chargeCredits({
           userId: verifiedRecord.userId,
           mcpKeyId: verifiedRecord.mcpKeyId,
           action: toolName,
           costCents: toolCostCents,
+          moderationId: mcpModerationId,
         });
         if (!preCharged.ok) {
           res.status(402).json({
@@ -4383,6 +4486,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         }
         reservedMcpCharge = true;
         nextBalanceCents = preCharged.balanceCents;
+        mcpProviderTxnId = preCharged.providerTxnId;
       }
 
       let payload: unknown;
@@ -4680,6 +4784,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
                 mcpKeyId: verifiedRecord.mcpKeyId,
                 action: toolName,
                 refundCents: toolCostCents,
+                providerTxnId: mcpProviderTxnId,
               })
               .catch(() => {});
           }
@@ -4718,6 +4823,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
               mcpKeyId: verifiedRecord.mcpKeyId,
               action: toolName,
               refundCents: toolCostCents,
+              providerTxnId: mcpProviderTxnId,
             })
             .catch(() => {});
         }
@@ -4917,13 +5023,41 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         return;
       }
 
+      let dshModerationId: string | undefined;
+      if (toolCostCents > 0) {
+        const toolModeration = await screenPromptWithCreemModeration({
+          prompt: mcpToolModerationPrompt(toolName, args, 'app'),
+          externalId: `dsh_${toolName}_${billingRecord.userId || 'anon'}_${Date.now()}`,
+        });
+        if (!toolModeration.allowed) {
+          const blockedPayload = {
+            code: 'CONTENT_BLOCKED',
+            message: toolModeration.reason || 'Content blocked by Creem Moderation API.',
+            moderationId: toolModeration.moderationId,
+          };
+          res.json({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: JSON.stringify(blockedPayload, null, 2) }],
+              structuredContent: blockedPayload,
+            },
+          });
+          return;
+        }
+        dshModerationId = toolModeration.moderationId;
+      }
+
       let nextBalanceCents = billingRecord.balanceCents;
       let reservedDshCharge = false;
+      let dshProviderTxnId: string | undefined;
       if (toolCostCents > 0) {
         const preCharged = await d1Store.chargeCredits({
           userId: billingRecord.userId,
           action: `dsh_${toolName}`,
           costCents: toolCostCents,
+          moderationId: dshModerationId,
         });
         if (!preCharged.ok) {
           const msg = `Insufficient LaunchCraft credits (${preCharged.balanceCents} credits remaining; ${toolName} costs ${toolCostCents} credits). Top up in LaunchCraft Studio to continue.`;
@@ -4946,6 +5080,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
         }
         reservedDshCharge = true;
         nextBalanceCents = preCharged.balanceCents;
+        dshProviderTxnId = preCharged.providerTxnId;
       }
 
       try {
@@ -5098,6 +5233,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
                 userId: billingRecord.userId,
                 action: `dsh_${toolName}`,
                 refundCents: toolCostCents,
+                providerTxnId: dshProviderTxnId,
               })
               .catch(() => {});
           }
@@ -5135,6 +5271,7 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
               userId: billingRecord.userId,
               action: `dsh_${toolName}`,
               refundCents: toolCostCents,
+              providerTxnId: dshProviderTxnId,
             })
             .catch(() => {});
         }

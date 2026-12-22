@@ -263,6 +263,7 @@ export async function createHostedCheckout(input: {
   ownerId: string;
   ownerEmail?: string;
   successUrl: string;
+  providerCustomerId?: string;
   env?: NodeJS.ProcessEnv;
 }): Promise<
   | { ok: true; provider: BillingProviderId; checkoutUrl: string; sku: BillingSku }
@@ -311,7 +312,11 @@ export async function createHostedCheckout(input: {
       body: JSON.stringify({
         product_id: productId,
         success_url: input.successUrl,
-        customer: input.ownerEmail ? { email: input.ownerEmail } : undefined,
+        customer: input.providerCustomerId
+          ? { id: input.providerCustomerId }
+          : input.ownerEmail
+            ? { email: input.ownerEmail }
+            : undefined,
         metadata: {
           ownerId: input.ownerId,
           ownerEmail: input.ownerEmail || '',
@@ -435,8 +440,11 @@ export async function screenPromptWithCreemModeration(input: {
   const env = input.env || process.env;
   const apiKey = String(env.CREEM_API_KEY || '').trim();
   if (!apiKey) {
-    // Only skip when Creem is not configured in local dev
-    return { allowed: true, decision: 'skipped_unconfigured' };
+    // Local dev may skip; production must fail closed (Creem requires moderation on every generation).
+    if (env.NODE_ENV !== 'production') {
+      return { allowed: true, decision: 'skipped_unconfigured' };
+    }
+    return { allowed: false, decision: 'error', reason: 'Creem Content Moderation is not configured.' };
   }
 
   const baseUrl = env.CREEM_TEST_MODE === '1' ? 'https://test-api.creem.io' : 'https://api.creem.io';
@@ -454,6 +462,7 @@ export async function screenPromptWithCreemModeration(input: {
         prompt: promptText.slice(0, 4000),
         external_id: externalId,
       }),
+      signal: AbortSignal.timeout(5000),
     });
     const json = (await resp.json().catch(() => ({}))) as {
       id?: string;
