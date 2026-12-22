@@ -101,6 +101,13 @@ export function getActiveBillingProvider(env: NodeJS.ProcessEnv = process.env): 
   return null;
 }
 
+/** Creem API root. CREEM_API_BASE_URL overrides it (tests point it at a local mock). */
+export function creemApiBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const override = String(env.CREEM_API_BASE_URL || '').trim();
+  if (override) return override.replace(/\/+$/, '');
+  return env.CREEM_TEST_MODE === '1' ? 'https://test-api.creem.io' : 'https://api.creem.io';
+}
+
 export function checkoutAvailable(sku: BillingSkuId, env: NodeJS.ProcessEnv = process.env) {
   const provider = getActiveBillingProvider(env);
   const key = sku.toUpperCase();
@@ -302,7 +309,7 @@ export async function createHostedCheckout(input: {
         message: `Set ${productEnvKey} (or CREEM_DEFAULT_PRODUCT_ID) in .env to link this SKU to your Creem product.`,
       };
     }
-    const baseUrl = env.CREEM_TEST_MODE === '1' ? 'https://test-api.creem.io' : 'https://api.creem.io';
+    const baseUrl = creemApiBaseUrl(env);
     const resp = await fetch(`${baseUrl}/v1/checkouts`, {
       method: 'POST',
       headers: {
@@ -447,7 +454,7 @@ export async function screenPromptWithCreemModeration(input: {
     return { allowed: false, decision: 'error', reason: 'Creem Content Moderation is not configured.' };
   }
 
-  const baseUrl = env.CREEM_TEST_MODE === '1' ? 'https://test-api.creem.io' : 'https://api.creem.io';
+  const baseUrl = creemApiBaseUrl(env);
   const promptText = String(input.prompt || '').trim() || 'App store screenshot visual generation';
   const externalId = String(input.externalId || `lc_${Date.now()}`).trim();
 

@@ -413,13 +413,29 @@ test('Auth disambiguation on /api/ai/* and path traversal hardening on /generate
   const baseUrl = `http://127.0.0.1:${port}`;
   const logs: string[] = [];
 
+  // Paid /api/ai/* routes screen the prompt first and fail closed in production without a reachable
+  // moderation API, so give the server a local "allow" mock to reach the billing (402) path under test.
+  const moderation = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ id: 'mod_test_allow', object: 'moderation_result', decision: 'allow' }));
+  });
+  moderation.listen(0, '127.0.0.1');
+  await once(moderation, 'listening');
+  const moderationPort = (moderation.address() as net.AddressInfo).port;
+
+  const detached = process.platform !== 'win32';
   const child = spawn('npx', ['tsx', 'server.ts'], {
     cwd: REPO_ROOT,
+    detached,
     env: {
       ...process.env,
       NODE_ENV: 'production',
       PORT: String(port),
       DATA_DIR: tmpDir,
+      CREEM_API_KEY: 'creem_test_local_mock',
+      CREEM_API_BASE_URL: `http://127.0.0.1:${moderationPort}`,
+      CREEM_WEBHOOK_SECRET: '',
+      CREEM_CUSTOMER_CREDITS: '',
       AUTH_JWT_SECRET: TEST_JWT_SECRET,
       OTP_PEPPER: TEST_OTP_PEPPER,
       MCP_KEY_ENC_SECRET: TEST_ENC_SECRET,
@@ -437,10 +453,21 @@ test('Auth disambiguation on /api/ai/* and path traversal hardening on /generate
   child.stdout?.on('data', (d) => logs.push(d.toString()));
   child.stderr?.on('data', (d) => logs.push(d.toString()));
 
+  const killServer = (signal: NodeJS.Signals) => {
+    if (child.pid === undefined) return;
+    try {
+      if (detached) process.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch {
+      child.kill(signal);
+    }
+  };
+
   t.after(async () => {
-    child.kill('SIGTERM');
+    killServer('SIGTERM');
     await Promise.race([once(child, 'exit'), new Promise((r) => setTimeout(r, 3000))]);
-    if (child.exitCode === null) child.kill('SIGKILL');
+    if (child.exitCode === null) killServer('SIGKILL');
+    await new Promise<void>((resolve) => moderation.close(() => resolve()));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 

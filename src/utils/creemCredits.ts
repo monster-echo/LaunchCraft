@@ -9,6 +9,7 @@ const GENERATION_WALLET = 'generation';
 export interface CreemCreditsEnv {
   CREEM_API_KEY?: string;
   CREEM_TEST_MODE?: string;
+  CREEM_API_BASE_URL?: string;
 }
 
 interface CreemResponse<T> {
@@ -20,6 +21,8 @@ interface CreemResponse<T> {
 }
 
 function baseUrl(env: CreemCreditsEnv): string {
+  const override = String(env.CREEM_API_BASE_URL || '').trim();
+  if (override) return override.replace(/\/+$/, '');
   return env.CREEM_TEST_MODE === '1' ? 'https://test-api.creem.io' : 'https://api.creem.io';
 }
 
