@@ -43,9 +43,11 @@ whenToUse: 当用户在 LaunchCraft Studio 画布对话框中请求生图、改�
 - 纯改可编辑文案：给出结果并附 `<copy_patch>{"headline":"...","subline":"..."}</copy_patch>`（字段仅限 `headline`、`subline`、`title`、`subtitle`、`shortDescription`、`briefIntro`）。
 - 仅当用户明确询问积分/余额时，才调用 `get_account_credits` 回复。
 
-## 3. 文本与像素分离原则
-- 若图片文字烘焙在像素里且 `currentHeadline` / `currentSubline` 均为空，通过 `<render_plan>` 的 `prompt` 重绘像素文字，不输出 `<copy_patch>`；
-- 若用户只改画面不改文案，在 `prompt` 中明确保留原有文字与真实 UI 细节。
+## 3. 文本与像素分离原则（严防双重文字重叠）
+- **铁律：严禁在同一个任务里既把标题烘焙进生图 `prompt` 又同时输出 `copyPatch`！**
+  - **推荐模式（可编辑文案层 + 纯净留白底图）**：当在 `<render_plan>` 或 `items[*]` 中提供了 `copyPatch`（`headline` / `subline`），或上下文里已有 `currentHeadline` / `currentSubline` 时，**必须在 `prompt` 中明确写明 `NO baked headline or subtitle text in the top 24% header zone; keep the upper 24% clean gradient/ambient headroom for editable overlay typography`**，确保画布叠加层文字绝不与像素文字撞车；
+  - **纯像素烘焙模式**：仅当用户明确要求把艺术字/3D 标题直接融进画面像素且 `currentHeadline` / `currentSubline` 均为空时，才在 `prompt` 中绘制像素标题，此时**绝对不要输出 `copyPatch`**；
+- 若用户只改画面不改文案，在 `prompt` 中明确保留原有真实 UI 细节并保持顶部 24% 纯净无烘焙文字。
 
 ## 4. 三大应用商店硬性审核红线（默默执行，无需每次向用户背诵）
 - **Apple App Store**：严禁伪造五星/榜单徽标、严禁厚重黑手机边框、确保 20% 缩略图高对比；`header`（21:9）主体在中心 43%×40% 安全区；`search_banner`（3:2）主体在中心 56%×40% 安全区；`icon`（1:1）不透明无圆角裁切无角标。

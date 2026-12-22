@@ -5,7 +5,7 @@ import { isDefaultProjectName, renameProjectDraft } from '../utils/projectDraft'
 import {EditComposer} from './EditComposer';
 import {formatCredits,IMAGE_PRICES} from '../utils/renderPrice';
 import { getDefaultCanvasFill, renderOpaquePngBlob } from '../utils/opaquePng';
-import { accountFetch } from '../lib/apiClient';
+import { accountFetch, readJsonResponseSafe } from '../lib/apiClient';
 import { readScreenshots } from '../utils/readScreenshots';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChatMarkdown } from '../utils/chatMarkdown';
@@ -298,14 +298,32 @@ function CompositePreview({
   const { headline, subline, dir } = resolveSlotDisplayCopy(slot, activePreviewLocale, project);
   const track = project.visualTrack;
   useEffect(() => {
+    let cancelled = false;
     const img = new Image();
     setSource(null);
     setFailed(false);
     img.crossOrigin = 'anonymous';
-    img.onload = () => setSource(img);
-    img.onerror = () => setFailed(true);
+    const commitLoaded = () => {
+      if (cancelled) return;
+      const done = () => {
+        if (!cancelled) setSource(img);
+      };
+      if (typeof img.decode === 'function') {
+        img.decode().then(done, done);
+      } else {
+        done();
+      }
+    };
+    img.onload = commitLoaded;
+    img.onerror = () => {
+      if (!cancelled) setFailed(true);
+    };
     img.src = slot.imageUrl;
+    if (img.complete && img.naturalWidth > 0) {
+      commitLoaded();
+    }
     return () => {
+      cancelled = true;
       img.onload = img.onerror = null;
     };
   }, [slot.imageUrl]);
@@ -359,6 +377,7 @@ interface StageScreenshotCardContentProps {
   scanning: boolean;
   batchProgress: BatchRemakeProgress;
   imageClassName?: string;
+  placeholderUrl?: string;
 }
 
 const StageScreenshotCardContent: React.FC<StageScreenshotCardContentProps> = ({
@@ -370,8 +389,9 @@ const StageScreenshotCardContent: React.FC<StageScreenshotCardContentProps> = ({
   scanning,
   batchProgress,
   imageClassName = 'w-full h-full object-cover',
+  placeholderUrl,
 }) => {
-  if (!slot.imageUrl)
+  if (!slot.imageUrl && !placeholderUrl)
     return (
       <div className="absolute inset-0 rounded-[inherit] flex flex-col gap-2 items-center justify-center border border-dashed border-slate-300 bg-white text-slate-500 hover:bg-blue-50 hover:text-blue-600 text-xs">
         <ImagePlus size={21} />
@@ -380,11 +400,24 @@ const StageScreenshotCardContent: React.FC<StageScreenshotCardContentProps> = ({
         </span>
       </div>
     );
+  const isPlaceholder = !slot.imageUrl;
   const overlay = resolveOverlayForSlot(slot, platform, project.visualTrack);
   return (
     <>
-      {overlay.enabled || overlay.deviceBezel !== 'none' ? (
+      {isPlaceholder ? (
+        <div className="template-placeholder">
+          <SafeImage
+            src={placeholderUrl!}
+            alt={locale === 'zh' ? '模板预览' : 'Template preview'}
+            className={imageClassName}
+          />
+          <span className="template-placeholder-badge">
+            {locale === 'zh' ? '模板预览' : 'Template preview'}
+          </span>
+        </div>
+      ) : overlay.enabled || overlay.deviceBezel !== 'none' ? (
         <CompositePreview
+          key={slot.imageUrl}
           slot={slot}
           platform={platform}
           project={project}
@@ -479,6 +512,10 @@ function ExportPreview({ proof, zh, onDismiss }: { proof: Proof; zh: boolean; on
   );
 }
 
+type ShelfSector = 'all' | NonNullable<StoreTemplate['sector']>;
+const shelfSectorOf = (t: StoreTemplate): Exclude<ShelfSector, 'all'> =>
+  t.sector || (t.track === 'game_popout' ? 'game' : 'consumer');
+
 export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   project,
   templates,
@@ -520,6 +557,16 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   const [appleMode, setAppleMode] = useState<'search_3up' | 'product_page'>('search_3up');
   const [showSafeGuides, setShowSafeGuides] = useState(true);
   const [storeView, setStoreView] = useState(false);
+  const [shelfLimit, setShelfLimit] = useState(12);
+  const [shelfSector, setShelfSector] = useState<ShelfSector>('all');
+  const [shelfQuery, setShelfQuery] = useState('');
+  const [shelfSearchOpen, setShelfSearchOpen] = useState(false);
+  const shelfGridRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    setShelfLimit(12);
+    setShelfSector('all');
+    setShelfQuery('');
+  }, [project.id, project.visualTrack]);
   const platformRef = useRef(platform);
   useEffect(() => {
     platformRef.current = platform;
@@ -681,8 +728,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   useEffect(() => {
     const log = chatEndRef.current?.parentElement;
     if (!log) return;
-    log.scrollTop = thread.length > 0 || editing || Boolean(chatError) ? log.scrollHeight : 0;
-  }, [project.id, thread.length, editing, chatError]);
+    log.scrollTop = thread.length > 0 || Boolean(chatError) ? log.scrollHeight : 0;
+  }, [project.id, thread.length, chatError]);
   const slotUploadRef = useRef<HTMLInputElement | null>(null);
 
   const activeTemplate = useMemo(
@@ -701,6 +748,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
     }
     return shots[0];
   }, [activeTemplate, target]);
+  const templatePlaceholderShots = useMemo(() => {
+    const shots = (activeTemplate?.realListing?.screenshots || []).filter(Boolean);
+    if (shots.length > 0) return shots;
+    return activeTemplate?.previewUrl ? [activeTemplate.previewUrl] : [];
+  }, [activeTemplate]);
 
   const activeSlotBlueprint = useMemo(() => {
     if (target.kind !== 'screenshot') return undefined;
@@ -789,7 +841,24 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
   }, [target, project]);
 
   const canPick=!!currentTargetImage&&!storeView;
-  const picker=useRegionPicker({source:canPick&&ownerId?(activeSlot||currentTargetImage):null,scope:scope+activePreviewLocale,zh:locale==='zh',platform,ownerId,slotIndex:activeSlot?.slotIndex||1,render:renderSelectionPng,autoDetect:Boolean(ownerId)});
+  const detectSourceKey = useMemo(() => {
+    if (!canPick || !ownerId) return '';
+    if (!activeSlot) return currentTargetImage;
+    const ov = activeSlot.overlay;
+    return [
+      activeSlot.imageUrl,
+      activeSlot.width,
+      activeSlot.height,
+      activeSlot.headline,
+      activeSlot.subline,
+      ov?.enabled ? '1' : '0',
+      ov?.deviceBezel || '',
+      ov?.frameStyle || '',
+      ov?.position || '',
+      activePreviewLocale,
+    ].join('|');
+  }, [canPick, ownerId, activeSlot, currentTargetImage, activePreviewLocale]);
+  const picker=useRegionPicker({source:detectSourceKey||null,scope:scope+activePreviewLocale,zh:locale==='zh',platform,ownerId,slotIndex:activeSlot?.slotIndex||1,render:renderSelectionPng,autoDetect:Boolean(ownerId)});
   const preparePicker=()=>{setEditing(false);setChatError('')};
 
   const availableTranslatedLocales = useMemo(
@@ -1001,9 +1070,9 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
           ownerId,
         }),
       });
-      const data = await resp.json();
+      const { data, fallbackError } = await readJsonResponseSafe<any>(resp, locale);
       if (!resp.ok) {
-        throw new Error(data.error || 'Studio chat error');
+        throw new Error(data.error || fallbackError || 'Studio chat error');
       }
       if (data?.credits?.balanceUsd && onCreditsUpdated) {
         onCreditsUpdated(data.credits.balanceUsd);
@@ -1198,9 +1267,11 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             ownerId,
           }),
         });
-        const data = await resp.json();
+        const { data, fallbackError } = await readJsonResponseSafe<any>(resp, locale);
         if (!resp.ok) {
-          throw new Error(data.error || (zh ? `第 ${i + 1} 张生成失败` : `Render #${i + 1} failed`));
+          throw new Error(
+            data.error || fallbackError || (zh ? `第 ${i + 1} 张生成失败` : `Render #${i + 1} failed`)
+          );
         }
         if (data?.credits?.balanceUsd && onCreditsUpdated) {
           onCreditsUpdated(data.credits.balanceUsd);
@@ -1526,19 +1597,38 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
 
   const zh = locale === 'zh';
   const noticeError = '';
-  const popularTemplates = useMemo(() => {
-    const withThumb = templates.filter(
-      (t) => Boolean(t.realListing?.screenshots?.[0] || t.previewUrl)
-    );
+  const shelfTemplates = useMemo(() => {
+    const term = shelfQuery.trim().toLowerCase();
+    const seen = new Set<string>();
+    const withThumb = templates.filter((t) => {
+      const hasThumb = Boolean(t.realListing?.screenshots?.[0] || t.previewUrl);
+      if (seen.has(t.id) || !hasThumb) return false;
+      seen.add(t.id);
+      if (shelfSector !== 'all' && shelfSectorOf(t) !== shelfSector) return false;
+      if (!term) return true;
+      return [
+        t.name,
+        t.nameEn,
+        t.sourceAppName,
+        t.category,
+        t.realListing?.trackName,
+        t.realListing?.developer,
+        t.realListing?.primaryGenre,
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(term);
+    });
     const sameTrack = withThumb.filter((t) => t.track === project.visualTrack);
     const otherTrack = withThumb.filter((t) => t.track !== project.visualTrack);
-    const picked: StoreTemplate[] = [];
-    for (const t of [...sameTrack.slice(0, 3), ...otherTrack.slice(0, 2), ...withThumb]) {
-      if (picked.length >= 4) break;
-      if (!picked.some((p) => p.id === t.id)) picked.push(t);
-    }
-    return picked;
-  }, [templates, project.visualTrack]);
+    return [...sameTrack, ...otherTrack];
+  }, [templates, project.visualTrack, shelfSector, shelfQuery]);
+  const visibleShelfTemplates = shelfTemplates.slice(0, shelfLimit);
+  const shelfFiltered = shelfSector !== 'all' || shelfQuery.trim() !== '';
+  const resetShelfScroll = () => {
+    setShelfLimit(12);
+    if (shelfGridRef.current) shelfGridRef.current.scrollLeft = 0;
+  };
 
   const chatSuggestions = useMemo(() => {
     if (currentTargetImage) return undefined;
@@ -1628,6 +1718,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
       activePreviewLocale={activePreviewLocale}
       scanning={isSlotScanning({ kind: 'screenshot', slotIndex: slot.slotIndex, platform })}
       batchProgress={batchProgress}
+      placeholderUrl={templatePlaceholderShots[slot.slotIndex - 1] || undefined}
     />
   );
   const templateName =
@@ -1825,7 +1916,9 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                   if (offset > count / 2) offset -= count;
                   if (offset < -count / 2) offset += count;
                   const primary = offset === 0;
-                  if(!primary&&!slot.imageUrl)return null;
+                  const placeholderUrl = templatePlaceholderShots[slot.slotIndex - 1] || '';
+                  const hasVisual = Boolean(slot.imageUrl || placeholderUrl);
+                  if (!primary && !hasVisual) return null;
                   const name = zh ? '截图 ' + (index + 1) : 'Screen ' + (index + 1);
                   if (primary && slot.imageUrl) {
                     return (
@@ -1849,13 +1942,13 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                       tabIndex={primary ? 0 : -1}
                       style={{ '--ratio': slot.width / slot.height } as React.CSSProperties}
                       data-offset={offset}
-                      data-empty={!slot.imageUrl}
+                      data-empty={!hasVisual}
                       className="artboard"
                       aria-label={primary ? proofLabel : name}
                       title={primary ? proofLabel : name}
                       onClick={() => (primary ? inspectActive() : selectScreen(index))}
                     >
-                      {slot.imageUrl ? (
+                      {hasVisual ? (
                         previewCard(slot)
                       ) : (
                         <div className="desk-empty">
@@ -1988,20 +2081,25 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                 );
               })}
               <i />
-              {activePlatformSlots.map((slot, i) => (
-                <button
-                  key={slot.id}
-                  aria-label={(zh ? '选择截图 ' : 'Select screen ') + (i + 1)}
-                  aria-pressed={currentOrdinal === i + 1}
-                  onClick={() => selectScreen(i)}
-                >
-                  {slot.imageUrl ? (
-                    <SafeImage src={slot.imageUrl} alt="" cacheWidth={180} className="w-full h-full object-cover" />
-                  ) : (
-                    <Plus size={15} />
-                  )}
-                </button>
-              ))}
+              {activePlatformSlots.map((slot, i) => {
+                const placeholderUrl = templatePlaceholderShots[slot.slotIndex - 1] || '';
+                const src = slot.imageUrl || placeholderUrl;
+                return (
+                  <button
+                    key={slot.id}
+                    aria-label={(zh ? '选择截图 ' : 'Select screen ') + (i + 1)}
+                    aria-pressed={currentOrdinal === i + 1}
+                    data-placeholder={!slot.imageUrl && placeholderUrl ? 'true' : undefined}
+                    onClick={() => selectScreen(i)}
+                  >
+                    {src ? (
+                      <SafeImage src={src} alt="" cacheWidth={180} className="w-full h-full object-cover" />
+                    ) : (
+                      <Plus size={15} />
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </>
         )}
@@ -2178,6 +2276,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                             activePreviewLocale={activePreviewLocale}
                             scanning={scanning}
                             batchProgress={batchProgress}
+                            placeholderUrl={templatePlaceholderShots[slot.slotIndex - 1] || undefined}
                           />
                         </button>
                       );
@@ -2292,6 +2391,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                             scanning={scanning}
                             batchProgress={batchProgress}
                             imageClassName="w-full h-full object-cover"
+                            placeholderUrl={templatePlaceholderShots[slot.slotIndex - 1] || undefined}
                           />
                         </button>
                       );
@@ -2375,6 +2475,7 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                             scanning={scanning}
                             batchProgress={batchProgress}
                             imageClassName="w-full h-full object-cover"
+                            placeholderUrl={templatePlaceholderShots[slot.slotIndex - 1] || undefined}
                           />
                         </button>
                       );
@@ -2495,20 +2596,108 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
                       ? '可针对当前画面微调、局部框选修改，或规划整套商店截图与头图。'
                       : 'Refine this screen, pick a region, or plan your full store screenshot set.'
                     : zh
-                      ? '先选一个热门风格模板，或直接上传参考图并描述你的 App 卖点，由对话框自动生成并更新画布。'
+                      ? '先选一个风格模板，或直接上传参考图并描述你的 App 卖点，由对话框自动生成并更新画布。'
                       : 'Pick a style below or attach reference screenshots and describe your app to update the canvas via chat.'}
                 </p>
-                {popularTemplates.length > 0 && (
+                {templates.some((t) => t.realListing?.screenshots?.[0] || t.previewUrl) && (
                   <div className="chat-template-shelf">
-                    <div className="chat-template-shelf-head">
-                      <span>{zh ? '热门风格 · 点选即用' : 'Popular styles · click to select'}</span>
-                      <button type="button" className="chat-template-more" onClick={onOpenTemplates}>
-                        <LayoutTemplate size={12} />
-                        <span>{zh ? '全部风格 →' : 'All styles →'}</span>
+                    <div className="chat-template-filters">
+                      {(
+                        [
+                          ['all', '全部', 'All'],
+                          ['game', '游戏', 'Games'],
+                          ['productivity', '效率', 'Productivity'],
+                          ['consumer', '生活', 'Lifestyle'],
+                        ] as const
+                      ).map(([id, cn, en]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-pressed={shelfSector === id}
+                          onClick={() => {
+                            setShelfSector(id);
+                            resetShelfScroll();
+                          }}
+                        >
+                          {zh ? cn : en}
+                        </button>
+                      ))}
+                      {shelfFiltered && (
+                        <span className="chat-template-count tabular-nums">{shelfTemplates.length}</span>
+                      )}
+                      <button
+                        type="button"
+                        className="chat-template-search-toggle"
+                        aria-pressed={shelfSearchOpen}
+                        aria-label={zh ? '搜索模板' : 'Search templates'}
+                        title={zh ? '搜索模板' : 'Search templates'}
+                        onClick={() => {
+                          setShelfSearchOpen((open) => {
+                            if (open) setShelfQuery('');
+                            return !open;
+                          });
+                        }}
+                      >
+                        <Search size={14} />
                       </button>
                     </div>
-                    <div className="chat-template-grid">
-                      {popularTemplates.map((tpl) => {
+                    {shelfSearchOpen && (
+                      <label className="chat-template-search">
+                        <input
+                          type="search"
+                          value={shelfQuery}
+                          autoFocus
+                          placeholder={zh ? '搜索应用、开发者或品类' : 'Search app, developer or genre'}
+                          aria-label={zh ? '搜索模板' : 'Search templates'}
+                          onChange={(e) => {
+                            setShelfQuery(e.target.value);
+                            resetShelfScroll();
+                          }}
+                        />
+                        {shelfQuery && (
+                          <button
+                            type="button"
+                            aria-label={zh ? '清除搜索' : 'Clear search'}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              setShelfQuery('');
+                              resetShelfScroll();
+                            }}
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
+                      </label>
+                    )}
+                    <div
+                      ref={shelfGridRef}
+                      className="chat-template-grid"
+                      onScroll={(e) => {
+                        const el = e.currentTarget;
+                        if (
+                          shelfLimit < shelfTemplates.length &&
+                          el.scrollLeft + el.clientWidth >= el.scrollWidth - 320
+                        ) {
+                          setShelfLimit((n) => Math.min(n + 12, shelfTemplates.length));
+                        }
+                      }}
+                    >
+                      {visibleShelfTemplates.length === 0 && (
+                        <p className="chat-template-empty">
+                          {zh ? '没有匹配的风格。' : 'No matching styles.'}{' '}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShelfSector('all');
+                              setShelfQuery('');
+                              resetShelfScroll();
+                            }}
+                          >
+                            {zh ? '清除筛选' : 'Clear filters'}
+                          </button>
+                        </p>
+                      )}
+                      {visibleShelfTemplates.map((tpl) => {
                         const thumb = tpl.realListing?.screenshots?.[0] || tpl.previewUrl;
                         const label =
                           tpl.realListing?.trackName ||
@@ -2766,8 +2955,8 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
             <span ref={chatEndRef} />
           </div>
           {!ownerId ? (
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-center space-y-3">
-              <p className="text-xs text-slate-600 leading-relaxed">
+            <div className="chat-auth-card">
+              <p>
                 {zh
                   ? '登录后即可通过对话直接生成或修改图片，新用户赠送 75 积分。'
                   : 'Sign in to generate or edit store assets via chat. New accounts include 75 free credits.'}
@@ -2775,7 +2964,6 @@ export const StudioCanvasView: React.FC<StudioCanvasViewProps> = ({
               <button
                 type="button"
                 onClick={() => onRequireSignIn?.()}
-                className="w-full h-10 px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-colors"
               >
                 <LogIn size={15} />
                 <span>{zh ? '登录开始对话生图' : 'Sign in to chat'}</span>

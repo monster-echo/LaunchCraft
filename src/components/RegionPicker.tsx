@@ -144,20 +144,28 @@ export function useRegionPicker({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageUrl, platform, slotIndex, ownerId, locale: zh ? 'zh' : 'en' }),
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (!signal.aborted) {
+          cacheRef.current = [
+            { source: currentSource, scope: currentScope, zh, elements: [] },
+            ...cacheRef.current.filter(
+              (c) => !(c.source === currentSource && c.scope === currentScope && c.zh === zh)
+            ),
+          ].slice(0, 30);
+        }
+        return;
+      }
       const result = await res.json();
       if (!signal.aborted && Array.isArray(result.elements)) {
         const items = result.elements.filter(
           (el: DetectedVisualElement) => validBox(el.box) && el.box.w * el.box.h < 9300 && el.label
         );
-        if (items.length) {
-          cacheRef.current = [
-            { source: currentSource, scope: currentScope, zh, elements: items },
-            ...cacheRef.current.filter(
-              (c) => !(c.source === currentSource && c.scope === currentScope && c.zh === zh)
-            ),
-          ].slice(0, 12);
-        }
+        cacheRef.current = [
+          { source: currentSource, scope: currentScope, zh, elements: items },
+          ...cacheRef.current.filter(
+            (c) => !(c.source === currentSource && c.scope === currentScope && c.zh === zh)
+          ),
+        ].slice(0, 30);
         setElements(items);
       }
     } catch {
@@ -182,7 +190,21 @@ export function useRegionPicker({
       setReading(false);
       return;
     }
-    void detectCurrent(source, scope);
+    const cached = cacheRef.current.find(
+      (c) => c.source === source && c.scope === scope && c.zh === zh
+    );
+    if (cached) {
+      controller.current?.abort();
+      setElements(cached.elements);
+      setReading(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void detectCurrent(source, scope);
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [autoDetect, source, scope, zh, platform, slotIndex]);
 
   useEffect(() => {

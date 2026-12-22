@@ -115,3 +115,31 @@ test('aggregateDshBrainEvents throws on empty done response or turn/end error', 
     /token quota is not enough/
   );
 });
+
+test('extractCopyPatchAndCleanReply recovers unclosed render_plan and strips dangling tags', () => {
+  const truncated =
+    '为你准备好 2K 精修方案。\n<render_plan>{"summary":"2K 精修","prompt":"Dark sapphire studio remake","imageSize":"2K"}';
+  const parsed = extractCopyPatchAndCleanReply(truncated);
+  assert.equal(parsed.reply, '为你准备好 2K 精修方案。');
+  assert.equal(parsed.renderPlan?.summary, '2K 精修');
+  assert.equal(parsed.renderPlan?.imageSize, '2K');
+
+  const brokenTail = '正在规划中\n<render_plan>{"summary":"未闭合';
+  const cleaned = extractCopyPatchAndCleanReply(brokenTail);
+  assert.equal(cleaned.reply, '正在规划中');
+  assert.equal(cleaned.renderPlan, undefined);
+});
+
+test('aggregateDshBrainEvents prefers fuller streamed text when final_response is truncated', () => {
+  const sse = [
+    'event: text_delta',
+    'data: {"delta":"已完成规划。\\n<render_plan>{\\"summary\\":\\"3张精修\\",\\"prompt\\":\\"Clean dark cobalt\\",\\"imageSize\\":\\"2K\\"}</render_plan>"}',
+    '',
+    'event: done',
+    'data: {"session_id":"lc_2","finish_reason":"stop","final_response":"已完成规划。"}',
+    '',
+  ].join('\n');
+  const result = aggregateDshBrainEvents(parseSseEventsFromText(sse));
+  assert.equal(result.action, 'confirm_render');
+  assert.equal(result.renderPlan?.imageSize, '2K');
+});

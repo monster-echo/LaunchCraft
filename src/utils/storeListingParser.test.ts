@@ -108,7 +108,7 @@ test('parseGooglePlayHtml extracts JSON-LD metadata and Play CDN screenshots', (
   assert.equal(snap.screenshots.length, 2);
 });
 
-test('isTrustedStoreImageUrl strictly allows only Apple and Google Play CDNs over HTTPS', () => {
+test('isTrustedStoreImageUrl strictly allows only Apple, Google Play, and GitHub raw CDNs over HTTPS', () => {
   assert.equal(
     isTrustedStoreImageUrl('https://is1-ssl.mzstatic.com/image/thumb/Purple/392x696bb.png'),
     true
@@ -117,6 +117,17 @@ test('isTrustedStoreImageUrl strictly allows only Apple and Google Play CDNs ove
     isTrustedStoreImageUrl('https://play-lh.googleusercontent.com/abcdef123456=w1080-h1920-rw'),
     true
   );
+  assert.equal(
+    isTrustedStoreImageUrl(
+      'https://raw.githubusercontent.com/localsend/localsend/main/fastlane/metadata/android/en-US/images/phoneScreenshots/1.png'
+    ),
+    true
+  );
+  assert.equal(
+    isTrustedStoreImageUrl('https://user-images.githubusercontent.com/12345/preview.png'),
+    true
+  );
+  assert.equal(isTrustedStoreImageUrl('http://raw.githubusercontent.com/a/b/main/1.png'), false);
   assert.equal(isTrustedStoreImageUrl('http://is1-ssl.mzstatic.com/insecure.png'), false);
   assert.equal(isTrustedStoreImageUrl('https://127.0.0.1/secret.png'), false);
   assert.equal(isTrustedStoreImageUrl('https://evil.example.com/a.png'), false);

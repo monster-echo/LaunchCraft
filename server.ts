@@ -153,7 +153,6 @@ function getAiClient(): GoogleGenAI {
     httpOptions: {
       apiVersion: 'v1beta',
       timeout: 300_000,
-      headers: { 'User-Agent': 'aistudio-build' },
     },
   });
 }
@@ -2315,6 +2314,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
     referenceTemplateImageUrl?: string;
     extraReferenceImageUrls?: string[];
     imageSize?: ImageResolutionTier;
+    reserveOverlayHeader?: boolean;
   }): Promise<{ imageUrl: string; aspectRatio: string; imageSize: ImageResolutionTier }> {
     const resolvedImageSize = normalizeImageSizeTier(params.imageSize);
     const sourceImg = params.currentImageUrl
@@ -2356,7 +2356,11 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
               ? 'Apple App Store Search Results asset (3:2, 3840x2560). Keep primary logo, title, and focal artwork inside the centered art safe area (middle 56% width x 40% height), opaque full-bleed background, zero transparency.'
               : 'Commercial Apple App Store 6.3-inch aesthetic, frameless or ultra-thin glass edge, opaque artwork, zero fake badges.';
 
-    const finalEditPrompt = `${params.prompt}\n${platformGuard}\nPreserve authentic app identity for "${params.appName}", clean upper 20% headroom, no messy garbled text, no heavy black phone bezel.`;
+    const overlayHeaderGuard =
+      params.reserveOverlayHeader && params.targetKind === 'screenshot'
+        ? '\nCRITICAL TEXT-SEPARATION RULE: Editable headline and subtitle typography will be overlaid separately by the Studio canvas in the top 24% header zone. Keep the top 24% area completely clean gradient/ambient headroom with ZERO baked-in headlines, subtitles, captions, or marketing text outside the device screen UI.'
+        : '';
+    const finalEditPrompt = `${params.prompt}\n${platformGuard}${overlayHeaderGuard}\nPreserve authentic app identity for "${params.appName}", clean upper 20% headroom, no messy garbled text, no heavy black phone bezel.`;
 
     const imgInputParts: Array<
       { type: 'text'; text: string } | { type: 'image'; mime_type: string; data: string }
@@ -2521,6 +2525,13 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
             ? referenceImageUrls
             : [];
 
+        const hasOverlayCopy = Boolean(
+          confirmRenderPlan.copyPatch?.headline?.trim() ||
+            confirmRenderPlan.copyPatch?.subline?.trim() ||
+            String(currentHeadline || '').trim() ||
+            String(currentSubline || '').trim()
+        );
+
         const rendered = await renderStudioVisualWithNanoBanana3({
           prompt: confirmRenderPlan.prompt.trim(),
           platform: planPlatform,
@@ -2531,6 +2542,7 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
             confirmRenderPlan.referenceTemplateImageUrl ?? referenceTemplateImageUrl,
           extraReferenceImageUrls: planRefs,
           imageSize: planSize,
+          reserveOverlayHeader: planKind === 'screenshot' && hasOverlayCopy,
         });
 
         const meteringFields = buildReservedMeteringFields(
@@ -2735,7 +2747,8 @@ Strictly obey commercial store rules: opaque solid/gradient background, zero hea
       if (reservation) await reservation.refund();
       const msg = err instanceof Error ? err.message : 'Studio Copilot chat failed';
       console.error('[studio-chat] dsh-brain error:', msg);
-      res.status(502).json({ error: msg });
+      const status = /Could not load (currentImageUrl|source|reference)/i.test(msg) ? 422 : 502;
+      res.status(status).json({ error: msg });
     }
   });
 
@@ -5319,16 +5332,19 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     res.type('text/html').send(
       renderLegalPageHtml(
         'Terms of Service',
-        'December 19, 2026',
-        `<p>LaunchCraft ("Service") is a digital SaaS workspace operated by Zhenwei Ruan (independent software developer) providing app store screenshot templates, visual generation tools, 46-rule store compliance auditing, and Web MCP integration for Apple App Store, Google Play, and HarmonyOS AppGallery.</p>
-        <h2>1. Accounts & Credits</h2>
-        <p>Signing in grants ${WELCOME_CREDIT_CENTS} starter AI & MCP credits (enough for a complete 5-screen 2K store launch). Additional non-expiring credit packs ($9 Indie Pack / 600 credits, $29 Launch Pack / 2,300 credits, $79 Studio Pack / 7,000 credits) are one-time digital purchases processed by our Merchant of Record.</p>
+        'December 21, 2026',
+        `<p>LaunchCraft ("Service") is a digital SaaS workspace operated by <strong>Zhenwei Ruan</strong> (sole trader, trading as LaunchCraft) providing app store screenshot templates, visual generation tools, 46-rule store compliance auditing, and Web MCP integration for Apple App Store, Google Play, and HarmonyOS AppGallery.</p>
+        <h2>1. Accounts, Pricing &amp; Billing</h2>
+        <p>Signing in grants ${WELCOME_CREDIT_CENTS} starter AI &amp; MCP credits. Additional non-expiring credit packs ($9 Indie Pack / 600 credits, $29 Launch Pack / 2,300 credits, $79 Studio Pack / 7,000 credits) are one-time digital purchases.</p>
+        <p>Our order process is conducted by our online reseller <strong>Paddle.com</strong>. Paddle.com is the Merchant of Record for all our orders. Paddle provides all customer service inquiries and handles returns.</p>
         <h2>2. Acceptable Use</h2>
         <p>You may only use LaunchCraft for lawful software and app store marketing assets. Generating illegal, adult/NSFW, infringing, deceptive, or harmful content is strictly prohibited and may result in immediate account termination.</p>
         <h2>3. Intellectual Property</h2>
         <p>You retain full ownership of your uploaded assets and exported store listing packages. LaunchCraft retains rights to the platform software and underlying service.</p>
-        <h2>4. Contact</h2>
-        <p>For support or legal inquiries, email <a href="mailto:rwecho@live.com">rwecho@live.com</a>.</p>`
+        <h2>4. Refunds</h2>
+        <p>Purchases are covered by our <a href="/refund">14-day Refund Policy</a> and Paddle's Buyer Terms.</p>
+        <h2>5. Contact</h2>
+        <p>Operated by Zhenwei Ruan (Suzhou, Jiangsu, China). For support or legal inquiries, email <a href="mailto:rwecho@live.com">rwecho@live.com</a>.</p>`
       )
     );
   });
@@ -5343,18 +5359,18 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     res.type('text/html').send(
       renderLegalPageHtml(
         'Privacy Policy',
-        'December 19, 2026',
-        `<p>LaunchCraft respects your privacy. This policy explains what data we collect and how it is used when you access ${hostLabel}.</p>
+        'December 21, 2026',
+        `<p>LaunchCraft (operated by Zhenwei Ruan) respects your privacy. This policy explains what data we collect and how it is used when you access ${hostLabel}.</p>
         <h2>1. Data We Collect</h2>
         <ul>
           <li>Account information (email address and profile identifier via email OTP or Google Sign-In) when you sign in.</li>
           <li>Project assets, store listing copy, and generated media you choose to sync or export.</li>
-          <li>Order metadata (order ID, SKU, credit balance) received from our Merchant of Record (Creem). We never store credit card numbers or banking credentials.</li>
+          <li>Order metadata (order ID, SKU, credit balance) received from our online reseller and Merchant of Record, <strong>Paddle.com</strong> (see <a href="https://www.paddle.com/legal/privacy" target="_blank" rel="noreferrer noopener">Paddle's Privacy Policy</a>). We never store credit card numbers or banking credentials.</li>
         </ul>
         <h2>2. How We Use Data</h2>
         <p>Data is used solely to provide store listing previews, AI visual generation, compliance auditing, MCP API access, and customer support. We do not sell personal data to third parties.</p>
-        <h2>3. Deletion & Contact</h2>
-        <p>You may request deletion of your account and stored data at any time by emailing <a href="mailto:rwecho@live.com">rwecho@live.com</a>.</p>`
+        <h2>3. Deletion &amp; Contact</h2>
+        <p>You may request access to or deletion of your account and stored data at any time by emailing <a href="mailto:rwecho@live.com">rwecho@live.com</a>.</p>`
       )
     );
   });
@@ -5363,14 +5379,14 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     res.type('text/html').send(
       renderLegalPageHtml(
         'Refund Policy',
-        'December 19, 2026',
-        `<p>Payments for LaunchCraft are processed by our Merchant of Record, Creem. We want you to be confident trying LaunchCraft.</p>
-        <h2>1. 14-Day Refund Window</h2>
-        <p>You may request a full refund within <strong>14 days</strong> of purchasing any credit pack ($9, $29, or $79) if the purchased credits are unused or if you experienced a technical issue preventing normal use of the service.</p>
-        <h2>2. Partial Usage</h2>
-        <p>If credits have already been substantially consumed for AI rendering or MCP calls, refunds may be prorated or declined except where required by applicable consumer law (including EU/UK statutory rights).</p>
-        <h2>3. How to Request a Refund</h2>
-        <p>Email <a href="mailto:rwecho@live.com">rwecho@live.com</a> with your order ID and account email. Approved refunds are processed back to your original payment method within 5–10 business days.</p>`
+        'December 21, 2026',
+        `<p>Our order process is conducted by our online reseller <strong>Paddle.com</strong>. Paddle.com is the Merchant of Record for all LaunchCraft orders and handles payment processing, billing inquiries, and refunds in accordance with <a href="https://www.paddle.com/legal/checkout-buyer-terms" target="_blank" rel="noreferrer noopener">Paddle's Buyer Terms</a>.</p>
+        <h2>1. 14-Day Refund Policy</h2>
+        <p>You may request a full refund within <strong>14 calendar days</strong> of purchasing any LaunchCraft credit pack ($9 Indie Pack, $29 Launch Pack, or $79 Studio Pack), in accordance with Paddle's Buyer Terms and applicable consumer protection laws.</p>
+        <h2>2. How to Request a Refund</h2>
+        <p>Email <a href="mailto:rwecho@live.com">rwecho@live.com</a> with your order ID and account email, or contact Paddle Buyer Support directly via the link on your Paddle order receipt. Approved refunds are processed back to your original payment method within 5–10 business days.</p>
+        <h2>3. Credit Adjustment on Refund</h2>
+        <p>Once a refund is issued, the corresponding purchased credits from that order are removed from your LaunchCraft account balance.</p>`
       )
     );
   });

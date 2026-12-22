@@ -1,7 +1,7 @@
 .looks {
   max-width: 1160px;
   margin: 0 auto;
-  padding: clamp(8px, 2vw, 26px) 0 56px;
+  padding: 0 0 56px;
   color: #112039;
   font-size: 14px;
 }

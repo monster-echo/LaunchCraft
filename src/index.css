@@ -240,6 +240,8 @@ body:has(dialog[open]) { overflow:hidden }
   *, *::before, *::after { animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; scroll-behavior:auto !important }
 }
 .lc-studio-theme button:disabled { cursor:not-allowed; opacity:.48 }
+.lc-page-title { font-family:var(--font-display); font-size:clamp(26px,3.5vw,36px); font-weight:670; letter-spacing:-.04em; line-height:1.1; color:var(--lc-studio-ink) }
+.lc-page-desc { margin-top:8px; color:var(--lc-studio-muted); font-size:13px; line-height:1.6 }
 
 .lc-studio-theme > aside nav {padding:16px 10px}
 .lc-studio-theme > aside nav button {font-size:13px;height:38px;border-radius:9px}

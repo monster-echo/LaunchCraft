@@ -42,7 +42,6 @@ import type {
   StoreRegion,
   StoreTemplate,
 } from './types/storeListing';
-import { validateListingProject } from './utils/storeValidator';
 import { SafeImage } from './components/SafeImage';
 import {
   loadStoredProjects,
@@ -197,7 +196,6 @@ function StudioApp() {
     const parsed = parseCreditsFromValue(value);
     if (parsed !== null) setCreditBalanceCents(parsed);
   }, []);
-  const [hubTab,setHubTab]=useState<'audit'|'mcp'>('mcp');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
@@ -530,11 +528,6 @@ function StudioApp() {
     return merged;
   }, [customTemplates, hydratedCuratedTemplates, catalogTemplates]);
 
-  const validationSummary = useMemo(
-    () => validateListingProject(activeProject),
-    [activeProject]
-  );
-
   const sampleActive = projects.length === 0;
   const handleUpdateProject = (
     updater: (prev: ListingProject) => ListingProject
@@ -583,7 +576,11 @@ function StudioApp() {
     setSurface('studio');
     setOpenSheet(nextSheet);
   };
-  const createAndOpenProject = (options?: { frameStyle?: FrameStyle; template?: StoreTemplate }) => {
+  const createAndOpenProject = (options?: {
+    frameStyle?: FrameStyle;
+    template?: StoreTemplate;
+    nextSheet?: StudioSheet;
+  }) => {
     const kind = options?.template?.track === 'game_popout' ? 'game' : 'app';
     const name = nextDefaultProjectName(projects, locale);
     let created = createProjectDraft(name, kind, uid || 'guest');
@@ -602,7 +599,7 @@ function StudioApp() {
       };
     }
     setAutoFocusProjectId(created.id);
-    openProject(created, 'editor');
+    openProject(created, options?.nextSheet || 'editor');
   };
   const handleCreateBlankProject = () => createAndOpenProject();
   const handleCreateFromFrame = (frameStyle: FrameStyle) => createAndOpenProject({ frameStyle });
@@ -787,6 +784,18 @@ function StudioApp() {
         },
       },
       {
+        id: 'open-import',
+        label: isZh ? '从 GitHub 仓库或产品说明导入' : 'Import from GitHub repo or notes',
+        hint: 'GitHub',
+        keywords: 'github repo repository import intake source 仓库 导入 项目资料',
+        group: 'workspace',
+        icon: 'import',
+        run: () => {
+          setSurface('studio');
+          setOpenSheet('import');
+        },
+      },
+      {
         id: 'open-mcp',
         label: isZh ? '打开 MCP 密钥与积分' : 'Open MCP Keys & Credits',
         hint: creditBalanceLabel,
@@ -795,7 +804,6 @@ function StudioApp() {
         icon: 'mcp',
         run: () => {
           setSurface('studio');
-          setHubTab('mcp');
           setOpenSheet('mcp');
         },
       },
@@ -1056,7 +1064,6 @@ function StudioApp() {
           onEnterStudio={handleEnterStudio}
           onOpenMcp={() => {
             setSurface('studio');
-            setHubTab('mcp');
             setOpenSheet('mcp');
           }}
           onBrowseTemplates={handleBrowseTemplates}
@@ -1114,6 +1121,12 @@ function StudioApp() {
                 icon: LayoutTemplate,
                 badge: null,
               },
+              {
+                id: 'import' as StudioSheet,
+                label: locale === 'zh' ? '导入资料' : 'Import sources',
+                icon: FolderGit2,
+                badge: null,
+              },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -1155,14 +1168,9 @@ function StudioApp() {
 
             </div>
             <div className="space-y-0.5">
-              <button type="button" className="mb-3 w-full h-9 px-3 inline-flex items-center gap-2 rounded-lg border border-slate-200 shadow-xs bg-white hover:bg-blue-50 text-blue-600 font-semibold text-xs" onClick={handleCreateBlankProject}>
-                <Plus size={16}/>{locale === 'zh' ? '新建项目' : 'New project'}
+              <button type="button" className="mb-2 w-full h-9 px-3 inline-flex items-center gap-2 rounded-full border border-[var(--lc-studio-border-strong)] bg-[var(--lc-studio-surface)] hover:border-[var(--lc-accent)] hover:text-[var(--lc-accent)] text-[var(--lc-studio-ink)] font-semibold text-xs transition-colors" onClick={handleCreateBlankProject}>
+                <Plus size={15}/>{locale === 'zh' ? '新建项目' : 'New project'}
               </button>
-              {projects.length === 0 && (
-                <p className="px-2.5 py-2 text-[11px] text-[var(--lc-studio-muted)]">
-                  {locale === 'zh' ? '暂无项目，点击上方新建' : 'No projects yet'}
-                </p>
-              )}
               {projects.map((p) => {
                 const isActive = p.id === activeProject.id && openSheet === 'editor';
                 return (
@@ -1270,7 +1278,7 @@ function StudioApp() {
                     type="button"
                     onClick={() => {
                       setAccountMenuOpen(false);
-                      setHubTab('mcp');setOpenSheet('mcp');
+                      setOpenSheet('mcp');
                     }}
                     className="w-full h-8 px-2.5 mt-1 rounded-lg text-xs text-[var(--lc-studio-ink)] hover:bg-[var(--lc-studio-surface-2)] inline-flex items-center gap-2"
                   >
@@ -1304,7 +1312,7 @@ function StudioApp() {
                 type="button"
                 disabled={authLoading}
                 onClick={() => openSignInModal(false)}
-                className="w-full h-9 px-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50 transition-opacity"
+                className="w-full h-9 px-2 rounded-full border border-[var(--lc-studio-border-strong)] bg-[var(--lc-studio-surface)] text-[var(--lc-studio-ink)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--lc-studio-surface-2)] transition-colors"
               >
                 <LogIn className="w-3.5 h-3.5 shrink-0" />
                 {!railCollapsed && <span>{authLoading ? '...' : t.nav.signIn}</span>}
@@ -1313,7 +1321,7 @@ function StudioApp() {
                 type="button"
                 disabled={authLoading}
                 onClick={() => openRegisterModal(false)}
-                className="w-full h-9 px-2 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-slate-800 transition-opacity"
+                className="w-full h-9 px-2 rounded-full bg-[var(--lc-studio-ink)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--lc-accent)] transition-colors"
               >
                 <UserPlus className="w-3.5 h-3.5 shrink-0" />
                 {!railCollapsed && <span>{t.auth.goToRegister}</span>}
@@ -1366,7 +1374,7 @@ function StudioApp() {
                     setRenamingProject(true);
                   }}
                   title={locale === 'zh' ? '点击重命名项目' : 'Click to rename project'}
-                  className="group inline-flex items-center gap-1.5 min-w-0 max-w-full rounded-md px-1.5 py-0.5 -mx-1.5 hover:bg-[var(--lc-studio-surface-2)] transition-colors"
+                  className="group inline-flex items-center gap-1.5 min-w-0 max-w-full rounded-md px-1.5 py-0.5 hover:bg-[var(--lc-studio-surface-2)] transition-colors"
                 >
                   <span className="text-sm font-semibold tracking-tight text-[var(--lc-studio-ink)] truncate">
                     {activeProject.name}
@@ -1375,27 +1383,11 @@ function StudioApp() {
                 </button>
               )
             ) : (
-              <span className="text-sm font-semibold tracking-tight text-[var(--lc-studio-ink)] truncate">
-                {openSheet === 'editor'
-                  ? locale === 'zh'
-                    ? '对话工作台'
-                    : 'Studio'
-                  : openSheet === 'templates'
-                    ? locale === 'zh'
-                      ? '风格库'
-                      : 'Styles'
-                    : openSheet === 'references'
-                      ? locale === 'zh'
-                        ? '参考与拆解'
-                        : 'References'
-                      : openSheet === 'import'
-                        ? locale === 'zh'
-                          ? '项目资料'
-                          : 'Project details'
-                        : locale === 'zh'
-                          ? 'MCP 密钥与接口'
-                          : 'MCP Keys & API'}
-              </span>
+              openSheet === 'editor' && (
+                <span className="text-sm font-semibold tracking-tight text-[var(--lc-studio-ink)] truncate">
+                  {locale === 'zh' ? '对话工作台' : 'Studio'}
+                </span>
+              )
             )}
           </div>
 
@@ -1490,6 +1482,7 @@ function StudioApp() {
               label: sampleActive ? (locale === 'zh' ? '对话工作台' : 'Studio') : activeProject.name,
             },
             { id: 'templates' as StudioSheet, label: locale === 'zh' ? '风格库' : 'Styles' },
+            { id: 'import' as StudioSheet, label: locale === 'zh' ? '导入资料' : 'Import sources' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -1546,15 +1539,23 @@ function StudioApp() {
               />
             )}
 
-            {openSheet === 'templates' && <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-              <button className="flex items-center gap-1 text-blue-600 text-sm mb-4" onClick={()=>setOpenSheet('editor')}><ArrowLeft size={14}/>{locale==='zh'?'返回对话工作台':'Back to studio'}</button>
+            {openSheet === 'templates' && <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-8">
               <StyleLibrary zh={locale==='zh'} templates={allTemplates} current={activeProject.promoDraft?.reference?.id || activeProject.selectedTemplateId}
                 choose={chooseStyle} advanced={()=>setOpenSheet('references')}/>
             </div>}
             {openSheet === 'references' && (
-              <div className="flex-1 overflow-y-auto p-5 sm:p-6">
-                <button className="flex items-center gap-1 text-blue-600 text-sm mb-4" onClick={()=>setOpenSheet('templates')}><ArrowLeft size={14}/>{locale==='zh'?'返回风格库':'Back to styles'}</button>
+              <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-8">
                 <div className="max-w-[1360px] mx-auto">
+                  <header className="mb-5">
+                    <h1 className="lc-page-title">
+                      {locale === 'zh' ? '参考与拆解' : 'References'}
+                    </h1>
+                    <p className="lc-page-desc">
+                      {locale === 'zh'
+                        ? '浏览真实上架模板，导入参考，或拆解五个画面版式。'
+                        : 'Browse live store listings, import references, or inspect their five-slot layouts.'}
+                    </p>
+                  </header>
                   <TemplateStudioView
                     project={activeProject}
                     templates={allTemplates}
@@ -1577,7 +1578,7 @@ function StudioApp() {
             )}
 
             {openSheet === 'import' && (
-              <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+              <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-8">
                 <div className="max-w-[1200px] mx-auto">
                   <SourceIntakeView key={activeProject.id} sample={sampleActive}
                     project={activeProject}
@@ -1588,7 +1589,7 @@ function StudioApp() {
                     onSelectProject={(id) => {
                       setActiveProjectId(id);
                     }}
-                    onCreateBlankProject={handleCreateBlankProject}
+                    onCreateBlankProject={() => createAndOpenProject({ nextSheet: 'import' })}
                     onUpdateProject={handleUpdateProject}
                     onGoToStudio={() => {
                       setOpenSheet('editor');
@@ -1599,12 +1600,12 @@ function StudioApp() {
             )}
 
             {openSheet === 'mcp' && (
-              <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+              <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-8">
                 <div className="max-w-[1200px] mx-auto">
-                  <McpAuditHubView key={hubTab} initialTab={hubTab}
+                  <McpAuditHubView
                     onOpenPricing={handleOpenPricing}
+                    onCreditsUpdated={(value) => setCreditBalanceFromApi(value)}
                     project={activeProject}
-                    validation={validationSummary}
                     user={user}
                     locale={locale}
                     strings={t.mcp}

@@ -148,21 +148,27 @@ export function extractCopyPatchAndCleanReply(rawReply: string): {
 } {
   let text = String(rawReply || '');
 
-  // 1. Parse <copy_patch>
+  // 1. Parse <copy_patch> (tolerates missing closing tag if stream truncated)
   let cleanedPatch: Record<string, string> | undefined;
-  const copyMatch = text.match(/<copy_patch>\s*([\s\S]*?)\s*<\/copy_patch>/i);
+  const copyMatch =
+    text.match(/<copy_patch>\s*([\s\S]*?)\s*<\/copy_patch>/i) ||
+    text.match(/<copy_patch>\s*(\{[\s\S]*\})\s*$/i);
   if (copyMatch) {
     try {
       cleanedPatch = cleanCopyPatchObj(JSON.parse(stripCodeFence(copyMatch[1])));
     } catch {
       // Ignore malformed JSON
     }
-    text = text.replace(/<copy_patch>[\s\S]*?<\/copy_patch>/gi, '');
+    text = text
+      .replace(/<copy_patch>[\s\S]*?<\/copy_patch>/gi, '')
+      .replace(/<copy_patch>[\s\S]*$/i, '');
   }
 
-  // 2. Parse <render_plan> (supports both single prompt and multi-item batch plans)
+  // 2. Parse <render_plan> (supports both single prompt and multi-item batch plans; tolerates missing closing tag)
   let renderPlan: StudioRenderPlan | undefined;
-  const planMatch = text.match(/<render_plan>\s*([\s\S]*?)\s*<\/render_plan>/i);
+  const planMatch =
+    text.match(/<render_plan>\s*([\s\S]*?)\s*<\/render_plan>/i) ||
+    text.match(/<render_plan>\s*(\{[\s\S]*\})\s*$/i);
   if (planMatch) {
     try {
       const parsed = JSON.parse(stripCodeFence(planMatch[1])) as Record<string, unknown>;
@@ -227,7 +233,9 @@ export function extractCopyPatchAndCleanReply(rawReply: string): {
     } catch {
       // Ignore malformed JSON
     }
-    text = text.replace(/<render_plan>[\s\S]*?<\/render_plan>/gi, '');
+    text = text
+      .replace(/<render_plan>[\s\S]*?<\/render_plan>/gi, '')
+      .replace(/<render_plan>[\s\S]*$/i, '');
   }
 
   // 3. Parse <choices>
@@ -279,8 +287,14 @@ export function extractCopyPatchAndCleanReply(rawReply: string): {
     text = text.replace(/<choices>[\s\S]*?<\/choices>/gi, '');
   }
 
+  // Strip any dangling unclosed XML/code-fence fragment if the model stopped mid-tag
+  text = text
+    .replace(/<(?:render_plan|copy_patch|choices)[\s\S]*$/i, '')
+    .replace(/```(?:json|xml)?\s*$/i, '')
+    .trim();
+
   return {
-    reply: text.trim(),
+    reply: text,
     copyPatch: cleanedPatch,
     renderPlan,
     choices,
@@ -432,7 +446,10 @@ export function aggregateDshBrainEvents(events: DshSseEvent[]): DshBrainChatResu
     throw new Error(`dsh-brain error: ${fatalError}`);
   }
 
-  const rawText = finalResponse || streamedText;
+  const rawText =
+    finalResponse.trim().length >= streamedText.trim().length
+      ? finalResponse || streamedText
+      : streamedText;
   if (!rawText.trim() && !newImageUrl && !insufficientCreditsError) {
     throw new Error(
       `dsh-brain returned an empty response (finish_reason=${finishReason || 'unknown'}).`

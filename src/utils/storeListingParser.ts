@@ -281,7 +281,9 @@ export function isTrustedStoreImageUrl(raw: string): boolean {
     return (
       host.endsWith('.mzstatic.com') ||
       host === 'play-lh.googleusercontent.com' ||
-      host.endsWith('.googleusercontent.com')
+      host.endsWith('.googleusercontent.com') ||
+      host === 'raw.githubusercontent.com' ||
+      host === 'user-images.githubusercontent.com'
     );
   } catch {
     return false;

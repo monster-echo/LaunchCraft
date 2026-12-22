@@ -395,29 +395,112 @@
 .chat-template-shelf {
   margin-top: 14px;
 }
-.chat-template-shelf-head {
+.chat-template-filters {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
-  color: #475569;
+  gap: 4px;
   margin-bottom: 8px;
 }
-.chat-log button.chat-template-more {
+.chat-log .chat-template-filters button {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.chat-log .chat-template-filters button:hover {
   color: #155dfc;
-  padding: 2px 4px;
+}
+.chat-log .chat-template-filters button[aria-pressed='true'] {
+  background: #17243b;
+  color: #fff;
+}
+.chat-log .chat-template-filters .chat-template-count {
+  margin-left: auto;
+  padding: 0 2px;
+  background: none;
+  color: #64758b;
+  font-size: 11px;
+  font-weight: 500;
+}
+.chat-log .chat-template-filters .chat-template-search-toggle {
+  width: 28px;
+  margin-left: auto;
+  padding: 0;
+}
+.chat-log .chat-template-filters .chat-template-count + .chat-template-search-toggle {
+  margin-left: 0;
+}
+.chat-template-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  margin-bottom: 8px;
+  padding: 0 10px;
+  border: 1px solid #dbe4f0;
+  border-radius: 10px;
+  background: #fff;
+  color: #64758b;
+}
+.chat-template-search:focus-within {
+  border-color: #4d84fa;
+}
+.chat-template-search input {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: #192b47;
+  outline: none;
+  background: transparent;
+}
+.chat-template-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.chat-log .chat-template-search button {
+  padding: 4px;
+}
+.chat-log .chat-template-empty {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  align-items: center;
+  margin: 0;
+  padding: 14px 4px;
+  color: #64758b;
+  font-size: 12px;
+  white-space: nowrap;
 }
 .chat-template-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 2px 2px 8px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: #c6d6ee transparent;
+  overscroll-behavior-x: contain;
+}
+.chat-template-grid::-webkit-scrollbar {
+  height: 6px;
+}
+.chat-template-grid::-webkit-scrollbar-thumb {
+  background: #c6d6ee;
+  border-radius: 999px;
 }
 .chat-log button.chat-template-card {
+  flex: 0 0 clamp(132px, 42%, 170px);
+  min-width: 0;
+  scroll-snap-align: start;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -442,18 +525,19 @@
 .chat-template-thumb {
   position: relative;
   width: 100%;
-  aspect-ratio: 9 / 11;
+  aspect-ratio: 9 / 16;
   border-radius: 8px;
   overflow: hidden;
   background: #f1f5f9;
 }
-.chat-template-thumb img {
+.chat-log .chat-template-thumb img {
   width: 100%;
   height: 100%;
   max-height: none;
   max-width: none;
   margin: 0;
   object-fit: cover;
+  object-position: center top;
   border-radius: 0;
 }
 .chat-template-badge {
@@ -490,6 +574,41 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.chat-auth-card {
+  flex-shrink: 0;
+  border: 1px solid #dbe6f7;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #f7fbff, #edf5ff);
+  padding: 18px 16px 16px;
+  text-align: center;
+}
+.chat-auth-card p {
+  margin: 0;
+  color: #5b6d88;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.chat-auth-card button {
+  margin-top: 12px;
+  width: 100%;
+  height: 40px;
+  border-radius: 999px;
+  background: var(--lc-accent, #155dfc);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 8px 18px -10px #155dfccc;
+  transition:
+    background 0.2s,
+    transform 0.2s;
+}
+.chat-auth-card button:hover {
+  background: #0f50e0;
 }
 .edit-composer small {
   color: #64758b;

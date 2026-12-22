@@ -8,6 +8,7 @@
   min-height: 0;
   flex: 1;
   font-size: 13px;
+  background: linear-gradient(180deg, #f5f9ff, #eef4fc);
 }
 .studio-desk {
   flex: 1;
@@ -16,8 +17,9 @@
   flex-direction: column;
   align-items: stretch;
   background:
-    radial-gradient(#bacbe280 0.8px, transparent 0.9px) 0 0/18px 18px,
-    linear-gradient(160deg, #f7faff, #eef3fb);
+    radial-gradient(1100px 480px at 50% -10%, #e6f2ff 0%, #f3f9ff 45%, transparent 76%),
+    radial-gradient(#b9cdea80 0.8px, transparent 0.9px) 0 0/18px 18px,
+    linear-gradient(180deg, #f8fbff, #eef5fd);
   container-type: inline-size;
 }
 .desk-bar,
@@ -48,12 +50,17 @@
 .inspector-tabs {
   height: 59px;
   flex-shrink: 0;
-  background: white;
   padding: 0 18px;
-  border-bottom: 1px solid var(--line);
   font-weight: 570;
   color: var(--muted);
   font-size: 12.5px;
+}
+.inspector-tabs {
+  background: white;
+  border-bottom: 1px solid var(--line);
+}
+.desk-bar {
+  height: 58px;
 }
 .desk-bar,
 .desk-caption,
@@ -93,6 +100,28 @@
   background: var(--soft);
   font-weight: 650;
 }
+.desk-bar .view-options {
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid #dbe6f5;
+  background: #ffffffd6;
+  box-shadow: 0 1px 2px #1221470a;
+  backdrop-filter: blur(10px);
+}
+.desk-bar .view-options button {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+}
+.desk-bar .view-options button[aria-pressed='true'] {
+  background: white;
+  color: var(--blue);
+  box-shadow: 0 1px 4px #193c741e;
+}
+.desk-bar .zip-action {
+  border-radius: 999px;
+}
 .desk-bar .zip-action,
 .inspector-empty button,
 .inspector-export .png-action {
@@ -117,10 +146,18 @@
   display: none;
 }
 .desk-caption {
-  padding: 16px 24px 5px;
+  padding: 10px 22px 6px;
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+.desk-caption > button,
+.desk-caption > span {
+  border: 1px solid #dce7f6;
+  border-radius: 999px;
+  background: #ffffffd6;
+  padding: 5px 11px;
+  backdrop-filter: blur(10px);
 }
 .desk-caption button {
   font-weight: 550;
@@ -185,8 +222,8 @@
   z-index: 4;
   box-shadow:
     0 0 0 3px #fff,
-    0 0 0 5px #4083ff,
-    0 17px 38px #24477430;
+    0 0 0 5px var(--blue),
+    0 20px 42px #24477430;
 }
 .artboard:not([data-offset='0']) {
   z-index: 1;
@@ -239,7 +276,7 @@
   width: min(76cqw, calc(75cqh * var(--ratio)));
 }
 .desk-empty {
-  background: #fffffffa;
+  background: linear-gradient(180deg, #ffffff, #f6faff);
   color: #62738c;
   display: flex;
   flex-direction: column;
@@ -248,7 +285,7 @@
   gap: 10px;
   position: absolute;
   inset: 0;
-  border: 1px dashed #aabbd2;
+  border: 1px dashed #bfd2ee;
   border-radius: inherit;
   font-size: 12px;
   line-height: 1.7;
@@ -260,6 +297,16 @@
 .desk-empty svg,
 .inspector-empty svg {
   color: var(--blue);
+}
+.desk-empty svg {
+  width: 54px;
+  height: 54px;
+  padding: 15px;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px #dbe7f8,
+    0 10px 26px -16px #155dfc80;
 }
 .artboard[data-empty='true'],
 .extra-art:has(.desk-empty) {
@@ -330,6 +377,28 @@
   box-shadow:
     0 0 0 2px white,
     0 0 0 4px var(--blue);
+}
+.filmstrip button[data-placeholder='true'] img {
+  opacity: 0.62;
+}
+.template-placeholder {
+  position: absolute;
+  inset: 0;
+}
+.template-placeholder-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #0c2045b8;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  backdrop-filter: blur(6px);
+  pointer-events: none;
 }
 .filmstrip i {
   height: 27px;
@@ -411,6 +480,22 @@
 .chat-resizer:hover::after,
 .studio-inspector[data-resizing='true'] .chat-resizer::after {
   background: var(--blue);
+}
+@media (min-width: 1024px) {
+  .studio-inspector {
+    margin: 12px;
+    border: 1px solid #dce6f4;
+    border-radius: 22px;
+    overflow: hidden;
+    box-shadow: 0 20px 50px -32px #13366b73;
+  }
+  .chat-resizer {
+    left: 0;
+    width: 6px;
+  }
+  .chat-resizer::after {
+    left: 0;
+  }
 }
 .inspector-header-actions {
   display: flex;

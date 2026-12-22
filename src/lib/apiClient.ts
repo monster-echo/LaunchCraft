@@ -90,6 +90,36 @@ export async function accountFetch(path: `/api/${string}`, init: RequestInit = {
   });
 }
 
+export async function readJsonResponseSafe<T extends Record<string, unknown> = Record<string, unknown>>(
+  resp: Response,
+  locale: 'zh' | 'en' = 'zh'
+): Promise<{ data: Partial<T>; rawText: string; isJson: boolean; fallbackError: string }> {
+  const rawText = await resp.text().catch(() => '');
+  const trimmed = rawText.trim();
+  const isZh = locale === 'zh';
+  const fallbackError =
+    resp.status >= 502 && resp.status <= 504
+      ? isZh
+        ? `服务端暂时繁忙或响应超时（HTTP ${resp.status}），请稍后重试。`
+        : `Service temporarily unavailable or timed out (HTTP ${resp.status}). Please retry shortly.`
+      : isZh
+        ? `请求失败（HTTP ${resp.status}），请稍后重试。`
+        : `Request failed (HTTP ${resp.status}). Please try again.`;
+
+  if (!trimmed) {
+    return { data: {}, rawText, isJson: false, fallbackError };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object') {
+      return { data: parsed as Partial<T>, rawText, isJson: true, fallbackError };
+    }
+  } catch {
+    // Non-JSON error body (e.g., Cloudflare 502/504 HTML page)
+  }
+  return { data: {}, rawText, isJson: false, fallbackError };
+}
+
 export async function getAuthConfig(): Promise<AuthConfigResponse> {
   const resp = await accountFetch('/api/auth/config');
   if (!resp.ok) {
