@@ -259,9 +259,12 @@ test('LaunchCraft black-box E2E acceptance suite (Auth OTP, D1 workspace, MCP, C
   );
 
   const serverLogs: string[] = [];
+  // Run the server in its own process group so teardown can take out tsx's esbuild grandchildren too.
+  const detached = process.platform !== 'win32';
   const child = spawn(tsxBin, ['server.ts'], {
     cwd: REPO_ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
+    detached,
     env: {
       ...process.env,
       NODE_ENV: 'production',
@@ -300,13 +303,23 @@ test('LaunchCraft black-box E2E acceptance suite (Auth OTP, D1 workspace, MCP, C
   child.stdout?.on('data', (d) => serverLogs.push(d.toString('utf8')));
   child.stderr?.on('data', (d) => serverLogs.push(d.toString('utf8')));
 
+  const killServer = (signal: NodeJS.Signals) => {
+    if (child.pid === undefined) return;
+    try {
+      if (detached) process.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch {
+      child.kill(signal);
+    }
+  };
+
   t.after(async () => {
     if (child.exitCode === null) {
-      child.kill('SIGTERM');
+      killServer('SIGTERM');
       await Promise.race([
         once(child, 'exit'),
         new Promise((r) => setTimeout(r, 2000)).then(() => {
-          if (child.exitCode === null) child.kill('SIGKILL');
+          if (child.exitCode === null) killServer('SIGKILL');
         }),
       ]);
     }
