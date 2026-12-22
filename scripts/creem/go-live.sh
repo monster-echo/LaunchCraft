@@ -7,9 +7,9 @@
 set -euo pipefail
 DIR="${LC_DIR:-/home/echo/workspace/LaunchCraft}"
 KEY="$1"; WHSEC="$2"; P10="$3"; P30="$4"; P100="$5"; CONF="${6:-}"
-cd "$DIR"
 case "$KEY" in creem_test_*) echo "❌ refusing: that is a TEST key (creem_test_…); a live key starts with creem_ and is not test"; exit 1;; creem_*) ;; *) echo "❌ refusing: live keys start with creem_"; exit 1;; esac
 [[ "$WHSEC" == whsec_* && "$P10" == prod_* && "$P30" == prod_* && "$P100" == prod_* ]] || { echo "❌ bad arguments (webhook secret must start with whsec_, product ids with prod_)"; exit 1; }
+cd "$DIR"
 
 BAK=".env.bak-$(date +%Y%m%d-%H%M%S)"; cp -a .env "$BAK"; echo "✅ backup: $BAK"
 set_var() { grep -q "^$1=" .env && sed -i "s|^$1=.*|$1=$2|" .env || printf '%s=%s\n' "$1" "$2" >> .env; }
