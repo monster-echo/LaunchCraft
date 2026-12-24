@@ -71,6 +71,7 @@ import {
   verifyStandardWebhookSignature,
   type BillingSkuId,
 } from './src/utils/billingProvider';
+import { billingPolicy } from './src/utils/billingPolicy';
 import {
   publishToAppStoreConnect,
   publishToGooglePlay,
@@ -5465,21 +5466,22 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
 </body>
 </html>`;
 
+  const legalUpdated = 'December 24, 2026';
   app.get('/terms', (_req, res) => {
     res.type('text/html').send(
       renderLegalPageHtml(
         'Terms of Service',
-        'December 21, 2026',
+        legalUpdated,
         `<p>LaunchCraft ("Service") is a digital SaaS workspace operated by <strong>Zhenwei Ruan</strong> (sole trader, trading as LaunchCraft) providing app store screenshot templates, visual generation tools, 46-rule store compliance auditing, and Web MCP integration for Apple App Store, Google Play, and HarmonyOS AppGallery.</p>
         <h2>1. Accounts, Pricing &amp; Billing</h2>
         <p>Signing in grants ${WELCOME_CREDIT_CENTS} starter AI &amp; MCP credits. Additional non-expiring credit packs ($9 Indie Pack / 600 credits, $29 Launch Pack / 2,300 credits, $79 Studio Pack / 7,000 credits) are one-time digital purchases.</p>
-        <p>Our order process is conducted by our online reseller <strong>Paddle.com</strong>. Paddle.com is the Merchant of Record for all our orders. Paddle provides all customer service inquiries and handles returns.</p>
+        <p>${billingPolicy().terms}</p>
         <h2>2. Acceptable Use</h2>
         <p>You may only use LaunchCraft for lawful software and app store marketing assets. Generating illegal, adult/NSFW, infringing, deceptive, or harmful content is strictly prohibited and may result in immediate account termination.</p>
         <h2>3. Intellectual Property</h2>
         <p>You retain full ownership of your uploaded assets and exported store listing packages. LaunchCraft retains rights to the platform software and underlying service.</p>
         <h2>4. Refunds</h2>
-        <p>Purchases are covered by our <a href="/refund">14-day Refund Policy</a> and Paddle's Buyer Terms.</p>
+        <p>Purchases are covered by our <a href="/refund">14-day Refund Policy</a>.</p>
         <h2>5. Contact</h2>
         <p>Operated by Zhenwei Ruan (Suzhou, Jiangsu, China). For support or legal inquiries, email <a href="mailto:rwecho@live.com">rwecho@live.com</a>.</p>`
       )
@@ -5496,16 +5498,16 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     res.type('text/html').send(
       renderLegalPageHtml(
         'Privacy Policy',
-        'December 21, 2026',
+        legalUpdated,
         `<p>LaunchCraft (operated by Zhenwei Ruan) respects your privacy. This policy explains what data we collect and how it is used when you access ${hostLabel}.</p>
         <h2>1. Data We Collect</h2>
         <ul>
           <li>Account information (email address and profile identifier via email OTP or Google Sign-In) when you sign in.</li>
           <li>Project assets, store listing copy, and generated media you choose to sync or export.</li>
-          <li>Order metadata (order ID, SKU, credit balance) received from our online reseller and Merchant of Record, <strong>Paddle.com</strong> (see <a href="https://www.paddle.com/legal/privacy" target="_blank" rel="noreferrer noopener">Paddle's Privacy Policy</a>). We never store credit card numbers or banking credentials.</li>
+          <li>${billingPolicy().privacy} We never store credit card numbers or banking credentials.</li>
         </ul>
         <h2>2. How We Use Data</h2>
-        <p>Data is used solely to provide store listing previews, AI visual generation, compliance auditing, MCP API access, and customer support. We do not sell personal data to third parties.</p>
+        <p>Data is used solely to provide store listing previews, AI visual generation, compliance auditing, MCP API access, billing, refunds and customer support. We do not sell personal data to third parties.</p>
         <h2>3. Deletion &amp; Contact</h2>
         <p>You may request access to or deletion of your account and stored data at any time by emailing <a href="mailto:rwecho@live.com">rwecho@live.com</a>.</p>`
       )
@@ -5516,12 +5518,12 @@ ${normalizedSlots.map((s) => `Slot ${s.slotIndex}: headline="${s.headline}" | su
     res.type('text/html').send(
       renderLegalPageHtml(
         'Refund Policy',
-        'December 21, 2026',
-        `<p>Our order process is conducted by our online reseller <strong>Paddle.com</strong>. Paddle.com is the Merchant of Record for all LaunchCraft orders and handles payment processing, billing inquiries, and refunds in accordance with <a href="https://www.paddle.com/legal/checkout-buyer-terms" target="_blank" rel="noreferrer noopener">Paddle's Buyer Terms</a>.</p>
+        legalUpdated,
+        `<p>${billingPolicy().refund}</p>
         <h2>1. 14-Day Refund Policy</h2>
-        <p>You may request a full refund within <strong>14 calendar days</strong> of purchasing any LaunchCraft credit pack ($9 Indie Pack, $29 Launch Pack, or $79 Studio Pack), in accordance with Paddle's Buyer Terms and applicable consumer protection laws.</p>
+        <p>You may request a full refund within <strong>14 calendar days</strong> of purchasing any LaunchCraft credit pack ($9 Indie Pack, $29 Launch Pack, or $79 Studio Pack). This policy does not limit your rights under applicable consumer protection laws.</p>
         <h2>2. How to Request a Refund</h2>
-        <p>Email <a href="mailto:rwecho@live.com">rwecho@live.com</a> with your order ID and account email, or contact Paddle Buyer Support directly via the link on your Paddle order receipt. Approved refunds are processed back to your original payment method within 5–10 business days.</p>
+        <p>Email <a href="mailto:rwecho@live.com">rwecho@live.com</a> with your order ID and account email. LaunchCraft will review your request and follow up by email. Approved refunds go back to your original payment method. Please allow 5–10 business days for the refund to appear. Timing may vary by payment provider and bank.</p>
         <h2>3. Credit Adjustment on Refund</h2>
         <p>Once a refund is issued, the corresponding purchased credits from that order are removed from your LaunchCraft account balance.</p>`
       )

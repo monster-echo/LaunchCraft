@@ -329,6 +329,20 @@ test('LaunchCraft black-box E2E acceptance suite (Auth OTP, D1 workspace, MCP, C
 
   await waitForServerReady(baseUrl, child, serverLogs);
 
+  await t.test('Public legal pages without a configured payment provider', async () => {
+    for (const page of ['terms', 'privacy', 'refund']) {
+      const response = await fetch(`${baseUrl}/${page}`);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      assert.doesNotMatch(html, /paddle|creem|dodo payments|lemon squeezy/i);
+      if (page === 'terms') assert.match(html, /checkout is currently unavailable/);
+      if (page === 'refund') {
+        assert.match(html, /14 calendar days/);
+        assert.match(html, /order ID and account email/);
+      }
+    }
+  });
+
   // Sanity check: server booted in local SQLite + local disk R2 fallback + SMTP mode
   {
     const healthResp = await fetch(`${baseUrl}/api/health`);
